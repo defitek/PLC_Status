@@ -419,7 +419,7 @@ test('Planner udostępnia transport, wolne i urlop w narzędziach oraz menu kont
         comment: position(row.querySelector('[data-plan-note]'))
       };
     });
-    expect(transportGrid.vehicle).toEqual({ start: '1', end: '5' });
+    expect(transportGrid.vehicle).toEqual({ start: '1', end: '6' });
     expect(transportGrid.duration).toEqual({ start: '6', end: '8' });
     expect(transportGrid.comment.start).toBe('8');
   }
@@ -466,6 +466,9 @@ test('Planner udostępnia transport, wolne i urlop w narzędziach oraz menu kont
   for (const area of rootAreas) await expect(mergedWorkChip).toContainText(area.label);
   await expect(mergedWorkChip).toHaveAttribute('data-entry-ids', /\d+,\d+/);
   await expect(mergedWorkChip.locator('.mode-label')).toBeVisible();
+  const detailedAreaStyle=await mergedWorkChip.locator('.area-mode-label').evaluate(element=>({background:getComputedStyle(element).backgroundColor,textAlign:getComputedStyle(element).textAlign,display:getComputedStyle(element).display}));
+  expect(detailedAreaStyle.background).not.toBe('rgba(0, 0, 0, 0)');
+  expect(detailedAreaStyle.textAlign).toBe('center');
   await expect(mergedWorkChip.locator('.shift-label')).toHaveCount(0);
   await expect(mergedWorkChip).toHaveAttribute('style', /--project-color:#[0-9a-f]{6}/);
   await mergedWorkChip.dispatchEvent('pointerdown', { button: 0, buttons: 1 });
@@ -508,6 +511,10 @@ test('Planner udostępnia transport, wolne i urlop w narzędziach oraz menu kont
   await expect(groupedWorkRow.locator('.planner-manpower-toggle')).toHaveText('');
   await expect(groupedWorkRow.locator('.planner-manpower-toggle')).toHaveAttribute('title', /wliczany do manpoweru/i);
   await expect(groupedWorkRow.locator('[data-plan-area]:checked')).toHaveCount(2);
+  if ((page.viewportSize()?.width || 0) > 760) {
+    const rowCenters=await groupedWorkRow.evaluate(row=>['[data-plan-project]','.planner-manpower-toggle','[data-plan-allocated-hours]','[data-plan-note]'].map(selector=>{const box=row.querySelector(selector).getBoundingClientRect();return Math.round(box.top+box.height/2);}));
+    expect(Math.max(...rowCenters)-Math.min(...rowCenters)).toBeLessThanOrEqual(1);
+  }
   await groupedWorkRow.locator('[data-plan-manpower]').uncheck();
   await page.locator('#planner-form .dialog-actions .primary').click();
   await expect(workCell.locator('.plan-chip.excluded-from-manpower')).toHaveCount(1);
@@ -615,6 +622,11 @@ test('Planner przelicza godziny po dodaniu święta i dla ręcznie wybranego okr
   await expect(page.locator('.planner-hours-toolbar small')).toContainText('Przeliczono:');
   await expect(page.locator('.hours-table thead')).toContainText('Podróże służbowe');
   await expect(page.locator('.hours-rules')).toContainText('Transport: tylko pula „Podróże służbowe”, bez nadgodzin');
+  await page.locator('#planner-hours-charts-open').click();
+  await expect(page.locator('#planner-hours-charts-dialog')).toBeVisible();
+  await expect(page.locator('.hours-line-chart')).toHaveCount(2);
+  await expect(page.locator('.hours-weekend-stats thead')).toContainText('Święta');
+  await page.locator('#planner-hours-charts-close').click();
   await page.locator('.hours-details summary').click();
   const detail = page.locator('.hours-details tbody tr', { hasText: 'Wolne z nadgodzin' });
   await expect(detail).toContainText('święto');
@@ -1152,7 +1164,22 @@ test('Planner RAW porównuje prywatny wariant i publikuje go dopiero na żądani
     if (production.entries.some(entry => Number(entry.user_id) === userId)) throw new Error('RAW zmienił plan produkcyjny przed publikacją');
   }, { rawPlanId, userId, date, rawNote });
   await page.locator('[data-view="planner"]').evaluate(button => button.click());
-  await expect(page.locator('.planner-raw-banner')).toContainText('Zmiany: 1');
+  const rawCell=page.locator(`.planner-cell[data-user-id="${userId}"][data-date="${date}"]`);
+  await expect(rawCell).toHaveClass(/raw-changed/);
+  await expect(rawCell.locator('.planner-raw-change-mark')).toBeVisible();
+  await expect(rawCell).toHaveAttribute('title',new RegExp(rawNote));
+  await rawCell.dblclick();
+  await expect(page.locator('.planner-adjustments')).toBeVisible();
+  await expect(page.locator('#planner-entry-list [data-plan-note]').first()).toHaveValue(rawNote);
+  await expect(page.locator('#planner-entry-list [data-plan-mode]').first()).toHaveValue('offline');
+  await expect(page.locator('#planner-entry-list [data-plan-shift]').first()).toHaveValue('Noc');
+  await page.locator('#planner-work-start').fill('07:00');
+  await page.locator('#planner-work-end').fill('17:00');
+  await page.locator('#planner-weighted-balance').fill('5');
+  await page.locator('#planner-adjustment-note').fill('Korekta godzin RAW E2E');
+  await page.locator('#planner-form .dialog-actions .primary').click();
+  await expect(page.locator('.planner-raw-banner')).toContainText('Zmiany: 2');
+  await expect(page.locator(`.planner-cell[data-user-id="${userId}"][data-date="${date}"]`)).toHaveClass(/raw-changed/);
   await page.locator('#planner-raw-compare').click();
   await expect(page.locator('#action-fields [name="changes"]')).toHaveValue(new RegExp(rawNote));
   await page.locator('#action-submit').click();
@@ -1165,6 +1192,10 @@ test('Planner RAW porównuje prywatny wariant i publikuje go dopiero na żądani
     const production = await fetch(`/api/planner?from=${date}&to=${date}`).then(item => item.json());
     return production.entries.find(entry => Number(entry.user_id) === userId)?.note || '';
   }, { userId, date })).toBe(rawNote);
+  await expect.poll(() => page.evaluate(async ({ userId, date }) => {
+    const production = await fetch(`/api/planner?from=${date}&to=${date}`).then(item => item.json());
+    return production.time_adjustments.find(item=>Number(item.user_id)===userId&&item.plan_date===date)?.work_start_time||'';
+  },{userId,date})).toBe('07:00');
 
   await page.evaluate(async ({ rawPlanId, userId, date }) => {
     await fetch(`/api/planner/raw-plans/${rawPlanId}`, { method: 'DELETE' });
@@ -1272,6 +1303,8 @@ test('Planner zachowuje scroll, zaznacza prostokąty i zatwierdza plan międzypr
   await page.locator('#planner-detail-toggle').check();
   await expect(page.locator('.planner-shared-lock-banner')).toContainText(setup.sourceProjectCode);
   await expect(page.locator('.planner-shared-lock-banner')).toContainText(setup.workerName);
+  await expect(page.locator('#planner-checkout')).toBeDisabled();
+  await expect(page.locator('#planner-checkout')).toContainText('Wyewidencjonowanie zablokowane');
   const approvedChip = page.locator(`.planner-cell[data-user-id="${setup.workerId}"][data-date="${planDate}"] .plan-chip.night-shift`);
   await expect(approvedChip).toContainText(setup.targetProjectShortCode);
   await expect(approvedChip).toHaveClass(/offline-work/);

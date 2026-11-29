@@ -1286,6 +1286,7 @@ test('Planner preserves official cross-project work until approval and excludes 
       assert.equal(planner.incoming_cross_project_requests.length, 2);
       assert.ok(planner.shared_user_locks.some(lock => Number(lock.user_id) === Number(workerId) && Number(lock.project_id) === Number(sourceProjectId)), 'source checkout blocks the shared person in the target project');
       assert.equal(planner.shared_user_locks.find(lock => Number(lock.user_id) === Number(workerId)).affected_user_name, 'Cross Project Worker');
+      assert.throws(() => repository.checkoutPlanner(admin), /Nie można wyewidencjonować Plannera.*Cross Project Manager/, 'a second project cannot create a circular checkout for shared people');
       assert.throws(() => repository.savePlannerDay({ user_id: workerId, plan_date: planDate, entries: [{ activity_type: 'work', allow_without_area: 1, work_mode: 'online', shift: 'Dzień' }] }, admin), /wyewidencjonowany/);
       assert.equal(planner.entries.filter(entry => entry.user_id === workerId).length, 1, 'global transport remains visible while work proposals wait');
       assert.equal(planner.proposed_entries.filter(entry => entry.user_id === workerId).length, 2, 'work proposals are presented separately from the official plan');
@@ -2208,7 +2209,7 @@ test('Planner RAW plans stay private, compare changes and publish with personal 
       username: 'raw.worker', display_name: 'RAW Worker', password: 'secret123', project_role: 'user', planner_enabled: 1, assignable: 1
     });
     const planDate = '2027-02-15'; const absenceDate = '2027-02-16'; const extendedDate = '2027-02-17';
-    repository.savePlannerDay({ user_id: worker.id, plan_date: planDate, entries: [{ activity_type: 'work', allow_without_area: 1, work_mode: 'online', shift: 'Dzień', note: 'Produkcja' }] }, admin);
+    repository.savePlannerDay({ user_id: worker.id, plan_date: planDate, entries: [{ activity_type: 'work', allow_without_area: 1, work_mode: 'online', shift: 'Dzień', note: 'Produkcja' }], work_start_time:'06:00',work_end_time:'16:30',overtime_weighted_balance_override:2,adjustment_note:'Korekta produkcyjna' }, admin);
     repository.savePlannerDay({ user_id: worker.id, plan_date: absenceDate, absence_type: 'vacation', absence_note: 'Urlop snapshot' }, admin);
     repository.checkinPlanner(admin);
     const foreignProject = repository.saveProject(null, { code: 'RAW2', name: 'RAW drugi projekt', active: 1 });
@@ -2233,8 +2234,9 @@ test('Planner RAW plans stay private, compare changes and publish with personal 
     assert.equal(snapshot.entries.find(item => item.user_id === worker.id)?.note, 'Produkcja');
     assert.equal(snapshot.cross_project_entries.find(item => item.project_id === foreignProject.id)?.note, 'Drugi projekt snapshot');
     assert.equal(snapshot.absences.find(item => item.user_id === worker.id)?.note, 'Urlop snapshot');
+    assert.equal(snapshot.time_adjustments.find(item=>item.user_id===worker.id)?.work_start_time,'06:00');
 
-    repository.savePlannerRawDay(raw.id, { user_id: worker.id, plan_date: planDate, entries: [{ activity_type: 'work', allow_without_area: 1, work_mode: 'online', shift: 'Noc', note: 'Wariant prywatny' }] }, admin);
+    repository.savePlannerRawDay(raw.id, { user_id: worker.id, plan_date: planDate, entries: [{ activity_type: 'work', allow_without_area: 1, work_mode: 'online', shift: 'Noc', note: 'Wariant prywatny' }],work_start_time:'07:00',work_end_time:'17:00',overtime_weighted_balance_override:5,adjustment_note:'Korekta RAW' }, admin);
     repository.savePlannerRawDay(raw.id, { target_project_id: foreignProject.id, user_id: worker.id, plan_date: planDate, entries: [{ activity_type: 'work', allow_without_area: 1, work_mode: 'online', shift: 'Dzień', note: 'Obcy projekt RAW' }] }, admin);
     repository.savePlannerRawDay(raw.id, { user_id: worker.id, plan_date: absenceDate, entries: [], absence_type: 'time_off', absence_note: 'Wolne RAW' }, admin);
     repository.savePlannerDay({ user_id: worker.id, plan_date: extendedDate, entries: [{ activity_type: 'work', allow_without_area: 1, work_mode: 'online', shift: 'Dzień', note: 'Snapshot rozszerzenia' }] }, admin);
@@ -2243,12 +2245,16 @@ test('Planner RAW plans stay private, compare changes and publish with personal 
     repository.savePlannerDay({ user_id: worker.id, plan_date: extendedDate, entries: [{ activity_type: 'work', allow_without_area: 1, work_mode: 'online', shift: 'Dzień', note: 'Po rozszerzeniu produkcji' }] }, admin);
     const comparison = repository.plannerRawData(raw.id, planDate, extendedDate, admin);
     assert.ok(comparison.raw_changes.length >= 4);
+    assert.ok(comparison.raw_changes.some(change=>change.kind==='time'&&change.plan_date===planDate));
+    assert.equal(comparison.time_adjustments.find(item=>item.user_id===worker.id&&item.plan_date===planDate)?.work_start_time,'07:00');
     assert.equal(comparison.entries.find(item => item.plan_date === extendedDate)?.note, 'Snapshot rozszerzenia');
     assert.equal(repository.planner(planDate, planDate, admin).entries.find(item => item.user_id === worker.id).note, 'Późniejsza produkcja', 'RAW must not mutate production before publication');
 
     const published = repository.publishPlannerRawPlan(raw.id, { notify_users: 1 }, admin);
     assert.equal(published.notified_users, 1);
     assert.equal(repository.planner(planDate, planDate, admin).entries.find(item => item.user_id === worker.id).note, 'Wariant prywatny');
+    assert.equal(repository.planner(planDate,planDate,admin).time_adjustments.find(item=>item.user_id===worker.id)?.work_start_time,'07:00');
+    assert.equal(repository.planner(planDate,planDate,admin).time_adjustments.find(item=>item.user_id===worker.id)?.overtime_weighted_balance_override,5);
     assert.equal(repository.planner(absenceDate, absenceDate, admin).absences.find(item => item.user_id === worker.id)?.note, 'Wolne RAW');
     assert.equal(repository.planner(extendedDate, extendedDate, admin).entries.find(item => item.user_id === worker.id).note, 'Snapshot rozszerzenia');
     repository.withProject(foreignProject.id, () => assert.equal(repository.planner(planDate, planDate, repository.me(admin.id, foreignProject.id)).entries.find(item => item.user_id === worker.id).note, 'Obcy projekt RAW'));
@@ -2261,6 +2267,7 @@ test('Planner RAW plans stay private, compare changes and publish with personal 
     assert.ok(backup.tables.planner_raw_plans.some(item => item.id === raw.id));
     assert.ok(backup.tables.planner_raw_projects.some(item => item.raw_plan_id === raw.id && item.project_id === foreignProject.id));
     assert.ok(backup.tables.planner_raw_absences.some(item => item.raw_plan_id === raw.id));
+    assert.ok(backup.tables.planner_raw_time_adjustments.some(item=>item.raw_plan_id===raw.id));
   } finally {
     repository.close();
     rmSync(temporary.directory, { recursive: true, force: true });

@@ -2083,6 +2083,31 @@ input:is([type=checkbox],[type=radio]) { accent-color:var(--blue); cursor:pointe
 .planner-unified .planner-table .absence-chip.time_off { background:#ea580c; }
 .planner-unified .planner-table :is(.plan-chip,.absence-chip) { height:18px; min-height:18px; max-height:18px; margin:0; padding:1px 2px; }
 .planner-unified.planner-detailed .planner-table .plan-chip.shows-areas { height:18px; min-height:18px; max-height:18px; overflow:hidden; }
+.planner-unified.planner-detailed .planner-table .plan-chip.shows-areas { justify-items:stretch; background-color:color-mix(in srgb,var(--project-color,#2563eb) 16%,var(--surface)); border-color:color-mix(in srgb,var(--project-color,#2563eb) 52%,var(--line)); }
+.planner-unified.planner-detailed .planner-table .plan-chip.shows-areas .area-mode-label { display:grid; place-items:center; width:100%; max-width:none; text-align:center; }
+.planner-cell.raw-changed { outline:2px dashed #7c3aed; outline-offset:-3px; background-color:color-mix(in srgb,#7c3aed 9%,var(--surface)); }
+.planner-cell.raw-change-added { outline-color:#16a34a; }.planner-cell.raw-change-removed { outline-color:#dc2626; }
+.planner-raw-change-mark { position:absolute; z-index:9; top:2px; right:2px; display:grid; place-items:center; width:15px; height:15px; color:#fff; background:#7c3aed; border:1px solid var(--surface); border-radius:50%; font-size:9px; font-weight:750; cursor:help; }
+.planner-raw-change-mark.added { background:#16a34a; }.planner-raw-change-mark.removed { background:#dc2626; }
+.raw-change-key { display:inline-grid; place-items:center; width:15px; height:15px; color:#fff; background:#7c3aed; border-radius:50%; font-size:8px; }
+
+@media(min-width:761px) {
+  .planner-entry-row.work-entry>*:not(.planner-area-comments) { grid-row:1; }
+  .planner-entry-row.work-entry>.planner-area-comments { grid-row:2; }
+  .planner-entry-row.transport-entry>* { grid-row:1; }
+  .planner-entry-row.transport-entry>[data-plan-vehicle] { grid-column:1/6; width:100%; min-width:0; }
+}
+
+.hours-charts-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; padding:10px 14px; }
+.hours-chart-card,.hours-weekend-stats { min-width:0; padding:10px; background:var(--surface); border:1px solid var(--line); border-radius:8px; }
+.hours-chart-card h3,.hours-weekend-stats h3 { margin:0 0 7px; font-size:11px; }
+.hours-chart-scroll { overflow:auto; border:1px solid var(--line); border-radius:6px; background:var(--panel-alt); }
+.hours-line-chart { display:block; height:270px; max-width:none; }
+.hours-line-chart .chart-grid line { stroke:var(--line); stroke-width:1; }.hours-line-chart .chart-grid line.zero { stroke:var(--red); stroke-dasharray:4 3; }
+.hours-line-chart text { fill:var(--muted); font-size:9px; }.hours-line-chart .chart-series polyline { fill:none; stroke:var(--series); stroke-width:2; }.hours-line-chart .chart-series circle { fill:var(--series); stroke:var(--surface); stroke-width:1; }
+.hours-chart-legend { display:flex; gap:5px 10px; flex-wrap:wrap; margin-top:7px; color:var(--muted); font-size:8px; }.hours-chart-legend span { display:flex; gap:4px; align-items:center; }.hours-chart-legend i { width:9px; height:9px; background:var(--series); border-radius:50%; }
+.hours-chart-range { margin:0; padding:8px 14px 0; color:var(--muted); font-size:9px; }.hours-weekend-stats { margin:0 14px 14px; }
+.hours-weekend-stats table { width:100%; }
 .planner-table .plan-chip { position:relative; }
 .planner-pending-actions { position:absolute; z-index:7; top:-5px; right:-4px; display:flex; gap:2px; }
 .planner-pending-actions button { display:grid; place-items:center; width:15px; height:15px; min-height:15px; padding:0; color:#fff; background:var(--green); border:1px solid var(--surface); border-radius:50%; font-size:8px; line-height:1; cursor:pointer; }
@@ -2115,4 +2140,5 @@ input:is([type=checkbox],[type=radio]) { accent-color:var(--blue); cursor:pointe
   .planner-entry-row,.planner-entry-row.transport-entry { grid-template-columns:minmax(0,1fr) 30px; }
   .planner-entry-row>*:not(.remove-plan-entry),.planner-entry-row.transport-entry>*:not(.remove-plan-entry) { grid-column:1; }
   .planner-entry-row>.remove-plan-entry,.planner-entry-row.transport-entry>.remove-plan-entry { grid-column:2; grid-row:1/10; }
+  .hours-charts-grid { grid-template-columns:1fr; }
 }

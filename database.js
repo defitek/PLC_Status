@@ -1486,6 +1486,7 @@ function createRepository(db, defaultProjectId) {
     ['planner_raw_projects', 'raw_plan_id IN (SELECT id FROM planner_raw_plans WHERE project_id=?)'],
     ['planner_raw_entries', 'raw_plan_id IN (SELECT id FROM planner_raw_plans WHERE project_id=?)'],
     ['planner_raw_absences', 'raw_plan_id IN (SELECT id FROM planner_raw_plans WHERE project_id=?)'],
+    ['planner_raw_time_adjustments', 'raw_plan_id IN (SELECT id FROM planner_raw_plans WHERE project_id=?)'],
     ['planner_requirements', 'project_id=?'], ['planner_project_requirements', 'project_id=?'], ['planner_holidays', 'project_id=?'], ['planner_absences', 'project_id=?'], ['planner_overlap_reviews', 'project_id=?'], ['planner_time_adjustments', 'project_id=?'],
     ['planner_day_history', 'project_id=?'], ['planner_information_queue', 'project_id=?'], ['planner_snapshots', 'project_id=?'],
     ['calendar_annotations', 'project_id=?'], ['calendar_annotation_scopes', 'annotation_id IN (SELECT id FROM calendar_annotations WHERE project_id=?)'], ['calendar_item_dates', 'project_id=?'],
@@ -1518,7 +1519,7 @@ function createRepository(db, defaultProjectId) {
     'options', 'settings', 'completion_requirements', 'function_groups', 'function_group_elements', 'function_group_subcategories', 'function_group_checks',
     'function_group_check_subcategories', 'status_groups', 'status_subgroups', 'status_columns', 'status_workflow_states', 'status_items', 'status_cell_values', 'status_assignees', 'tasks', 'task_images', 'task_dependencies', 'task_checklist', 'task_scope_checklist', 'task_assignees', 'open_points', 'entity_dependencies',
     'daily_notes', 'daily_note_sections', 'daily_note_section_scopes', 'daily_note_section_links', 'daily_note_section_recipients', 'goals', 'goal_links', 'entity_mentions', 'entity_links', 'entity_requirements', 'entity_edit_locks', 'entity_comments', 'comment_mentions', 'entity_notification_preferences', 'user_communication_preferences', 'notifications', 'audit_log',
-    'export_templates', 'project_sequences', 'planner_entries', 'planner_raw_plans', 'planner_raw_users', 'planner_raw_projects', 'planner_raw_entries', 'planner_raw_absences', 'planner_requirements', 'planner_project_requirements', 'planner_holidays', 'planner_absences', 'planner_overlap_reviews', 'planner_time_adjustments', 'planner_day_history', 'planner_information_queue', 'planner_snapshots',
+    'export_templates', 'project_sequences', 'planner_entries', 'planner_raw_plans', 'planner_raw_users', 'planner_raw_projects', 'planner_raw_entries', 'planner_raw_absences', 'planner_raw_time_adjustments', 'planner_requirements', 'planner_project_requirements', 'planner_holidays', 'planner_absences', 'planner_overlap_reviews', 'planner_time_adjustments', 'planner_day_history', 'planner_information_queue', 'planner_snapshots',
     'announcements', 'announcement_labels', 'announcement_scopes', 'announcement_users', 'announcement_links', 'announcement_label_links', 'announcement_reads', 'announcement_snoozes', 'calendar_annotations', 'calendar_annotation_scopes', 'calendar_item_dates',
     'shift_handovers', 'shift_handover_items', 'automation_rules', 'automation_rule_hits', 'saved_views',
     'project_meetings', 'project_meeting_items', 'project_meeting_item_assignees', 'project_meeting_item_workers', 'external_dependencies', 'external_dependency_updates'
@@ -1747,10 +1748,32 @@ function createRepository(db, defaultProjectId) {
       FROM planner_project_locks lock JOIN users u ON u.id=lock.locked_by WHERE lock.project_id=?`, activeProjectId());
   }
 
+  function plannerConflictingProjectLocks() {
+    cleanupPlannerLocks();
+    return all(`SELECT lock.project_id,project.code project_code,lock.locked_by,owner.display_name locked_by_name,
+      COUNT(DISTINCT current_membership.user_id) affected_users,
+      GROUP_CONCAT(DISTINCT affected.display_name) affected_user_names
+      FROM planner_project_locks lock
+      JOIN projects project ON project.id=lock.project_id AND project.active=1
+      JOIN users owner ON owner.id=lock.locked_by
+      JOIN project_memberships locked_membership ON locked_membership.project_id=lock.project_id
+        AND locked_membership.active=1 AND locked_membership.planner_enabled=1
+      JOIN project_memberships current_membership ON current_membership.user_id=locked_membership.user_id
+        AND current_membership.project_id=? AND current_membership.active=1 AND current_membership.planner_enabled=1
+      JOIN users affected ON affected.id=current_membership.user_id AND affected.active=1
+      WHERE lock.project_id!=?
+      GROUP BY lock.project_id,project.code,lock.locked_by,owner.display_name
+      ORDER BY project.sort_order,project.code`, activeProjectId(), activeProjectId());
+  }
+
   function checkoutPlanner(currentUser) {
     cleanupPlannerLocks();
     const existing = plannerLock(currentUser);
     if (existing && Number(existing.locked_by) !== Number(currentUser.id)) throw appError(`Planner jest wyewidencjonowany przez: ${existing.locked_by_name}`, 409);
+    if (!existing) {
+      const conflict = plannerConflictingProjectLocks()[0];
+      if (conflict) throw appError(`Nie można wyewidencjonować Plannera. Projekt ${conflict.project_code} został wyewidencjonowany przez ${conflict.locked_by_name} i obejmuje ${conflict.affected_users} współdzielonych pracowników`, 409);
+    }
     db.prepare(`INSERT INTO planner_project_locks(project_id,locked_by) VALUES(?,?)
       ON CONFLICT(project_id) DO UPDATE SET last_activity_at=CURRENT_TIMESTAMP`).run(activeProjectId(), currentUser.id);
     return plannerLock(currentUser);
@@ -1846,7 +1869,7 @@ function createRepository(db, defaultProjectId) {
     if(!missing&&Math.abs(total-dailyHours)>0.01) throw appError(`Przydział godzin do projektów musi sumować się do dziennego czasu pracy (${dailyHours} h)`);
   }
 
-  function validatePlannerRawAllocatedHours(rawPlanId,userId,planDate,projectId,normalized){
+  function validatePlannerRawAllocatedHours(rawPlanId,userId,planDate,projectId,normalized,dailyHoursOverride=null){
     const targetWork=normalized.filter(entry=>entry.activityType==='work');
     const rows=all("SELECT project_id,work_mode,allocated_hours FROM planner_raw_entries WHERE raw_plan_id=? AND user_id=? AND plan_date=? AND project_id!=? AND transport_mode!='transport_only' ORDER BY project_id,id",rawPlanId,userId,planDate,projectId);
     const projects=new Map();
@@ -1854,7 +1877,10 @@ function createRepository(db, defaultProjectId) {
     if(targetWork.length)projects.set(Number(projectId),{mode:targetWork[0].workMode,values:new Set(targetWork.filter(entry=>entry.allocatedHours!==null).map(entry=>entry.allocatedHours))});
     if(![...projects.values()].some(item=>item.values.size))return;
     if([...projects.values()].some(item=>item.values.size>1))throw appError('Projekt może mieć tylko jedną wartość przydzielonych godzin na osobę i dzień');
-    const mode=[...projects.values()][0]?.mode||'offline';const dailyHours=Number(one('SELECT value FROM system_settings WHERE key=?',mode==='online'?'planner_online_hours':'planner_offline_hours')?.value||8);
+    const mode=[...projects.values()][0]?.mode||'offline';
+    const savedTime=one('SELECT work_start_time,work_end_time FROM planner_raw_time_adjustments WHERE raw_plan_id=? AND project_id=? AND user_id=? AND plan_date=?',rawPlanId,projectId,userId,planDate);
+    const customHours=Number.isFinite(Number(dailyHoursOverride))&&Number(dailyHoursOverride)>0?Number(dailyHoursOverride):plannerTimeRangeHours(savedTime?.work_start_time,savedTime?.work_end_time);
+    const dailyHours=customHours||Number(one('SELECT value FROM system_settings WHERE key=?',mode==='online'?'planner_online_hours':'planner_offline_hours')?.value||8);
     const explicit=[...projects.values()].filter(item=>item.values.size).map(item=>[...item.values][0]);const missing=projects.size-explicit.length;const total=explicit.reduce((sum,value)=>sum+value,0);
     if(total>dailyHours+0.01)throw appError(`Przydział godzin do projektów przekracza dzienny czas pracy (${dailyHours} h)`);
     if(!missing&&Math.abs(total-dailyHours)>0.01)throw appError(`Przydział godzin do projektów musi sumować się do dziennego czasu pracy (${dailyHours} h)`);
@@ -2633,7 +2659,24 @@ function createRepository(db, defaultProjectId) {
       if (absenceLabel(before) === absenceLabel(after)) return [];
       return [{ kind: 'absence', project_id: null, project_label: 'Wszystkie projekty', user_id: userId, display_name: one('SELECT display_name FROM users WHERE id=?', userId)?.display_name || `#${userId}`, plan_date: planDate, before: absenceLabel(before), after: absenceLabel(after) }];
     });
-    return [...entryChanges, ...absenceChanges].sort((left, right) => left.plan_date.localeCompare(right.plan_date) || left.display_name.localeCompare(right.display_name, 'pl') || Number(left.project_id || 0) - Number(right.project_id || 0));
+    const productionTime = userIds.length && projectIds.length ? all(`SELECT * FROM planner_time_adjustments
+      WHERE project_id IN (${projectPlaceholders}) AND user_id IN (${userPlaceholders}) AND plan_date BETWEEN ? AND ?`, ...projectIds, ...userIds, plan.from_date, plan.to_date) : [];
+    const rawTime = all('SELECT * FROM planner_raw_time_adjustments WHERE raw_plan_id=?', plan.id);
+    const timeKeys = new Set([...productionTime, ...rawTime].map(item => `${item.project_id}:${item.user_id}:${item.plan_date}`));
+    const timeShape = item => item ? JSON.stringify({
+      actual_hours_adjustment:Number(item.actual_hours_adjustment||0),overtime_raw_adjustment:Number(item.overtime_raw_adjustment||0),overtime_weighted_adjustment:Number(item.overtime_weighted_adjustment||0),
+      work_start_time:item.work_start_time||'',work_end_time:item.work_end_time||'',overtime_raw_balance_override:item.overtime_raw_balance_override??null,overtime_weighted_balance_override:item.overtime_weighted_balance_override??null,note:clean(item.note)
+    }) : '';
+    const timeLabel = item => item ? [item.work_start_time&&item.work_end_time?`${item.work_start_time}–${item.work_end_time}`:'godziny automatyczne',item.overtime_raw_balance_override!==null&&item.overtime_raw_balance_override!==undefined?`saldo ${item.overtime_raw_balance_override} h`:'',item.overtime_weighted_balance_override!==null&&item.overtime_weighted_balance_override!==undefined?`saldo ważone ${item.overtime_weighted_balance_override} h`:'',item.note].filter(Boolean).join(' · ') : 'brak korekty czasu';
+    const timeChanges = [...timeKeys].sort().flatMap(key => {
+      const [projectIdText,userIdText,planDate]=key.split(':'); const projectId=Number(projectIdText); const userId=Number(userIdText);
+      const before=productionTime.find(item=>Number(item.project_id)===projectId&&Number(item.user_id)===userId&&item.plan_date===planDate);
+      const after=rawTime.find(item=>Number(item.project_id)===projectId&&Number(item.user_id)===userId&&item.plan_date===planDate);
+      if(timeShape(before)===timeShape(after))return [];
+      const project=projects.get(projectId); const user=one('SELECT display_name FROM users WHERE id=?',userId);
+      return [{kind:'time',project_id:projectId,project_label:project?.code||project?.name||`#${projectId}`,user_id:userId,display_name:user?.display_name||`#${userId}`,plan_date:planDate,before:timeLabel(before),after:timeLabel(after)}];
+    });
+    return [...entryChanges, ...absenceChanges, ...timeChanges].sort((left, right) => left.plan_date.localeCompare(right.plan_date) || left.display_name.localeCompare(right.display_name, 'pl') || Number(left.project_id || 0) - Number(right.project_id || 0));
   }
 
   function plannerRawPlans(currentUser) {
@@ -2670,6 +2713,11 @@ function createRepository(db, defaultProjectId) {
         SELECT ?,absence.user_id,absence.absence_date,absence.absence_type,absence.note FROM system_absences absence
         WHERE absence.absence_date BETWEEN ? AND ? AND EXISTS(
           SELECT 1 FROM planner_raw_users scope WHERE scope.raw_plan_id=? AND scope.user_id=absence.user_id)`).run(planId, fromDate, toDate, planId);
+      db.prepare(`INSERT INTO planner_raw_time_adjustments(raw_plan_id,project_id,user_id,plan_date,actual_hours_adjustment,overtime_raw_adjustment,overtime_weighted_adjustment,work_start_time,work_end_time,overtime_raw_balance_override,overtime_weighted_balance_override,note,updated_by)
+        SELECT ?,adjustment.project_id,adjustment.user_id,adjustment.plan_date,adjustment.actual_hours_adjustment,adjustment.overtime_raw_adjustment,adjustment.overtime_weighted_adjustment,adjustment.work_start_time,adjustment.work_end_time,adjustment.overtime_raw_balance_override,adjustment.overtime_weighted_balance_override,adjustment.note,adjustment.updated_by
+        FROM planner_time_adjustments adjustment WHERE adjustment.plan_date BETWEEN ? AND ?
+          AND EXISTS(SELECT 1 FROM planner_raw_users scope WHERE scope.raw_plan_id=? AND scope.user_id=adjustment.user_id)
+          AND EXISTS(SELECT 1 FROM planner_raw_projects project_scope WHERE project_scope.raw_plan_id=? AND project_scope.project_id=adjustment.project_id)`).run(planId,fromDate,toDate,planId,planId);
       db.exec('COMMIT');
       return plannerRawPlans(currentUser).find(plan => plan.id === planId);
     } catch (error) { db.exec('ROLLBACK'); if (String(error.message).includes('UNIQUE')) throw appError('Plan RAW o tej nazwie już istnieje'); throw error; }
@@ -2685,6 +2733,7 @@ function createRepository(db, defaultProjectId) {
     try {
       db.prepare('DELETE FROM planner_raw_entries WHERE raw_plan_id=? AND (plan_date<? OR plan_date>?)').run(plan.id, fromDate, toDate);
       db.prepare('DELETE FROM planner_raw_absences WHERE raw_plan_id=? AND (absence_date<? OR absence_date>?)').run(plan.id, fromDate, toDate);
+      db.prepare('DELETE FROM planner_raw_time_adjustments WHERE raw_plan_id=? AND (plan_date<? OR plan_date>?)').run(plan.id, fromDate, toDate);
       const addedRanges = [];
       if (fromDate < plan.from_date) addedRanges.push([fromDate, shiftDate(plan.from_date, -1)]);
       if (toDate > plan.to_date) addedRanges.push([shiftDate(plan.to_date, 1), toDate]);
@@ -2696,7 +2745,12 @@ function createRepository(db, defaultProjectId) {
       const copyAbsences = db.prepare(`INSERT OR IGNORE INTO planner_raw_absences(raw_plan_id,user_id,absence_date,absence_type,note)
         SELECT ?,absence.user_id,absence.absence_date,absence.absence_type,absence.note FROM system_absences absence
         WHERE absence.absence_date BETWEEN ? AND ? AND EXISTS(SELECT 1 FROM planner_raw_users scope WHERE scope.raw_plan_id=? AND scope.user_id=absence.user_id)`);
-      addedRanges.forEach(([from, to]) => { if (from <= to) { copyEntries.run(plan.id, from, to, plan.id, plan.id); copyAbsences.run(plan.id, from, to, plan.id); } });
+      const copyTime = db.prepare(`INSERT OR IGNORE INTO planner_raw_time_adjustments(raw_plan_id,project_id,user_id,plan_date,actual_hours_adjustment,overtime_raw_adjustment,overtime_weighted_adjustment,work_start_time,work_end_time,overtime_raw_balance_override,overtime_weighted_balance_override,note,updated_by)
+        SELECT ?,adjustment.project_id,adjustment.user_id,adjustment.plan_date,adjustment.actual_hours_adjustment,adjustment.overtime_raw_adjustment,adjustment.overtime_weighted_adjustment,adjustment.work_start_time,adjustment.work_end_time,adjustment.overtime_raw_balance_override,adjustment.overtime_weighted_balance_override,adjustment.note,adjustment.updated_by
+        FROM planner_time_adjustments adjustment WHERE adjustment.plan_date BETWEEN ? AND ?
+          AND EXISTS(SELECT 1 FROM planner_raw_users scope WHERE scope.raw_plan_id=? AND scope.user_id=adjustment.user_id)
+          AND EXISTS(SELECT 1 FROM planner_raw_projects project_scope WHERE project_scope.raw_plan_id=? AND project_scope.project_id=adjustment.project_id)`);
+      addedRanges.forEach(([from, to]) => { if (from <= to) { copyEntries.run(plan.id, from, to, plan.id, plan.id); copyAbsences.run(plan.id, from, to, plan.id); copyTime.run(plan.id,from,to,plan.id,plan.id); } });
       db.prepare('UPDATE planner_raw_plans SET name=?,from_date=?,to_date=?,updated_at=CURRENT_TIMESTAMP WHERE id=?').run(name, fromDate, toDate, plan.id);
       db.exec('COMMIT');
       return plannerRawPlans(currentUser).find(item => Number(item.id) === Number(plan.id));
@@ -2757,6 +2811,8 @@ function createRepository(db, defaultProjectId) {
     data.area_day_summary = currentMeta ? calculateAreaDays(currentProjectId, currentMeta.hierarchy, data.requirements) : [];
     const overlapGroups = new Map(); visible.forEach(entry => { const key = `${entry.user_id}:${entry.plan_date}`; if (!overlapGroups.has(key)) overlapGroups.set(key, new Set()); overlapGroups.get(key).add(Number(entry.project_id)); });
     data.overlap_reviews = [...overlapGroups].filter(([, projects]) => projects.size > 1).map(([key, projects]) => { const [userId, planDate] = key.split(':'); return { project_id: currentProjectId, user_id: Number(userId), plan_date: planDate, status: 'pending', other_project_codes: [...projects].filter(projectId => projectId !== currentProjectId).map(projectId => projectMeta.get(projectId)?.project?.code).filter(Boolean).join(', ') }; });
+    data.time_adjustments = data.can_manage_time ? all(`SELECT * FROM planner_raw_time_adjustments
+      WHERE raw_plan_id=? AND project_id=? AND plan_date BETWEEN ? AND ? ORDER BY plan_date,user_id`,plan.id,currentProjectId,range.from,range.to) : [];
     if (data.can_manage_time) data.time_details = plannerTimeCalculation(range, data.users, visible, data.absences, data.holidays || [], data.time_adjustments || [], range);
     data.raw_plan = plan; data.raw_changes = plannerRawChanges(plan);
     return data;
@@ -2778,7 +2834,12 @@ function createRepository(db, defaultProjectId) {
     const rawModes=new Set(normalized.filter(entry=>entry.activityType==='work').map(entry=>entry.workMode));
     all(`SELECT DISTINCT work_mode FROM planner_raw_entries WHERE raw_plan_id=? AND user_id=? AND plan_date=? AND project_id!=? AND transport_mode!='transport_only'`,plan.id,userId,planDate,targetProjectId).forEach(row=>rawModes.add(row.work_mode));
     if(rawModes.size>1) throw appError('Plan RAW nie może łączyć pracy ON i OFF tego samego dnia');
-    validatePlannerRawAllocatedHours(plan.id,userId,planDate,targetProjectId,normalized);
+    const hasTimeAdjustment=['actual_hours_adjustment','overtime_raw_adjustment','overtime_weighted_adjustment','work_start_time','work_end_time','overtime_raw_balance_override','overtime_weighted_balance_override','adjustment_note'].some(key=>Object.hasOwn(input,key));
+    const rawStart=clean(input.work_start_time); const rawEnd=clean(input.work_end_time);
+    if(hasTimeAdjustment&&Boolean(rawStart)!==Boolean(rawEnd))throw appError('Podaj jednocześnie godzinę rozpoczęcia i zakończenia pracy');
+    const workStart=rawStart?nullableTime(rawStart):null; const workEnd=rawEnd?nullableTime(rawEnd):null;
+    if(hasTimeAdjustment&&((rawStart&&!workStart)||(rawEnd&&!workEnd)))throw appError('Godziny pracy muszą mieć format HH:MM');
+    validatePlannerRawAllocatedHours(plan.id,userId,planDate,targetProjectId,normalized,plannerTimeRangeHours(workStart,workEnd));
     const insert = db.prepare(`INSERT INTO planner_raw_entries(raw_plan_id,project_id,user_id,plan_date,shift,controller_group_id,work_mode,transport_mode,duration_hours,allocated_hours,count_in_manpower,vehicle_id,note)
       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`);
     db.exec('BEGIN IMMEDIATE');
@@ -2792,6 +2853,17 @@ function createRepository(db, defaultProjectId) {
         if (Number(input.clear_all_projects)) db.prepare('DELETE FROM planner_raw_entries WHERE raw_plan_id=? AND user_id=? AND plan_date=?').run(plan.id, userId, planDate);
         else db.prepare('DELETE FROM planner_raw_entries WHERE raw_plan_id=? AND project_id=? AND user_id=? AND plan_date=?').run(plan.id, targetProjectId, userId, planDate);
         normalized.forEach(entry => insert.run(plan.id, targetProjectId, userId, planDate, entry.shift, entry.groupId, entry.workMode, entry.transportMode, entry.durationHours, entry.allocatedHours, entry.countInManpower, entry.vehicleId, entry.note));
+      }
+      if(hasTimeAdjustment){
+        const actualAdjustment=Number(input.actual_hours_adjustment||0); const rawAdjustment=Number(input.overtime_raw_adjustment||0); const weightedAdjustment=Number(input.overtime_weighted_adjustment||0);
+        const rawBalance=nullableNumber(input.overtime_raw_balance_override); const weightedBalance=nullableNumber(input.overtime_weighted_balance_override); const adjustmentNote=clean(input.adjustment_note);
+        if(input.overtime_raw_balance_override!==''&&input.overtime_raw_balance_override!==null&&input.overtime_raw_balance_override!==undefined&&rawBalance===null)throw appError('Saldo nadgodzin musi być liczbą');
+        if(input.overtime_weighted_balance_override!==''&&input.overtime_weighted_balance_override!==null&&input.overtime_weighted_balance_override!==undefined&&weightedBalance===null)throw appError('Saldo nadgodzin z mnożnikiem musi być liczbą');
+        db.prepare('DELETE FROM planner_raw_time_adjustments WHERE raw_plan_id=? AND project_id=? AND user_id=? AND plan_date=?').run(plan.id,targetProjectId,userId,planDate);
+        if(actualAdjustment||rawAdjustment||weightedAdjustment||workStart||workEnd||rawBalance!==null||weightedBalance!==null||adjustmentNote){
+          db.prepare(`INSERT INTO planner_raw_time_adjustments(raw_plan_id,project_id,user_id,plan_date,actual_hours_adjustment,overtime_raw_adjustment,overtime_weighted_adjustment,work_start_time,work_end_time,overtime_raw_balance_override,overtime_weighted_balance_override,note,updated_by)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(plan.id,targetProjectId,userId,planDate,actualAdjustment,rawAdjustment,weightedAdjustment,workStart,workEnd,rawBalance,weightedBalance,adjustmentNote,currentUser.id);
+        }
       }
       db.prepare('UPDATE planner_raw_plans SET updated_at=CURRENT_TIMESTAMP WHERE id=?').run(plan.id);
       db.exec('COMMIT');
@@ -2826,6 +2898,10 @@ function createRepository(db, defaultProjectId) {
       for (const projectId of managedProjectIds) {
         db.prepare(`DELETE FROM planner_entries WHERE project_id=? AND user_id IN (${userPlaceholders}) AND plan_date BETWEEN ? AND ?`).run(projectId, ...userIds, plan.from_date, plan.to_date);
         all('SELECT * FROM planner_raw_entries WHERE raw_plan_id=? AND project_id=? ORDER BY id', plan.id, projectId).forEach(entry => insert.run(projectId, entry.user_id, entry.plan_date, entry.shift, entry.controller_group_id, entry.work_mode, entry.transport_mode, entry.duration_hours, entry.allocated_hours??null, entry.count_in_manpower, entry.vehicle_id, entry.note, currentUser.id));
+        db.prepare(`DELETE FROM planner_time_adjustments WHERE project_id=? AND user_id IN (${userPlaceholders}) AND plan_date BETWEEN ? AND ?`).run(projectId,...userIds,plan.from_date,plan.to_date);
+        db.prepare(`INSERT INTO planner_time_adjustments(project_id,user_id,plan_date,actual_hours_adjustment,overtime_raw_adjustment,overtime_weighted_adjustment,work_start_time,work_end_time,overtime_raw_balance_override,overtime_weighted_balance_override,note,updated_by)
+          SELECT project_id,user_id,plan_date,actual_hours_adjustment,overtime_raw_adjustment,overtime_weighted_adjustment,work_start_time,work_end_time,overtime_raw_balance_override,overtime_weighted_balance_override,note,?
+          FROM planner_raw_time_adjustments WHERE raw_plan_id=? AND project_id=?`).run(currentUser.id,plan.id,projectId);
       }
       all('SELECT user_id,absence_date FROM planner_raw_absences WHERE raw_plan_id=?', plan.id).forEach(absence => {
         db.prepare('DELETE FROM planner_entries WHERE user_id=? AND plan_date=?').run(absence.user_id, absence.absence_date);

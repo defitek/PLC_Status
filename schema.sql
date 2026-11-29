@@ -604,6 +604,25 @@ CREATE TABLE IF NOT EXISTS planner_raw_absences (
   UNIQUE(raw_plan_id,user_id,absence_date)
 ) STRICT;
 
+CREATE TABLE IF NOT EXISTS planner_raw_time_adjustments (
+  raw_plan_id INTEGER NOT NULL REFERENCES planner_raw_plans(id) ON DELETE CASCADE,
+  project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  plan_date TEXT NOT NULL,
+  actual_hours_adjustment REAL NOT NULL DEFAULT 0,
+  overtime_raw_adjustment REAL NOT NULL DEFAULT 0,
+  overtime_weighted_adjustment REAL NOT NULL DEFAULT 0,
+  work_start_time TEXT,
+  work_end_time TEXT,
+  overtime_raw_balance_override REAL,
+  overtime_weighted_balance_override REAL,
+  note TEXT NOT NULL DEFAULT '',
+  updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY(raw_plan_id,project_id,user_id,plan_date)
+) STRICT, WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS planner_cross_project_requests (
   id INTEGER PRIMARY KEY,
   source_project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -1214,6 +1233,7 @@ CREATE INDEX IF NOT EXISTS idx_planner_user_date_project ON planner_entries(user
 CREATE INDEX IF NOT EXISTS idx_planner_raw_owner ON planner_raw_plans(project_id,owner_user_id,updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_planner_raw_entries_date ON planner_raw_entries(raw_plan_id,plan_date,user_id);
 CREATE INDEX IF NOT EXISTS idx_planner_raw_absences_date ON planner_raw_absences(raw_plan_id,absence_date,user_id);
+CREATE INDEX IF NOT EXISTS idx_planner_raw_time_adjustments_date ON planner_raw_time_adjustments(raw_plan_id,plan_date,user_id);
 CREATE INDEX IF NOT EXISTS idx_planner_cross_project_target ON planner_cross_project_requests(target_project_id,status,plan_date,user_id);
 CREATE INDEX IF NOT EXISTS idx_planner_cross_project_source ON planner_cross_project_requests(source_project_id,status,created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_planner_history_day ON planner_day_history(project_id,user_id,plan_date,created_at);
