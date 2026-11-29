@@ -19,7 +19,7 @@ const state = {
   dialog: null, dialogStack: [], dialogInitial: '', dirtyCloseAttempt: new WeakSet(), goalDraftLinks: [], goalPickerCollections: null, linkDraft: [], statusMode: 'list', taskMode: 'board', taskShowCompleted: false, pointMode: 'list', pointSection: 'points', trendPeriod: 'week',
   functionGroupController: '', functionPointGroup: null, functionPointDraft: [],
   notesFrom: '', notesTo: '', notesWeek: '', draggingTask: false, plannerFrom: '', plannerDays: 14, plannerShowHours: false, plannerShowAreas: false, plannerShowHistory: false, plannerDetailedView: false, plannerToolsVisible: false, plannerFiltersVisible: false,
-  plannerCell: null, plannerClipboard: null, plannerDragEntry: null, plannerDragDay: null, plannerDragging: false, plannerSelection: new Set(), plannerEntrySelection: new Set(), plannerExpandedCells: new Set(), plannerSelectionAnchor: null, plannerScrollLeft: 0, plannerScrollTop: 0, plannerSelectionAbort: null, plannerRawPlans: [], plannerRawPlanId: null, calendarFrom: '', calendarTo: '', calendarMode: 'week', calendarTypes: ['task', 'point', 'status', 'goal', 'note', 'annotation'], calendarPriorities: [...PRIORITY_VALUES], calendarOnlyMine: false, calendarCategory: '', calendarPlanner: null, calendarPlanningVisible: false, calendarRequirementEdit: false,
+  plannerCell: null, plannerClipboard: null, plannerDragEntry: null, plannerDragDay: null, plannerDragging: false, plannerSelection: new Set(), plannerEntrySelection: new Set(), plannerExpandedCells: new Set(), plannerSelectionAnchor: null, plannerScrollLeft: 0, plannerScrollTop: 0, plannerSelectionAbort: null, plannerRawPlans: [], plannerRawPlanId: null, plannerHoursChartReport: null, plannerHoursChartFrom: '', plannerHoursChartTo: '', plannerHoursChartMode: 'weekly', calendarFrom: '', calendarTo: '', calendarMode: 'week', calendarTypes: ['task', 'point', 'status', 'goal', 'note', 'annotation'], calendarPriorities: [...PRIORITY_VALUES], calendarOnlyMine: false, calendarCategory: '', calendarPlanner: null, calendarPlanningVisible: false, calendarRequirementEdit: false,
   plannerFilters: { users: [], projects: [], modes: [], shifts: [], activities: [] }, plannerFiltersLoaded: false, plannerHighlightedUsers: new Set(), plannerHighlightedDates: new Set(), plannerSnapshots: [], plannerUndoStack: [], plannerRedoStack: [], plannerHistoryReplaying: false,
   plannerRequirementEdit: false, requirementProjectId: null, requirementLevel: 'areas', requirementFrom: '', requirementDays: 14, requirementData: null, requirementDraft: new Map(), requirementBaseline: new Map(), requirementDirty: new Set(), requirementSelection: null, requirementCollapsedGroups: new Set(), plannerCollapsedRequirementProjects: new Set(), requirementGridAbort: null, requirementPointerSelecting: false, requirementFill: null,
   kpiModules: ['status', 'tasks', 'points', 'goals'], globalTrendMode: 'combined', overviewDetailed: false, detailedKpiMode: 'combined', detailedKpiPeriod: 'week', linkPickerAllowed: [], linkPickerDraft: [], linkPickerCollections: null, actionResolve: null, actionDialogGeneration: 0, actionClosingGeneration: 0, configPanel: null, configScroll: 0, hierarchySelection: null, dailySummaryOpening: false,
@@ -4093,37 +4093,63 @@ async function refreshAfterPlannerHolidayChange(message) {
   toast(`${message} · godziny zostały przeliczone ponownie`);
 }
 
-function plannerHoursWeeklyData(report){
-  const weeks=[...new Set((report.details||[]).map(item=>isoWeek(item.date).label))].sort((left,right)=>left.localeCompare(right,undefined,{numeric:true}));
+function plannerHoursWeeklyData(report,mode='weekly'){
+  const weeks=[...new Set((report.details||[]).map(item=>isoWeek(item.date).label))];
   const users=(report.users||[]).map(user=>({id:Number(user.user_id),name:user.display_name}));
+  const valuesFor=(details,selector)=>weeks.map(week=>details.filter(item=>isoWeek(item.date).label===week).reduce((sum,item)=>sum+selector(item),0));
+  const displayValues=values=>mode==='cumulative'?values.reduce((result,value,index)=>(result.push(value+(index?result[index-1]:0)),result),[]):values;
   const rows=users.map(user=>{
     const details=(report.details||[]).filter(item=>Number(item.user_id)===user.id);
-    const weekly=weeks.map(week=>details.filter(item=>isoWeek(item.date).label===week).reduce((sum,item)=>sum+Number(item.actual_hours||0),0));
-    const overtime=weeks.map(week=>details.filter(item=>isoWeek(item.date).label===week).reduce((sum,item)=>sum+Number(item.overtime_weighted||0),0));
+    const weekly=displayValues(valuesFor(details,item=>Number(item.actual_hours||0)));
+    const overtime=displayValues(valuesFor(details,item=>Number(item.overtime_weighted||0)));
+    const weekendWork=displayValues(valuesFor(details,item=>{if(Number(item.actual_hours||0)<=0)return 0;const day=new Date(`${item.date}T12:00:00Z`).getUTCDay();return item.is_holiday||day===6||day===0?1:0;}));
     const dispositions=details.filter(item=>Number(item.actual_hours||0)>0).reduce((result,item)=>{const day=new Date(`${item.date}T12:00:00Z`).getUTCDay();if(item.is_holiday)result.holidays+=1;else if(day===6)result.saturdays+=1;else if(day===0)result.sundays+=1;return result;},{saturdays:0,sundays:0,holidays:0});
-    return {...user,weekly,overtime,dispositions};
+    return {...user,weekly,overtime,weekendWork,dispositions};
   });
   return {weeks,rows};
 }
 
-function plannerHoursSvgChart(weeks,rows,field,title){
+function plannerHoursSvgChart(weeks,rows,field,title,unit='h'){
   if(!weeks.length||!rows.length)return `<section class="hours-chart-card"><h3>${escapeHtml(title)}</h3><p class="empty">Brak danych do wykresu.</p></section>`;
   const colors=['#2563eb','#16a34a','#ea580c','#7c3aed','#0891b2','#dc2626','#4f46e5','#65a30d','#c026d3','#0f766e'];
   const values=rows.flatMap(row=>row[field]); let minimum=Math.min(0,...values); let maximum=Math.max(0,...values); if(maximum===minimum)maximum=minimum+1;
   const width=Math.max(620,weeks.length*72); const height=270; const left=48; const right=18; const top=24; const bottom=48; const plotWidth=width-left-right; const plotHeight=height-top-bottom;
   const x=index=>weeks.length===1?left+plotWidth/2:left+index*plotWidth/(weeks.length-1); const y=value=>top+(maximum-value)/(maximum-minimum)*plotHeight;
   const grid=Array.from({length:5},(_,index)=>{const value=maximum-(maximum-minimum)*index/4;const yy=y(value);return `<line x1="${left}" y1="${yy}" x2="${width-right}" y2="${yy}"/><text x="${left-6}" y="${yy+3}" text-anchor="end">${value.toFixed(1)}</text>`;}).join('');
-  const lines=rows.map((row,rowIndex)=>{const points=row[field].map((value,index)=>`${x(index)},${y(value)}`).join(' ');return `<polyline points="${points}" style="--series:${colors[rowIndex%colors.length]}"/><g>${row[field].map((value,index)=>`<circle cx="${x(index)}" cy="${y(value)}" r="3" style="--series:${colors[rowIndex%colors.length]}"><title>${escapeHtml(row.name)} · ${weeks[index]} · ${Number(value).toFixed(1)} h</title></circle>`).join('')}</g>`;}).join('');
+  const lines=rows.map((row,rowIndex)=>{const points=row[field].map((value,index)=>`${x(index)},${y(value)}`).join(' ');return `<polyline points="${points}" style="--series:${colors[rowIndex%colors.length]}"/><g>${row[field].map((value,index)=>`<circle cx="${x(index)}" cy="${y(value)}" r="3" style="--series:${colors[rowIndex%colors.length]}"><title>${escapeHtml(row.name)} · ${weeks[index]} · ${Number(value).toFixed(unit==='h'?1:0)} ${unit}</title></circle>`).join('')}</g>`;}).join('');
   const labels=weeks.map((week,index)=>`<text x="${x(index)}" y="${height-24}" text-anchor="middle">${escapeHtml(week)}</text>`).join('');
   const legend=rows.map((row,index)=>`<span><i style="--series:${colors[index%colors.length]}"></i>${escapeHtml(row.name)}</span>`).join('');
   return `<section class="hours-chart-card"><h3>${escapeHtml(title)}</h3><div class="hours-chart-scroll"><svg class="hours-line-chart" viewBox="0 0 ${width} ${height}" style="width:${width}px" role="img" aria-label="${escapeHtml(title)}"><g class="chart-grid">${grid}${maximum>0&&minimum<0?`<line class="zero" x1="${left}" y1="${y(0)}" x2="${width-right}" y2="${y(0)}"/>`:''}</g><g class="chart-series">${lines}</g><g class="chart-labels">${labels}</g></svg></div><div class="hours-chart-legend">${legend}</div></section>`;
 }
 
+function renderPlannerHoursCharts(){
+  const report=state.plannerHoursChartReport||{users:[],details:[]}; const from=state.plannerHoursChartFrom; const to=state.plannerHoursChartTo; const mode=state.plannerHoursChartMode;
+  const {weeks,rows}=plannerHoursWeeklyData(report,mode);
+  const stats=rows.map(row=>`<tr><td>${escapeHtml(row.name)}</td><td>${row.dispositions.saturdays}</td><td>${row.dispositions.sundays}</td><td>${row.dispositions.holidays}</td><td><b>${row.dispositions.sundays+row.dispositions.holidays}</b></td></tr>`).join('')||'<tr><td colspan="5" class="empty">Brak dyspozycji w zakresie.</td></tr>';
+  const modeLabel=mode==='cumulative'?'wartości narastające z każdym CW':'wartości dla każdego CW';
+  $('#planner-hours-charts-content').innerHTML=`<section class="planner-hours-chart-toolbar"><button type="button" class="secondary" id="planner-hours-charts-back">← Wróć do kalkulacji</button><label><span>Od</span><input type="date" id="planner-hours-charts-from" value="${escapeHtml(from)}"></label><label><span>Do</span><input type="date" id="planner-hours-charts-to" value="${escapeHtml(to)}"></label><label><span>Widok</span><select id="planner-hours-charts-mode"><option value="weekly" ${mode==='weekly'?'selected':''}>Per Calendar Week</option><option value="cumulative" ${mode==='cumulative'?'selected':''}>Narastająco z każdym CW</option></select></label><button type="button" class="primary" id="planner-hours-charts-recalculate">Przelicz i pokaż</button><small>${displayDate(from)} – ${displayDate(to)} · ${modeLabel}</small></section><div class="hours-charts-grid" data-hours-chart-mode="${mode}">${plannerHoursSvgChart(weeks,rows,'weekly',`Godziny przepracowane · ${modeLabel}`)}${plannerHoursSvgChart(weeks,rows,'overtime',`Nadgodziny po mnożniku · ${modeLabel}`)}${plannerHoursSvgChart(weeks,rows,'weekendWork',`Dyspozycje w soboty, niedziele i święta · ${modeLabel}`,'dni')}</div><section class="hours-weekend-stats"><h3>Dyspozycje w dni wolne · cały wybrany zakres</h3><div class="tablewrap"><table><thead><tr><th>Pracownik</th><th>Soboty</th><th>Niedziele</th><th>Święta</th><th>Niedziele + święta</th></tr></thead><tbody>${stats}</tbody></table></div></section>`;
+  $('#planner-hours-charts-back').addEventListener('click',()=>$('#planner-hours-charts-dialog').close());
+  $('#planner-hours-charts-mode').addEventListener('change',event=>{state.plannerHoursChartFrom=$('#planner-hours-charts-from').value;state.plannerHoursChartTo=$('#planner-hours-charts-to').value;state.plannerHoursChartMode=event.currentTarget.value;renderPlannerHoursCharts();});
+  $('#planner-hours-charts-recalculate').addEventListener('click',recalculatePlannerHoursCharts);
+}
+
 function openPlannerHoursCharts(report,from,to){
-  const {weeks,rows}=plannerHoursWeeklyData(report||{users:[],details:[]});
-  const stats=rows.map(row=>`<tr><td>${escapeHtml(row.name)}</td><td>${row.dispositions.saturdays}</td><td>${row.dispositions.sundays}</td><td>${row.dispositions.holidays}</td><td><b>${row.dispositions.saturdays+row.dispositions.sundays+row.dispositions.holidays}</b></td></tr>`).join('')||'<tr><td colspan="5" class="empty">Brak dyspozycji w zakresie.</td></tr>';
-  $('#planner-hours-charts-content').innerHTML=`<p class="hours-chart-range">Zakres: ${displayDate(from)} – ${displayDate(to)} · wartości tygodniowe</p><div class="hours-charts-grid">${plannerHoursSvgChart(weeks,rows,'weekly','Godziny przepracowane w kolejnych tygodniach')}${plannerHoursSvgChart(weeks,rows,'overtime','Nadgodziny po mnożniku w kolejnych tygodniach')}</div><section class="hours-weekend-stats"><h3>Dyspozycje w dni wolne</h3><div class="tablewrap"><table><thead><tr><th>Pracownik</th><th>Soboty</th><th>Niedziele</th><th>Święta</th><th>Razem</th></tr></thead><tbody>${stats}</tbody></table></div></section>`;
-  $('#planner-hours-charts-dialog').showModal();
+  state.plannerHoursChartReport=report||{users:[],details:[]}; state.plannerHoursChartFrom=from; state.plannerHoursChartTo=to;
+  renderPlannerHoursCharts();
+  if(!$('#planner-hours-charts-dialog').open)$('#planner-hours-charts-dialog').showModal();
+}
+
+async function recalculatePlannerHoursCharts(){
+  const from=$('#planner-hours-charts-from')?.value; const to=$('#planner-hours-charts-to')?.value; const days=from&&to&&from<=to?dateRange(from,to):[];
+  if(!from||!to||from>to||!days.length||days.at(-1)!==to||days.length>366)return toast('Zakres wykresu może obejmować maksymalnie 366 dni',true);
+  const button=$('#planner-hours-charts-recalculate');button.disabled=true;button.textContent='Przeliczanie…';
+  try{
+    const endpoint=state.plannerRawPlanId?`/api/planner/raw-plans/${state.plannerRawPlanId}`:'/api/planner';
+    const recalculated=await api(`${endpoint}?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`);
+    state.plannerHoursChartReport=recalculated.time_details;state.plannerHoursChartFrom=from;state.plannerHoursChartTo=to;
+    renderPlannerHoursReport(recalculated.time_details,from,to,new Intl.DateTimeFormat('pl-PL',{dateStyle:'short',timeStyle:'medium'}).format(new Date()));
+    renderPlannerHoursCharts();toast(`Przeliczono wykresy dla okresu ${displayDate(from)} – ${displayDate(to)}`);
+  }catch(error){button.disabled=false;button.textContent='Przelicz i pokaż';toast(error.message,true);}
 }
 
 function renderPlannerHoursReport(report, from, to, recalculatedAt = '') {
