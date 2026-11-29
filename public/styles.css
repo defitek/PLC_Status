@@ -2107,7 +2107,7 @@ input:is([type=checkbox],[type=radio]) { accent-color:var(--blue); cursor:pointe
 .hours-chart-scroll { overflow:auto; border:1px solid var(--line); border-radius:6px; background:var(--panel-alt); }
 .hours-line-chart { display:block; height:270px; max-width:none; }
 .hours-line-chart .chart-grid line { stroke:var(--line); stroke-width:1; }.hours-line-chart .chart-grid line.zero { stroke:var(--red); stroke-dasharray:4 3; }
-.hours-line-chart text { fill:var(--muted); font-size:9px; }.hours-line-chart .chart-series polyline { fill:none; stroke:var(--series); stroke-width:2; }.hours-line-chart .chart-series circle { fill:var(--series); stroke:var(--surface); stroke-width:1; }
+.hours-line-chart text { fill:var(--muted); font-size:9px; }.hours-line-chart .chart-series .chart-line-visible { fill:none; stroke:var(--series); stroke-width:2; pointer-events:none; }.hours-line-chart .chart-series .chart-line-hit { fill:none; stroke:transparent; stroke-width:14; pointer-events:stroke; cursor:help; }.hours-line-chart .chart-series circle { fill:var(--series); stroke:var(--surface); stroke-width:1; }
 .hours-chart-legend { display:flex; gap:5px 10px; flex-wrap:wrap; margin-top:7px; color:var(--muted); font-size:8px; }.hours-chart-legend span { display:flex; gap:4px; align-items:center; }.hours-chart-legend i { width:9px; height:9px; background:var(--series); border-radius:50%; }
 .hours-chart-range { margin:0; padding:8px 14px 0; color:var(--muted); font-size:9px; }.hours-weekend-stats { margin:0 14px 14px; }
 .hours-weekend-stats table { width:100%; }

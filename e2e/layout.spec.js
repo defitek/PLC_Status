@@ -532,7 +532,15 @@ test('Planner udostępnia transport, wolne i urlop w narzędziach oraz menu kont
   const savedGenericCell = page.locator(`.planner-cell[data-user-id="${genericUserId}"][data-date="${genericDate}"]`);
   const genericChip = savedGenericCell.locator('.plan-chip.excluded-from-manpower');
   await expect(savedGenericCell.locator('.planner-cell-note')).toHaveAttribute('title', new RegExp(genericNote));
-  await expect(genericChip.locator('.mode-label')).toBeVisible();
+  await expect(genericChip.locator('.area-mode-label')).toBeVisible();
+  const genericAreaStyle = await genericChip.locator('.area-mode-label').evaluate(element => {
+    const label = element.getBoundingClientRect();
+    const tile = element.closest('.plan-chip').getBoundingClientRect();
+    return { width: Math.round(label.width), height: Math.round(label.height), tileWidth: Math.round(tile.width), tileHeight: Math.round(tile.height), textAlign: getComputedStyle(element).textAlign };
+  });
+  expect(genericAreaStyle.width).toBeGreaterThanOrEqual(genericAreaStyle.tileWidth - 2);
+  expect(genericAreaStyle.height).toBeGreaterThanOrEqual(genericAreaStyle.tileHeight - 2);
+  expect(genericAreaStyle.textAlign).toBe('center');
   await expect(genericChip).not.toContainText(/\b(?:ON|OFF|D|N)\b/);
   await expect(genericChip).not.toContainText('Bez obszaru');
   await expect(genericChip).toHaveAttribute('title', /manpoweru/);
@@ -627,6 +635,9 @@ test('Planner przelicza godziny po dodaniu święta i dla ręcznie wybranego okr
   await page.locator('#planner-hours-charts-open').click();
   await expect(page.locator('#planner-hours-charts-dialog')).toBeVisible();
   await expect(page.locator('.hours-line-chart')).toHaveCount(3);
+  const firstChartEmployee = (await page.locator('.hours-chart-card').first().locator('.hours-chart-legend span').first().innerText()).trim();
+  await expect(page.locator('.hours-chart-card').first().locator('.chart-line-hit title').first()).toHaveText(firstChartEmployee);
+  await expect(page.locator('.hours-chart-card').first().locator('.chart-line-hit').first()).toHaveCSS('cursor', 'help');
   await expect(page.locator('.hours-weekend-stats thead')).toContainText('Święta');
   await expect(page.locator('.hours-weekend-stats thead')).toContainText('Niedziele + święta');
   await expect(page.locator('#planner-hours-charts-from')).toHaveValue(target.date);
