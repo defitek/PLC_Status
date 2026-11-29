@@ -2423,7 +2423,7 @@ function renderPlanner() {
   ${canCoordinate() ? plannerBulkToolbar() : ''}
   ${canCoordinate() && detailed ? plannerCrossProjectRequestsHtml(data.incoming_cross_project_requests || [], data.outgoing_cross_project_requests || []) : ''}
   ${plannerUnifiedSection(filtered.users, days, entryMap, workMap, summaryMap, data.area_day_summary || [], data.can_manage_requirements, absenceMap, timeMap, holidayMap, detailed && state.plannerShowHours && data.can_manage_time, overlapMap, detailed ? data.annotations || [] : [], detailed && state.plannerShowAreas, filtered.matchingEntries || [])}
-  <p class="planner-legend"><span class="mode-dot online"></span> praca online <span class="offline-texture-key"></span> praca offline <span class="transport-color-key"></span> T · transport <span class="vacation-color-key"></span> urlop <span class="time-off-color-key"></span> wolne ${detailed ? '<span class="night-shift-key"></span> zmiana nocna ' : ''}${plannerProjectLegend(data)}${detailed ? ' <span class="workload-dot"></span> zadania / punkty / status / notatki' : ''}${data.can_manage_requirements ? '<span class="requirement-values-key"><i class="on-tag">2/10</i> online <i class="off-tag">3/3</i> offline · obsada/zapotrzebowanie</span><span class="requirement-shortage-key"></span> obsada poniżej zapotrzebowania' : ''}</p>`;
+  <p class="planner-legend"><span class="mode-dot online"></span> praca online <span class="offline-texture-key"></span> praca offline <span class="night-shift-key"></span> praca nocna <span class="transport-color-key"></span> T · transport <span class="vacation-color-key"></span> urlop <span class="time-off-color-key"></span> wolne ${detailed ? '<span class="workload-dot"></span> zadania / punkty / status / notatki ' : ''}${plannerProjectLegend(data)}${data.can_manage_requirements ? '<span class="requirement-values-key"><i class="on-tag">2/10</i> online <i class="off-tag">3/3</i> offline · obsada/zapotrzebowanie</span><span class="requirement-shortage-key"></span> obsada poniżej zapotrzebowania' : '<span class="requirement-values-key"><i class="on-tag">ON</i> online <i class="off-tag">OFF</i> offline · obsada</span>'}</p>`;
   $('#content').classList.toggle('planner-hide-areas', !detailed || !state.plannerShowAreas);
   $('#planner-days').value = String(state.plannerDays);
   $('#planner-days').addEventListener('change', async event => { state.plannerDays = Number(event.target.value); state.plannerScrollLeft = 0; state.plannerScrollTop = 0; clearPlannerSelections(false); await reloadPlanner(); });
@@ -3051,7 +3051,7 @@ function plannerUnifiedSection(users, days, entryMap, workMap, summaryMap, areaD
   const requirementTools = showRequirements && state.plannerRequirementEdit ? `<div class="planner-inline-requirement-toolbar"><span><b>Edycja zapotrzebowania</b><small>Cały projekt i obszary główne · ON/OFF, np. 4/2 · suma obszarów nie może przekroczyć wartości projektu</small></span><label>Projekt <select id="planner-requirement-project-inline">${requirementProjects.map(project => `<option value="${project.id}">${escapeHtml(project.planner_short_code || project.code)} · ${escapeHtml(project.name || project.code)}</option>`).join('')}</select></label><button type="button" class="mini" id="planner-requirement-copy-inline">Kopiuj</button><button type="button" class="mini" id="planner-requirement-paste-inline">Wklej</button><button type="button" class="secondary" id="planner-requirements-cancel-inline" ${state.requirementDirty.size?'':'disabled'}>Anuluj zmiany</button><button type="button" class="primary" id="planner-requirements-save-inline">Zapisz zapotrzebowanie</button><span class="requirement-selection-meta" id="requirement-selection-count-inline">Brak zaznaczenia</span><span class="requirement-dirty-meta" id="requirement-dirty-count-inline">Brak niezapisanych zmian</span></div>` : '';
   const dayHeader = (date, number = false) => { const weekend = [0, 6].includes(new Date(`${date}T12:00:00Z`).getUTCDay()); const holiday = holidayMap.get(date); return `<th class="${date === today() ? 'today' : ''} ${holiday ? 'holiday' : ''} ${weekend ? 'weekend' : ''} ${state.plannerHighlightedDates.has(date)?'visual-highlight':''}" data-planner-date-header="${date}" title="${escapeHtml(holiday?.name || '')}">${number ? date.slice(8, 10) : new Intl.DateTimeFormat('pl-PL', { weekday: 'short', timeZone: 'UTC' }).format(new Date(`${date}T12:00:00Z`))}${holiday && !number ? `<span class="holiday-info" title="${escapeHtml(holiday.name)}">i</span>` : ''}</th>`; };
   const annotationRow = annotations.length ? `<tr class="planner-annotation-row"><th class="person-col"><b>Adnotacje</b><small>z Kalendarza</small></th>${days.map(date => `<td class="${date===today()?'today':''} ${state.plannerHighlightedDates.has(date)?'visual-highlight':''}">${annotations.filter(item => item.start_date <= date && item.end_date >= date).map(item => { const scopes = (item.scope_labels || []).join(', ') || 'Cały projekt'; return `<span class="planner-annotation-chip" style="--annotation-bg:${item.background_color || '#dcfce7'};--annotation-text:${item.text_color || '#14532d'}" title="${escapeHtml([item.title, scopes, item.description].filter(Boolean).join(' · '))}"><b>${escapeHtml(item.title)}</b><small>${escapeHtml(scopes)}</small></span>`; }).join('')}</td>`).join('')}</tr>` : '';
-  const staffingLegend=showRequirements?'':`<small class="planner-staffing-legend"><i class="on-tag">ON</i> online · <i class="off-tag">OFF</i> offline</small>`;
+  const staffingLegend=`<small class="planner-staffing-legend"><i class="on-tag">ON</i> online · <i class="off-tag">OFF</i> offline</small>`;
   const footer = `<tfoot><tr class="total-headcount-row"><th class="person-col"><span>Obsada razem</span>${staffingLegend}</th>${days.map(date => { const summary = summaryMap.get(date); return `<td class="${date === today() ? 'today' : ''} ${state.plannerHighlightedDates.has(date)?'visual-highlight':''}" data-total-date="${date}" title="Łącznie ${summary?.headcount || 0} · online ${summary?.online_headcount || 0} · offline ${summary?.offline_headcount || 0}"><b>${summary?.headcount || 0}</b><small><i class="on-tag">${summary?.online_headcount || 0}</i><i class="off-tag">${summary?.offline_headcount || 0}</i></small></td>`; }).join('')}</tr>${requirementTools ? `<tr class="requirement-toolbar-row"><td colspan="${days.length + 1}">${requirementTools}</td></tr>` : ''}${areaRows}</tfoot>`;
   const todaySummary=summaryMap.get(today());
   return `<section class="planner-shell planner-unified ${detailed ? 'planner-detailed' : 'planner-simplified'} ${state.plannerRequirementEdit ? 'requirements-editing' : ''}" ${state.plannerRequirementEdit ? 'id="planner-inline-requirements"' : ''}><header><div><strong>Plan zespołu</strong><small>Klik zaznacza · Ctrl+przeciągnięcie zaznacza zakres · Ctrl+Shift+klik zaznacza prostokąt · klik nazwy lub dnia oznacza widok · skróty: P praca · T transport · U urlop · W wolne · E edycja · Delete wyczyść dzień</small></div><span class="planner-table-meta"><b>${todaySummary?.headcount || 0}</b> osób dzisiaj · <b>${users.length}</b> uczestników</span></header><div class="planner-scroll"><table class="planner-table compact" style="--planner-days:${days.length};--requirement-days:${days.length}"><colgroup><col class="planner-person-column">${days.map(()=>'<col class="planner-day-column">').join('')}</colgroup><thead><tr><th class="person-col planner-person-heading" rowspan="4">Pracownik</th>${months.map(item => `<th colspan="${item.count}">${escapeHtml(item.value)}</th>`).join('')}</tr><tr>${weeks.map(item => `<th colspan="${item.count}">${escapeHtml(item.value)}</th>`).join('')}</tr><tr>${days.map(date => dayHeader(date)).join('')}</tr><tr>${days.map(date => dayHeader(date, true)).join('')}</tr></thead><tbody>${annotationRow}${users.map(user => `<tr class="${Number(user.id) === Number(state.me.id) ? 'planner-current-user' : ''} ${state.plannerHighlightedUsers.has(Number(user.id))?'visual-highlight':''}"><th class="person-col" data-planner-user-header="${user.id}" title="Kliknij, aby oznaczyć wiersz; Ctrl+klik dodaje kolejne osoby"><b>${escapeHtml(user.display_name)}</b>${detailed ? `<small>${escapeHtml(user.planned_areas || 'bez obszaru')}</small>` : ''}${showTime ? `<em>${Number((state.planner.time_details?.users || []).find(item => item.user_id === user.id)?.actual_hours || 0).toFixed(1)} h</em>` : ''}</th>${days.map(date => plannerCell(user, date, entryMap.get(`${user.id}:${date}`) || [], workMap.get(`${user.id}:${date}`), absenceMap.get(`${user.id}:${date}`), timeMap.get(`${user.id}:${date}`), holidayMap.get(date), showTime, overlapMap.get(`${user.id}:${date}`), detailed)).join('')}</tr>`).join('') || `<tr><td colspan="${days.length + 1}" class="empty compact-empty">Brak uczestników Plannera.</td></tr>`}</tbody>${footer}</table></div></section>`;
@@ -3614,7 +3614,8 @@ function prepareInlinePlannerRequirements() {
   state.requirementData = plannerRequirementData(projectId);
   if (reset) {
     state.requirementDraft = new Map(); state.requirementBaseline = new Map(); state.requirementDirty = new Set();
-    state.requirementSelection = null; state.requirementCollapsedGroups = new Set();
+    state.requirementSelection = null;
+    state.requirementCollapsedGroups = new Set((state.requirementData?.areas || []).some(group => !group.parent_id) ? [0] : []);
   }
   mergePlannerRequirementData(state.requirementData);
 }
@@ -3672,7 +3673,8 @@ async function openPlannerRequirements(date = today(), groupId = '') {
   state.requirementProjectId = Number(state.requirementProjectId || state.me.current_project?.id || 0);
   state.requirementData = plannerRequirementData(state.requirementProjectId);
   state.requirementDraft = new Map(); state.requirementBaseline = new Map(); state.requirementDirty = new Set();
-  state.requirementSelection = null; state.requirementCollapsedGroups = new Set();
+  state.requirementSelection = null;
+  state.requirementCollapsedGroups = new Set((state.requirementData?.areas || []).some(group => !group.parent_id) ? [0] : []);
   mergePlannerRequirementData(state.requirementData);
   $('#requirement-days').value = String(state.requirementDays);
   renderPlannerRequirementsCalendar();
@@ -3693,30 +3695,19 @@ async function loadPlannerRequirementRange() {
 
 function requirementHierarchy() {
   const groups = state.requirementData?.areas || [];
-  const eligible = [{id:0,name:'Cały projekt',path_label:'Cały projekt',path_names:['Cały projekt'],depth:0,parent_id:null,is_project_total:true},...groups.filter(group => !group.parent_id)];
-  const allowed = new Set(eligible.map(group => Number(group.id)));
-  const children = new Map();
-  for (const group of eligible) {
-    const parent = allowed.has(Number(group.parent_id)) ? Number(group.parent_id) : 0;
-    if (!children.has(parent)) children.set(parent, []);
-    children.get(parent).push(group);
+  const project = {id:0,name:'Cały projekt',path_label:'Cały projekt',path_names:['Cały projekt'],depth:0,parent_id:null,is_project_total:true};
+  const areas = groups.filter(group => !group.parent_id);
+  const children = new Map([[0, areas]]);
+  const rows = [{group:project,depth:0,hasChildren:Boolean(areas.length)}];
+  if (!state.requirementCollapsedGroups.has(0)) {
+    for (const group of areas) rows.push({group,depth:1,hasChildren:false});
   }
-  const rows = [];
-  const walk = (parentId, depth) => {
-    for (const group of children.get(parentId) || []) {
-      const hasChildren = Boolean(children.get(Number(group.id))?.length);
-      rows.push({ group, depth, hasChildren });
-      if (hasChildren && !state.requirementCollapsedGroups.has(Number(group.id))) walk(Number(group.id), depth + 1);
-    }
-  };
-  rows.push({group:eligible[0],depth:0,hasChildren:false});
-  for(const group of eligible.slice(1)) rows.push({group,depth:0,hasChildren:false});
   return { rows, children };
 }
 
 function requirementCollapsibleGroups() {
   const { children } = requirementHierarchy();
-  return [...children.entries()].filter(([id, items]) => id && items.length).map(([id]) => Number(id));
+  return [...children.entries()].filter(([, items]) => items.length).map(([id]) => Number(id));
 }
 
 function renderPlannerRequirementsCalendar() {

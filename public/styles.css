@@ -2068,7 +2068,9 @@ input:is([type=checkbox],[type=radio]) { accent-color:var(--blue); cursor:pointe
 #planner-entry-add-work,#planner-entry-add-transport { margin:0; }
 .requirement-project-toggle:disabled { opacity:1; cursor:default; }
 .planner-unified .planner-table .absence-chip { background:var(--surface); }
-.planner-unified .planner-table .absence-chip>b { padding:2px 5px; color:#fff; border-radius:3px; text-align:center; }
+.planner-unified .planner-table .absence-chip>b { flex:1 1 auto; width:auto; min-width:0; max-width:none; padding:2px 5px; color:#fff; border-radius:3px; text-align:center; }
+.planner-unified .planner-table .absence-chip>small { display:none; }
+.planner-unified .planner-table .absence-chip>.plan-note { position:absolute; z-index:2; top:-4px; right:-4px; display:grid; width:13px; height:13px; border-radius:50%; font-size:7px; }
 .planner-unified .planner-table .absence-chip.vacation>b { background:#7c3aed; }
 .planner-unified .planner-table .absence-chip.time_off>b { background:#ea580c; }
 .planner-staffing-legend { display:block; margin-top:2px; color:var(--muted); font-size:7px!important; font-weight:400; white-space:normal!important; }
@@ -2080,6 +2082,19 @@ input:is([type=checkbox],[type=radio]) { accent-color:var(--blue); cursor:pointe
 .planner-information-preview em { color:var(--muted); font-size:8px; font-style:normal; }
 .offline-texture-key { background-image:repeating-linear-gradient(0deg,transparent 0 4px,color-mix(in srgb,currentColor 16%,transparent) 4px 5px),repeating-linear-gradient(90deg,transparent 0 4px,color-mix(in srgb,currentColor 16%,transparent) 4px 5px)!important; }
 .night-shift-key { background-image:repeating-linear-gradient(135deg,var(--blue-soft) 0 5px,color-mix(in srgb,var(--blue) 18%,var(--blue-soft)) 5px 6px)!important; }
+
+/* Zaznaczenie arkusza zapotrzebowania ma pierwszeństwo przed dniem bieżącym i niedoborem. */
+.planner-unified .planner-table .requirement-edit-row td[data-requirement-cell].selected {
+  position:relative;
+  z-index:12;
+  background:color-mix(in srgb,var(--blue-soft) 68%,var(--surface))!important;
+  box-shadow:inset 0 0 0 2px var(--blue),0 0 0 1px var(--surface)!important;
+}
+.planner-unified .planner-table .requirement-edit-row td[data-requirement-cell].selected .requirement-grid-input {
+  position:relative;
+  z-index:1;
+  background:color-mix(in srgb,var(--blue-soft) 55%,var(--input))!important;
+}
 
 @media(max-width:760px) {
   .planner-entry-row,.planner-entry-row.transport-entry { grid-template-columns:minmax(0,1fr) 30px; }

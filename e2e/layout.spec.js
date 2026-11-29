@@ -263,12 +263,33 @@ test('Planner ma zwarte wiersze, osobne oznaczenia widoku i rozwijane filtry wie
 
   await expect(page.locator('.requirement-values-key')).toContainText('online');
   await expect(page.locator('.requirement-values-key')).toContainText('offline');
+  await expect(page.locator('.planner-legend .night-shift-key')).toBeVisible();
+  const legendOrder = await page.locator('.planner-legend').evaluate(legend => {
+    const selectors = ['.mode-dot.online', '.offline-texture-key', '.night-shift-key', '.transport-color-key', '.vacation-color-key', '.time-off-color-key', '.project-color-key', '.requirement-values-key'];
+    return selectors.map(selector => [...legend.children].findIndex(element => element.matches(selector)));
+  });
+  expect(legendOrder.every((position, index) => position >= 0 && (index === 0 || position > legendOrder[index - 1]))).toBe(true);
   const total = page.locator('.total-headcount-row td').first();
   await expect(total.locator('small')).not.toContainText(/ON|OFF/);
+  await expect(page.locator('.total-headcount-row .planner-staffing-legend')).toContainText('ON online · OFF offline');
   const projectRow = page.locator('.requirement-project-row').first();
   if (await projectRow.count()) await expect(projectRow.locator('.person-col')).not.toContainText(/obsada razem/i);
   await page.locator('#planner-requirements-open').click();
+  const requirementRows = page.locator('.requirement-edit-row');
+  await expect(requirementRows).toHaveCount(1);
+  await expect(requirementRows.first().locator('[data-requirement-toggle-inline="0"]')).toHaveAttribute('aria-label', /Rozwiń/);
+  await requirementRows.first().locator('[data-requirement-toggle-inline="0"]').click();
+  expect(await page.locator('.requirement-edit-row').count()).toBeGreaterThan(1);
   const requirementInput = page.locator('.requirement-grid-input').first();
+  await requirementInput.focus();
+  const selectedRequirementCell = requirementInput.locator('xpath=..');
+  await selectedRequirementCell.evaluate(cell => cell.classList.add('today', 'shortage'));
+  const selectedRequirementStyle = await selectedRequirementCell.evaluate(cell => ({
+    zIndex: getComputedStyle(cell).zIndex,
+    shadow: getComputedStyle(cell).boxShadow
+  }));
+  expect(Number(selectedRequirementStyle.zIndex)).toBeGreaterThan(5);
+  expect(selectedRequirementStyle.shadow).not.toBe('none');
   const requirementBefore = await requirementInput.inputValue();
   await requirementInput.fill(requirementBefore === '1/0' ? '2/0' : '1/0');
   await expect(page.locator('#planner-requirements-cancel-inline')).toBeEnabled();
@@ -411,10 +432,10 @@ test('Planner udostępnia transport, wolne i urlop w narzędziach oraz menu kont
     expect(design.innerBackground).not.toBe(design.outerBackground);
     expect(design.innerNarrower).toBe(true);
   }
-  for (const design of tileDesigns.slice(0, 3)) {
-    expect(design.innerWidth).toBe(38);
-    expect(design.innerHeight).toBe(14);
-  }
+  expect(tileDesigns[0].innerWidth).toBe(38);
+  for (const design of tileDesigns.slice(0, 3)) expect(design.innerHeight).toBe(14);
+  expect(tileDesigns[1].innerWidth).toBeGreaterThan(38);
+  expect(tileDesigns[2].innerWidth).toBeGreaterThan(38);
   expect(tileDesigns[3].innerWidth).toBeGreaterThan(38);
   expect(tileDesigns[3].innerHeight).toBeGreaterThanOrEqual(14);
 
