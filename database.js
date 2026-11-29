@@ -1789,13 +1789,25 @@ function createRepository(db, defaultProjectId) {
         AND membership.active=1 AND membership.planner_enabled=1
       JOIN projects p ON p.id=lock.project_id AND p.active=1
       JOIN users u ON u.id=lock.locked_by
-      WHERE lock.project_id!=? AND lock.locked_by!=?
-      ORDER BY lock.last_activity_at DESC LIMIT 1`, asId(userId), activeProjectId(), asId(currentUser?.id));
+      WHERE lock.project_id!=?
+      ORDER BY lock.last_activity_at DESC LIMIT 1`, asId(userId), activeProjectId());
   }
 
   function assertPlannerSharedUserUnlocked(userId, currentUser) {
     const lock = plannerSharedUserLock(userId, currentUser);
     if (lock) throw appError(`Plan tej osoby jest wyewidencjonowany w projekcie ${lock.project_code} przez: ${lock.locked_by_name}`, 409);
+  }
+
+  function plannerCrossProjectProposal(value) {
+    let parsed = [];
+    try { parsed = JSON.parse(value || '[]'); } catch { parsed = []; }
+    if (Array.isArray(parsed)) return { operation: 'replace', entries: parsed, legacy: true };
+    if (!parsed || typeof parsed !== 'object') return { operation: 'replace', entries: [], legacy: true };
+    return {
+      operation: parsed.operation === 'delete' ? 'delete' : 'replace',
+      entries: Array.isArray(parsed.entries) ? parsed.entries : [],
+      legacy: false
+    };
   }
 
   function validatePlannerWorkMode(userId, planDate, projectId, normalized) {
@@ -1915,8 +1927,8 @@ function createRepository(db, defaultProjectId) {
     const projectUsers = plannerProjectUsers();
     const canManageRequirements = ['system_admin', 'project_admin', 'moderator'].includes(currentUser?.role);
     const currentPlannerLock = plannerLock(currentUser);
-    const sharedUserLocks = canManageRequirements ? all(`SELECT DISTINCT current_membership.user_id,lock.project_id,project.code project_code,
-      lock.locked_by,owner.display_name locked_by_name
+    const sharedUserLocks = canManageRequirements ? all(`SELECT DISTINCT current_membership.user_id,affected.display_name affected_user_name,
+      lock.project_id,project.code project_code,lock.locked_by,owner.display_name locked_by_name
       FROM planner_project_locks lock
       JOIN project_memberships locked_membership ON locked_membership.project_id=lock.project_id
         AND locked_membership.active=1 AND locked_membership.planner_enabled=1
@@ -1924,8 +1936,9 @@ function createRepository(db, defaultProjectId) {
         AND current_membership.project_id=? AND current_membership.active=1 AND current_membership.planner_enabled=1
       JOIN projects project ON project.id=lock.project_id AND project.active=1
       JOIN users owner ON owner.id=lock.locked_by
-      WHERE lock.project_id!=? AND lock.locked_by!=?
-      ORDER BY current_membership.user_id,lock.last_activity_at DESC`, activeProjectId(), activeProjectId(), asId(currentUser?.id)) : [];
+      JOIN users affected ON affected.id=current_membership.user_id
+      WHERE lock.project_id!=?
+      ORDER BY project.sort_order,affected.sort_order,affected.display_name`, activeProjectId(), activeProjectId()) : [];
     const currentProject = one('SELECT id,code,name,planner_color,planner_short_code FROM projects WHERE id=?', activeProjectId());
     const vehicles = all(`SELECT vehicle.* FROM planner_vehicles vehicle JOIN (
       SELECT MIN(id) id FROM planner_vehicles WHERE active=1 GROUP BY upper(code)
@@ -2189,9 +2202,11 @@ function createRepository(db, defaultProjectId) {
       WHERE request.target_project_id=? AND request.status='pending' ORDER BY request.plan_date,u.sort_order,request.id`, activeProjectId()) : [];
     const outgoingCrossProjectRequests = canManageRequirements ? all(`${requestSelect}
       WHERE request.source_project_id=? AND request.status='pending' ORDER BY request.plan_date,u.sort_order,request.id`, activeProjectId()) : [];
-    const proposedEntries = [...incomingCrossProjectRequests, ...outgoingCrossProjectRequests].flatMap(request => {
-      let proposal = [];
-      try { proposal = JSON.parse(request.entries_json || '[]'); } catch { proposal = []; }
+    const pendingCrossProjectRequests = [...incomingCrossProjectRequests, ...outgoingCrossProjectRequests];
+    const proposedEntries = pendingCrossProjectRequests.flatMap(request => {
+      const payload = plannerCrossProjectProposal(request.entries_json);
+      if (payload.operation === 'delete') return [];
+      const proposal = payload.entries;
       const projectId = Number(request.target_project_id); const project = one('SELECT id,code,name,planner_color,planner_short_code FROM projects WHERE id=?', projectId);
       const proposalHierarchy = hierarchyData(projectId); const groups = new Map(proposalHierarchy.groups.map(group => [Number(group.id),group]));
       return proposal.map((entry,index) => { const area = groups.get(Number(entry.controller_group_id)); return {
@@ -2202,7 +2217,18 @@ function createRepository(db, defaultProjectId) {
       }; });
     });
     const proposalKeys = new Set(proposedEntries.map(entry => `${entry.project_id}:${entry.user_id}:${entry.plan_date}`));
+    const deletionRequests = new Map(pendingCrossProjectRequests.map(request => [
+      `${request.target_project_id}:${request.user_id}:${request.plan_date}`,
+      plannerCrossProjectProposal(request.entries_json).operation === 'delete' ? request : null
+    ]).filter(([, request]) => request));
     [...entries,...crossProjectEntries].forEach(entry => { if (entry.transport_mode !== 'transport_only' && proposalKeys.has(`${entry.project_id}:${entry.user_id}:${entry.plan_date}`)) entry.superseded_by_proposal = true; });
+    [...entries,...crossProjectEntries].forEach(entry => {
+      const request = deletionRequests.get(`${entry.project_id}:${entry.user_id}:${entry.plan_date}`);
+      if (entry.transport_mode === 'transport_only' || !request) return;
+      entry.superseded_by_proposal = true;
+      entry.pending_delete_request_id = request.id;
+      entry.pending_delete = true;
+    });
     const assignmentProjects = canManageRequirements ? all('SELECT id,code,name,planner_color,planner_short_code FROM projects WHERE active=1 ORDER BY sort_order,name,id').map(project => ({
       ...project,
       can_manage: canManagePlannerProject(currentUser, project.id),
@@ -2918,7 +2944,15 @@ function createRepository(db, defaultProjectId) {
         }
         // Oficjalny plan pozostaje aktywny do decyzji projektu docelowego.
         // Ostatnia propozycja zastępuje poprzednią, a transport jest globalny i bezpośredni.
-        const proposalJson = JSON.stringify(workEntries.map(entry => ({ activity_type:'work',controller_group_id:entry.groupId,allow_without_area:entry.groupId?0:1,work_mode:entry.workMode,shift:entry.shift,allocated_hours:entry.allocatedHours,count_in_manpower:entry.countInManpower,note:entry.note })));
+        const proposalJson = JSON.stringify({
+          operation: workEntries.length ? 'replace' : 'delete',
+          entries: workEntries.map(entry => ({ activity_type:'work',controller_group_id:entry.groupId,allow_without_area:entry.groupId?0:1,work_mode:entry.workMode,shift:entry.shift,allocated_hours:entry.allocatedHours,count_in_manpower:entry.countInManpower,note:entry.note }))
+        });
+        const existingRequest = one(`SELECT id,status FROM planner_cross_project_requests
+          WHERE source_project_id=? AND target_project_id=? AND user_id=? AND plan_date=?`, activeProjectId(), targetProjectId, item.userId, item.planDate);
+        if (existingRequest && existingRequest.status !== 'pending') {
+          db.prepare('UPDATE planner_entries SET cross_project_request_id=NULL WHERE cross_project_request_id=?').run(existingRequest.id);
+        }
         upsert.run(activeProjectId(), targetProjectId, item.userId, item.planDate, item.workMode, item.shift, item.countInManpower, item.note, proposalJson, currentUser.id);
         const requestId = Number(one(`SELECT id FROM planner_cross_project_requests WHERE source_project_id=? AND target_project_id=? AND user_id=? AND plan_date=?`, activeProjectId(), targetProjectId, item.userId, item.planDate).id);
         db.prepare("UPDATE planner_cross_project_requests SET status='rejected',decided_by=?,decided_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE target_project_id=? AND user_id=? AND plan_date=? AND status='pending' AND id!=?")
@@ -2949,7 +2983,6 @@ function createRepository(db, defaultProjectId) {
     if (action === 'reject') {
       db.exec('BEGIN IMMEDIATE');
       try {
-        db.prepare('DELETE FROM planner_entries WHERE cross_project_request_id=?').run(request.id);
         db.prepare("UPDATE planner_cross_project_requests SET status='rejected',decided_by=?,decided_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=?").run(currentUser.id, request.id);
         syncPlannerOverlapReview(request.user_id, request.plan_date, currentUser);
         db.exec('COMMIT');
@@ -2961,10 +2994,10 @@ function createRepository(db, defaultProjectId) {
     db.exec('BEGIN IMMEDIATE');
     try {
       const before = plannerDayState(request.user_id, request.plan_date, activeProjectId());
-      let proposal = [];
-      try { proposal = JSON.parse(request.entries_json || '[]'); } catch { proposal = []; }
-      if (!proposal.length) proposal = [{ activity_type:'work',controller_group_id:null,allow_without_area:1,work_mode:request.work_mode,shift:request.shift,count_in_manpower:request.count_in_manpower,note:request.note }];
-      const normalized = normalizePlannerEntries(proposal, activeProjectId()).filter(entry => entry.activityType === 'work');
+      const payload = plannerCrossProjectProposal(request.entries_json);
+      let proposal = payload.entries;
+      if (payload.operation !== 'delete' && payload.legacy && !proposal.length) proposal = [{ activity_type:'work',controller_group_id:null,allow_without_area:1,work_mode:request.work_mode,shift:request.shift,count_in_manpower:request.count_in_manpower,note:request.note }];
+      const normalized = payload.operation === 'delete' ? [] : normalizePlannerEntries(proposal, activeProjectId()).filter(entry => entry.activityType === 'work');
       validatePlannerWorkMode(request.user_id, request.plan_date, activeProjectId(), normalized);
       db.prepare("DELETE FROM planner_entries WHERE project_id=? AND user_id=? AND plan_date=? AND transport_mode!='transport_only'").run(activeProjectId(),request.user_id,request.plan_date);
       const insert = db.prepare(`INSERT INTO planner_entries(project_id,user_id,plan_date,shift,controller_group_id,work_mode,transport_mode,duration_hours,allocated_hours,count_in_manpower,vehicle_id,note,cross_project_request_id,created_by)
@@ -2977,7 +3010,7 @@ function createRepository(db, defaultProjectId) {
         WHERE user_id=? AND plan_date=? AND project_id IN (?,?)`).run(currentUser.id, request.user_id, request.plan_date, request.source_project_id, request.target_project_id);
       recordPlannerDayChange(request.user_id, request.plan_date, before, plannerDayState(request.user_id,request.plan_date,activeProjectId()), currentUser, activeProjectId());
       db.exec('COMMIT');
-      return { id: request.id, status: 'approved', entry_id: entryIds[0] || null };
+      return { id: request.id, status: 'approved', operation: payload.operation, entry_id: entryIds[0] || null };
     } catch (error) { db.exec('ROLLBACK'); throw error; }
   }
 

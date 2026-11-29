@@ -1285,6 +1285,7 @@ test('Planner preserves official cross-project work until approval and excludes 
       let planner = repository.planner(planDate, rejectedDate, admin);
       assert.equal(planner.incoming_cross_project_requests.length, 2);
       assert.ok(planner.shared_user_locks.some(lock => Number(lock.user_id) === Number(workerId) && Number(lock.project_id) === Number(sourceProjectId)), 'source checkout blocks the shared person in the target project');
+      assert.equal(planner.shared_user_locks.find(lock => Number(lock.user_id) === Number(workerId)).affected_user_name, 'Cross Project Worker');
       assert.throws(() => repository.savePlannerDay({ user_id: workerId, plan_date: planDate, entries: [{ activity_type: 'work', allow_without_area: 1, work_mode: 'online', shift: 'Dzień' }] }, admin), /wyewidencjonowany/);
       assert.equal(planner.entries.filter(entry => entry.user_id === workerId).length, 1, 'global transport remains visible while work proposals wait');
       assert.equal(planner.proposed_entries.filter(entry => entry.user_id === workerId).length, 2, 'work proposals are presented separately from the official plan');
@@ -1351,6 +1352,41 @@ test('Planner preserves official cross-project work until approval and excludes 
       planner = repository.planner(rejectedDate, rejectedDate, admin);
       assert.equal(planner.entries.find(item => item.user_id === workerId && item.transport_mode !== 'transport_only').cross_project_status, 'approved');
       assert.equal(planner.entries.find(item => item.user_id === workerId && item.transport_mode === 'transport_only').cross_project_status ?? null, null);
+    });
+    repository.withProject(sourceProjectId, () => {
+      const admin = repository.me(managerId, sourceProjectId);
+      const deletion = repository.createPlannerCrossProjectRequests({ target_project_id: targetProject.id, items: [{
+        user_id: workerId, plan_date: planDate, replace_all: 1, entries: []
+      }] }, admin);
+      assert.equal(deletion.awaiting_approval, 1, 'removal by a non-manager of the target project waits for approval');
+    });
+    repository.withProject(targetProject.id, () => {
+      const admin = repository.me(account.id, targetProject.id);
+      let planner = repository.planner(planDate, planDate, admin);
+      let pendingDelete = planner.incoming_cross_project_requests.find(item => item.plan_date === planDate);
+      assert.ok(pendingDelete, 'target project receives the deletion request');
+      assert.equal(planner.entries.filter(item => item.user_id === workerId && item.transport_mode !== 'transport_only').length, 1, 'official assignment remains until the deletion is approved');
+      assert.equal(planner.entries.find(item => item.user_id === workerId && item.transport_mode !== 'transport_only').pending_delete, true);
+      assert.equal(planner.proposed_entries.filter(item => item.user_id === workerId).length, 0, 'deletion does not fabricate an offline proposal');
+      repository.reviewPlannerCrossProjectRequest(pendingDelete.id, { action: 'reject' }, admin);
+      planner = repository.planner(planDate, planDate, admin);
+      assert.equal(planner.entries.filter(item => item.user_id === workerId && item.transport_mode !== 'transport_only').length, 1, 'rejecting a deletion preserves the official assignment');
+      assert.equal(planner.entries.find(item => item.user_id === workerId && item.transport_mode !== 'transport_only').work_mode, 'online', 'rejection never changes the assignment into offline work');
+    });
+    repository.withProject(sourceProjectId, () => {
+      const admin = repository.me(managerId, sourceProjectId);
+      repository.createPlannerCrossProjectRequests({ target_project_id: targetProject.id, items: [{
+        user_id: workerId, plan_date: planDate, replace_all: 1, entries: []
+      }] }, admin);
+    });
+    repository.withProject(targetProject.id, () => {
+      const admin = repository.me(account.id, targetProject.id);
+      let planner = repository.planner(planDate, planDate, admin);
+      const pendingDelete = planner.incoming_cross_project_requests.find(item => item.plan_date === planDate);
+      repository.reviewPlannerCrossProjectRequest(pendingDelete.id, { action: 'approve' }, admin);
+      planner = repository.planner(planDate, planDate, admin);
+      assert.equal(planner.entries.filter(item => item.user_id === workerId && item.transport_mode !== 'transport_only').length, 0, 'approved deletion removes the official assignment');
+      assert.equal(planner.entries.some(item => item.user_id === workerId && item.transport_mode !== 'transport_only' && item.work_mode === 'offline'), false, 'approved deletion does not create fallback offline work');
       repository.saveUser(managerId, { project_role: 'moderator', project_active: 1, planner_enabled: 0, assignable: 1 });
       targetGroupId = repository.controllerGroups().find(item => !item.parent_id).id;
     });
@@ -1883,6 +1919,7 @@ test('V14 shares users across projects and exposes cross-project plans', () => {
     const planDate = new Date().toISOString().slice(0, 10);
     const originalArea = repository.controllerGroups().find(item => !item.parent_id);
     repository.savePlannerDay({ user_id: worker.id, plan_date: planDate, entries: [{ activity_type: 'work', controller_group_id: originalArea.id, work_mode: 'offline', shift: 'Dzień', note: 'Plan bazowy' }] }, admin);
+    repository.checkinPlanner(admin);
     const project = repository.saveProject(null, { code: 'V14', name: 'Projekt V14', description: 'Test globalnego zespołu', active: 1 });
     assert.match(project.planner_color, /^#[0-9a-f]{6}$/);
     assert.notEqual(project.planner_color, repository.projects().find(item => item.id === 1).planner_color);
@@ -1906,6 +1943,7 @@ test('V14 shares users across projects and exposes cross-project plans', () => {
           { activity_type: 'transport', controller_group_id: area.id, shift: 'Dzień', duration_hours: 1, note: 'Dojazd V14' }
         ]
       }, projectAdmin);
+      repository.checkinPlanner(projectAdmin);
       const day = repository.planner(planDate, planDate, projectAdmin);
       assert.deepEqual(day.entries.map(item => item.activity_type).sort(), ['transport', 'work']);
       assert.equal(day.overlap_reviews.find(item => item.user_id === worker.id)?.status, 'pending');
@@ -2172,18 +2210,25 @@ test('Planner RAW plans stay private, compare changes and publish with personal 
     const planDate = '2027-02-15'; const absenceDate = '2027-02-16'; const extendedDate = '2027-02-17';
     repository.savePlannerDay({ user_id: worker.id, plan_date: planDate, entries: [{ activity_type: 'work', allow_without_area: 1, work_mode: 'online', shift: 'Dzień', note: 'Produkcja' }] }, admin);
     repository.savePlannerDay({ user_id: worker.id, plan_date: absenceDate, absence_type: 'vacation', absence_note: 'Urlop snapshot' }, admin);
+    repository.checkinPlanner(admin);
     const foreignProject = repository.saveProject(null, { code: 'RAW2', name: 'RAW drugi projekt', active: 1 });
     repository.withProject(foreignProject.id, () => {
       const foreignAdmin = repository.me(admin.id, foreignProject.id);
       repository.saveUser(worker.id, { project_active: 1, planner_enabled: 1, assignable: 1, project_role: 'user' });
       repository.savePlannerDay({ user_id: worker.id, plan_date: planDate, entries: [{ activity_type: 'work', allow_without_area: 1, work_mode: 'online', shift: 'Noc', note: 'Drugi projekt snapshot' }] }, foreignAdmin);
+      repository.checkinPlanner(foreignAdmin);
     });
     const raw = repository.createPlannerRawPlan({ name: 'Wariant A', from_date: planDate, to_date: absenceDate }, admin);
     assert.equal(raw.entry_count, 2);
 
     repository.savePlannerDay({ user_id: worker.id, plan_date: planDate, entries: [{ activity_type: 'work', allow_without_area: 1, work_mode: 'online', shift: 'Dzień', note: 'Późniejsza produkcja' }] }, admin);
     repository.savePlannerDay({ user_id: worker.id, plan_date: absenceDate, entries: [{ activity_type: 'work', allow_without_area: 1, work_mode: 'online', shift: 'Dzień', note: 'Produkcja zamiast urlopu' }] }, admin);
-    repository.withProject(foreignProject.id, () => repository.savePlannerDay({ user_id: worker.id, plan_date: planDate, entries: [{ activity_type: 'work', allow_without_area: 1, work_mode: 'online', shift: 'Noc', note: 'Późniejsza zmiana obcego projektu' }] }, repository.me(admin.id, foreignProject.id)));
+    repository.checkinPlanner(admin);
+    repository.withProject(foreignProject.id, () => {
+      const foreignAdmin = repository.me(admin.id, foreignProject.id);
+      repository.savePlannerDay({ user_id: worker.id, plan_date: planDate, entries: [{ activity_type: 'work', allow_without_area: 1, work_mode: 'online', shift: 'Noc', note: 'Późniejsza zmiana obcego projektu' }] }, foreignAdmin);
+      repository.checkinPlanner(foreignAdmin);
+    });
     let snapshot = repository.plannerRawData(raw.id, planDate, absenceDate, admin);
     assert.equal(snapshot.entries.find(item => item.user_id === worker.id)?.note, 'Produkcja');
     assert.equal(snapshot.cross_project_entries.find(item => item.project_id === foreignProject.id)?.note, 'Drugi projekt snapshot');
@@ -2230,6 +2275,7 @@ test('Planner limits a person to three projects and keeps vacation exclusive glo
     const worker = repository.saveUser(null, { username: 'three.projects', display_name: 'Three Projects', password: 'secret123', project_role: 'user', planner_enabled: 1 });
     const planDate = '2027-03-08';
     repository.savePlannerDay({ user_id: worker.id, plan_date: planDate, entries: [{ activity_type: 'work', allow_without_area: 1, work_mode: 'online', shift: 'Dzień' }] }, admin);
+    repository.checkinPlanner(admin);
     const assignedProjects = [1];
     for (let index = 2; index <= 4; index += 1) {
       const project = repository.saveProject(null, { code: `LIM${index}`, name: `Limit ${index}`, active: 1 });
@@ -2239,6 +2285,7 @@ test('Planner limits a person to three projects and keeps vacation exclusive glo
         const save = () => repository.savePlannerDay({ user_id: worker.id, plan_date: planDate, entries: [{ activity_type: 'work', allow_without_area: 1, work_mode: 'online', shift: 'Noc' }] }, projectAdmin);
         if (index < 4) { save(); assignedProjects.push(project.id); }
         else assert.throws(save, /maksymalnie do 3 projektów/);
+        repository.checkinPlanner(projectAdmin);
       });
     }
     repository.withProject(1, () => repository.savePlannerDay({ user_id: worker.id, plan_date: planDate, absence_type: 'vacation', absence_note: 'Wyłączny urlop' }, admin));

@@ -281,14 +281,13 @@ test('Planner ma zwarte wiersze, osobne oznaczenia widoku i rozwijane filtry wie
     expect(currentStyle.marker).toBe('none');
   }
 
-  await expect(page.locator('.requirement-values-key')).toContainText('online');
-  await expect(page.locator('.requirement-values-key')).toContainText('offline');
+  await expect(page.locator('.requirement-values-key')).toHaveCount(0);
   await expect(page.locator('.planner-legend .night-shift-key')).toBeVisible();
   await expect(page.locator('.planner-legend')).not.toContainText('2/10');
   await expect(page.locator('.planner-legend')).not.toContainText('3/3');
   await expect(page.locator('.planner-legend')).not.toContainText('zadania/punkty/status/notatki');
   const legendOrder = await page.locator('.planner-legend').evaluate(legend => {
-    const selectors = ['.mode-dot.online', '.offline-texture-key', '.night-shift-key', '.transport-color-key', '.vacation-color-key', '.time-off-color-key', '.project-color-key', '.requirement-values-key'];
+    const selectors = ['.mode-dot.online', '.offline-texture-key', '.night-shift-key', '.transport-color-key', '.vacation-color-key', '.time-off-color-key', '.project-color-key'];
     return selectors.map(selector => [...legend.children].findIndex(element => element.matches(selector)));
   });
   expect(legendOrder.every((position, index) => position >= 0 && (index === 0 || position > legendOrder[index - 1]))).toBe(true);
@@ -340,6 +339,7 @@ test('Planner udostępnia transport, wolne i urlop w narzędziach oraz menu kont
   const transportNote = `Transport testowy ${transportCode}`;
   const workNote = `Praca testowa ${transportCode}`;
   const genericNote = `Wsparcie poza kalkulacją ${transportCode}`;
+  const historyButtonWidths = await page.locator('#planner-undo, #planner-redo').evaluateAll(buttons => buttons.map(button => Math.round(button.getBoundingClientRect().width)));
   await expect(page.locator('#planner-bulk-toolbar')).toBeHidden();
   await page.locator('#planner-tools-toggle').click();
   await expect(page.locator('#planner-bulk-toolbar')).toBeVisible();
@@ -358,6 +358,9 @@ test('Planner udostępnia transport, wolne i urlop w narzędziach oraz menu kont
   await expect(page.locator('.planner-entry-head')).toContainText('Godz.');
   await expect(page.locator('.planner-entry-head')).toContainText('Min.');
   await expect(page.locator('.planner-entry-head')).toContainText('Manpower');
+  await expect(page.locator('.planner-entry-head span').nth(4)).toHaveText('Manpower');
+  await expect(page.locator('.planner-entry-head span').nth(5)).toHaveText('Godz.');
+  await expect(page.locator('.planner-entry-head span').nth(6)).toHaveText('Min.');
   await page.locator('#planner-dialog-cancel').click();
   await cell.click();
   await page.keyboard.press('t');
@@ -382,6 +385,8 @@ test('Planner udostępnia transport, wolne i urlop w narzędziach oraz menu kont
   await expect(transportChip).toHaveAttribute('title', /7 h 17 min/);
   await expect(page.locator('#planner-bulk-approve')).toBeHidden();
   await expect(page.locator('#planner-undo')).toBeEnabled();
+  await expect(page.locator('#planner-undo')).toContainText('Cofnij (1)');
+  expect(await page.locator('#planner-undo, #planner-redo').evaluateAll(buttons => buttons.map(button => Math.round(button.getBoundingClientRect().width)))).toEqual(historyButtonWidths);
   await expect(page.locator('#planner-information')).not.toHaveText(/· 0$/);
   await expect(savedCell.locator('.planner-history-mark')).toHaveCount(0);
   await page.locator('#planner-history-toggle').check();
@@ -391,6 +396,7 @@ test('Planner udostępnia transport, wolne i urlop w narzędziach oraz menu kont
   await page.locator('#planner-undo').click();
   await expect(savedCell.locator('.plan-chip.transport-only')).toHaveCount(0);
   await expect(page.locator('#planner-redo')).toBeEnabled();
+  await expect(page.locator('#planner-redo')).toContainText('Ponów (1)');
   await page.locator('#planner-redo').click();
   await expect(savedCell.locator('.plan-chip.transport-only')).toContainText(transportCode);
 
@@ -414,9 +420,10 @@ test('Planner udostępnia transport, wolne i urlop w narzędziach oraz menu kont
       };
     });
     expect(transportGrid.vehicle).toEqual({ start: '1', end: '5' });
-    expect(transportGrid.duration).toEqual({ start: '5', end: '7' });
+    expect(transportGrid.duration).toEqual({ start: '6', end: '8' });
     expect(transportGrid.comment.start).toBe('8');
   }
+  await expect(transportRow.locator('.planner-transport-duration label > span')).toHaveCount(0);
   if ((page.viewportSize()?.width || 0) > 700) expect(await transportRow.locator('[data-plan-duration-hours]').evaluate(input => input.getBoundingClientRect().width)).toBeLessThan(75);
   expect(await page.locator('#planner-entry-list').evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
   await page.locator('#planner-dialog-close').click();
@@ -1183,7 +1190,7 @@ test('Planner zachowuje scroll, zaznacza prostokąty i zatwierdza plan międzypr
     await request('/api/select-project', { method: 'POST', body: JSON.stringify({ project_id: target.id }) });
     await request(`/api/users/${worker.id}`, { method: 'PATCH', body: JSON.stringify({ project_role: 'user', project_active: 1, planner_enabled: 1, assignable: 1 }) });
     await request('/api/select-project', { method: 'POST', body: JSON.stringify({ project_id: me.current_project.id }) });
-    return { sourceProjectId: me.current_project.id, sourceProjectShortCode: me.current_project.planner_short_code, targetProjectId: target.id, targetProjectCode: target.code, targetProjectShortCode: target.planner_short_code, targetProjectColor: target.planner_color, workerId: worker.id, workerName: worker.display_name };
+    return { sourceProjectId: me.current_project.id, sourceProjectCode: me.current_project.code, sourceProjectShortCode: me.current_project.planner_short_code, targetProjectId: target.id, targetProjectCode: target.code, targetProjectShortCode: target.planner_short_code, targetProjectColor: target.planner_color, workerId: worker.id, workerName: worker.display_name };
   }, `${Date.now()}-${Math.floor(Math.random() * 10000)}`);
   await openView(page, 'planner');
   await page.locator('#planner-days').selectOption('31');
@@ -1263,6 +1270,8 @@ test('Planner zachowuje scroll, zaznacza prostokąty i zatwierdza plan międzypr
   await expect(page.locator('#content')).toBeVisible();
   await openView(page, 'planner');
   await page.locator('#planner-detail-toggle').check();
+  await expect(page.locator('.planner-shared-lock-banner')).toContainText(setup.sourceProjectCode);
+  await expect(page.locator('.planner-shared-lock-banner')).toContainText(setup.workerName);
   const approvedChip = page.locator(`.planner-cell[data-user-id="${setup.workerId}"][data-date="${planDate}"] .plan-chip.night-shift`);
   await expect(approvedChip).toContainText(setup.targetProjectShortCode);
   await expect(approvedChip).toHaveClass(/offline-work/);
