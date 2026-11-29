@@ -1781,6 +1781,23 @@ function createRepository(db, defaultProjectId) {
       ON CONFLICT(user_id,plan_date) DO UPDATE SET last_activity_at=CURRENT_TIMESTAMP`).run(userId, planDate, currentUser.id);
   }
 
+  function plannerSharedUserLock(userId, currentUser) {
+    cleanupPlannerLocks();
+    return one(`SELECT lock.project_id,lock.locked_by,p.code project_code,u.display_name locked_by_name
+      FROM planner_project_locks lock
+      JOIN project_memberships membership ON membership.project_id=lock.project_id AND membership.user_id=?
+        AND membership.active=1 AND membership.planner_enabled=1
+      JOIN projects p ON p.id=lock.project_id AND p.active=1
+      JOIN users u ON u.id=lock.locked_by
+      WHERE lock.project_id!=? AND lock.locked_by!=?
+      ORDER BY lock.last_activity_at DESC LIMIT 1`, asId(userId), activeProjectId(), asId(currentUser?.id));
+  }
+
+  function assertPlannerSharedUserUnlocked(userId, currentUser) {
+    const lock = plannerSharedUserLock(userId, currentUser);
+    if (lock) throw appError(`Plan tej osoby jest wyewidencjonowany w projekcie ${lock.project_code} przez: ${lock.locked_by_name}`, 409);
+  }
+
   function validatePlannerWorkMode(userId, planDate, projectId, normalized) {
     const modes = new Set(normalized.filter(entry => entry.activityType === 'work').map(entry => entry.workMode));
     all(`SELECT DISTINCT pe.work_mode FROM planner_entries pe
@@ -1897,6 +1914,18 @@ function createRepository(db, defaultProjectId) {
     const groupMap = new Map(hierarchy.groups.map(group => [group.id, group]));
     const projectUsers = plannerProjectUsers();
     const canManageRequirements = ['system_admin', 'project_admin', 'moderator'].includes(currentUser?.role);
+    const currentPlannerLock = plannerLock(currentUser);
+    const sharedUserLocks = canManageRequirements ? all(`SELECT DISTINCT current_membership.user_id,lock.project_id,project.code project_code,
+      lock.locked_by,owner.display_name locked_by_name
+      FROM planner_project_locks lock
+      JOIN project_memberships locked_membership ON locked_membership.project_id=lock.project_id
+        AND locked_membership.active=1 AND locked_membership.planner_enabled=1
+      JOIN project_memberships current_membership ON current_membership.user_id=locked_membership.user_id
+        AND current_membership.project_id=? AND current_membership.active=1 AND current_membership.planner_enabled=1
+      JOIN projects project ON project.id=lock.project_id AND project.active=1
+      JOIN users owner ON owner.id=lock.locked_by
+      WHERE lock.project_id!=? AND lock.locked_by!=?
+      ORDER BY current_membership.user_id,lock.last_activity_at DESC`, activeProjectId(), activeProjectId(), asId(currentUser?.id)) : [];
     const currentProject = one('SELECT id,code,name,planner_color,planner_short_code FROM projects WHERE id=?', activeProjectId());
     const vehicles = all(`SELECT vehicle.* FROM planner_vehicles vehicle JOIN (
       SELECT MIN(id) id FROM planner_vehicles WHERE active=1 GROUP BY upper(code)
@@ -2199,7 +2228,7 @@ function createRepository(db, defaultProjectId) {
       online: Number(one("SELECT value FROM system_settings WHERE key='planner_online_hours'")?.value || 10.5),
       offline: Number(one("SELECT value FROM system_settings WHERE key='planner_offline_hours'")?.value || 8)
     };
-    return { ...range, users, entries, cross_project_entries: crossProjectEntries, proposed_entries: proposedEntries, previous_project_user_ids: previousProjectUserIds, incoming_cross_project_requests: incomingCrossProjectRequests, outgoing_cross_project_requests: outgoingCrossProjectRequests, assignment_projects: assignmentProjects, requirement_projects: requirementProjects, absences, day_comments: dayComments, history_counts: historyCounts, information_queue: informationQueue, planner_lock: plannerLock(currentUser), holidays, annotations, overlap_reviews: overlapReviews, time_adjustments: canManageRequirements ? timeAdjustments : [], work, summary, area_summary, area_day_summary, shift_summary, mode_summary, areas: hierarchy.groups, vehicles, requirements, project_requirements: projectRequirements, time_details: timeDetails, default_work_hours: defaultWorkHours, can_manage_requirements: canManageRequirements, can_manage_time: canManageRequirements };
+    return { ...range, users, entries, cross_project_entries: crossProjectEntries, proposed_entries: proposedEntries, previous_project_user_ids: previousProjectUserIds, incoming_cross_project_requests: incomingCrossProjectRequests, outgoing_cross_project_requests: outgoingCrossProjectRequests, assignment_projects: assignmentProjects, requirement_projects: requirementProjects, absences, day_comments: dayComments, history_counts: historyCounts, information_queue: informationQueue, planner_lock: currentPlannerLock, shared_user_locks: sharedUserLocks, holidays, annotations, overlap_reviews: overlapReviews, time_adjustments: canManageRequirements ? timeAdjustments : [], work, summary, area_summary, area_day_summary, shift_summary, mode_summary, areas: hierarchy.groups, vehicles, requirements, project_requirements: projectRequirements, time_details: timeDetails, default_work_hours: defaultWorkHours, can_manage_requirements: canManageRequirements, can_manage_time: canManageRequirements };
   }
 
   function plannerTimeCalculation(range, users, entries, absences, holidays, adjustments = [], visibleRange = range) {
@@ -2348,6 +2377,7 @@ function createRepository(db, defaultProjectId) {
     validatePlannerUserDate(userId, planDate);
     const absenceType = ['time_off', 'vacation'].includes(input.absence_type) ? input.absence_type : '';
     const normalized = absenceType ? [] : normalizePlannerEntries(input.entries);
+    assertPlannerSharedUserUnlocked(userId, currentUser);
     touchPlannerLock(currentUser);
     if (absenceType || normalized.some(entry => entry.activityType === 'transport')) touchPlannerGlobalLock(userId, planDate, currentUser);
     validatePlannerWorkMode(userId, planDate, activeProjectId(), normalized);
@@ -2810,11 +2840,13 @@ function createRepository(db, defaultProjectId) {
     if (!targetProjectId || targetProjectId === activeProjectId()) throw appError('Wybierz inny projekt docelowy');
     if (!one('SELECT 1 FROM projects WHERE id=? AND active=1', targetProjectId)) throw appError('Projekt docelowy nie istnieje lub jest nieaktywny', 404);
     const directlyManaged = canManagePlannerProject(currentUser, targetProjectId);
+    touchPlannerLock(currentUser);
     const requested = Array.isArray(input.items) ? input.items.slice(0, 200) : [];
     if (!requested.length) throw appError('Wybierz co najmniej jedną osobę i dzień');
     const prepared = requested.map(item => {
       const userId = asId(item.user_id); const planDate = nullableDate(item.plan_date);
       if (!userId || !planDate) throw appError('Każde zgłoszenie musi zawierać osobę i dzień');
+      assertPlannerSharedUserUnlocked(userId, currentUser);
       validatePlannerUserDate(userId, planDate);
       if (!one(`SELECT 1 FROM project_memberships pm JOIN users u ON u.id=pm.user_id AND u.active=1
         WHERE pm.project_id=? AND pm.user_id=? AND pm.active=1 AND pm.planner_enabled=1`, targetProjectId, userId)) {
@@ -2956,10 +2988,12 @@ function createRepository(db, defaultProjectId) {
     const entries = all(`SELECT * FROM planner_entries WHERE (project_id=? OR transport_mode='transport_only') AND id IN (${entryIds.map(() => '?').join(',')}) ORDER BY id`, activeProjectId(), ...entryIds);
     if (entries.length !== entryIds.length) throw appError('Nie znaleziono jednego z zaznaczonych przypisań Plannera', 404);
     const entry = entries[0];
+    assertPlannerSharedUserUnlocked(entry.user_id, currentUser);
     if (entries.some(item => Number(item.user_id) !== Number(entry.user_id) || item.plan_date !== entry.plan_date)) throw appError('Przenoszone aktywności muszą pochodzić z jednego dnia i od jednego pracownika');
     const targetUserId = asId(input.target_user_id);
     const targetDate = nullableDate(input.target_date);
     if (!targetUserId || !targetDate) throw appError('Pracownik i dzień docelowy są wymagane');
+    assertPlannerSharedUserUnlocked(targetUserId, currentUser);
     validatePlannerUserDate(targetUserId, targetDate);
     if (one('SELECT 1 FROM system_absences WHERE user_id=? AND absence_date=?', targetUserId, targetDate)) throw appError('Nie można przenieść aktywności na dzień oznaczony jako urlop lub wolne');
     if (entry.user_id === targetUserId && entry.plan_date === targetDate) return plannerData(targetDate, targetDate, currentUser);
@@ -2988,6 +3022,7 @@ function createRepository(db, defaultProjectId) {
     touchPlannerLock(currentUser);
     const entry = one("SELECT * FROM planner_entries WHERE id=? AND (project_id=? OR transport_mode='transport_only')", asId(id), activeProjectId());
     if (!entry) throw appError('Nie znaleziono aktywności Plannera', 404);
+    assertPlannerSharedUserUnlocked(entry.user_id, currentUser);
     if(entry.transport_mode==='transport_only') touchPlannerGlobalLock(entry.user_id,entry.plan_date,currentUser);
     const before=plannerDayState(entry.user_id,entry.plan_date);
     db.prepare('DELETE FROM planner_entries WHERE id=?').run(entry.id);
@@ -3001,6 +3036,7 @@ function createRepository(db, defaultProjectId) {
     const sourceUserId = asId(input.source_user_id); const targetUserId = asId(input.target_user_id);
     const sourceDate = nullableDate(input.source_date); const targetDate = nullableDate(input.target_date);
     if (!sourceUserId || !targetUserId || !sourceDate || !targetDate) throw appError('Dzień źródłowy i docelowy są wymagane');
+    assertPlannerSharedUserUnlocked(sourceUserId, currentUser); assertPlannerSharedUserUnlocked(targetUserId, currentUser);
     validatePlannerUserDate(sourceUserId, sourceDate); validatePlannerUserDate(targetUserId, targetDate);
     if (sourceUserId === targetUserId && sourceDate === targetDate) return plannerData(sourceDate, targetDate, currentUser);
     const sourceBefore=plannerDayState(sourceUserId,sourceDate); const targetBefore=plannerDayState(targetUserId,targetDate);

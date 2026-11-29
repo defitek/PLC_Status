@@ -1284,6 +1284,8 @@ test('Planner preserves official cross-project work until approval and excludes 
       const admin = repository.me(account.id, targetProject.id);
       let planner = repository.planner(planDate, rejectedDate, admin);
       assert.equal(planner.incoming_cross_project_requests.length, 2);
+      assert.ok(planner.shared_user_locks.some(lock => Number(lock.user_id) === Number(workerId) && Number(lock.project_id) === Number(sourceProjectId)), 'source checkout blocks the shared person in the target project');
+      assert.throws(() => repository.savePlannerDay({ user_id: workerId, plan_date: planDate, entries: [{ activity_type: 'work', allow_without_area: 1, work_mode: 'online', shift: 'Dzień' }] }, admin), /wyewidencjonowany/);
       assert.equal(planner.entries.filter(entry => entry.user_id === workerId).length, 1, 'global transport remains visible while work proposals wait');
       assert.equal(planner.proposed_entries.filter(entry => entry.user_id === workerId).length, 2, 'work proposals are presented separately from the official plan');
       assert.ok(planner.proposed_entries.every(entry => entry.cross_project_status === 'pending' && entry.is_proposal));
@@ -1293,6 +1295,7 @@ test('Planner preserves official cross-project work until approval and excludes 
       repository.reviewPlannerCrossProjectRequest(rejected.id, { action: 'reject' }, admin);
       planner = repository.planner(planDate, rejectedDate, admin);
       const entry = planner.entries.find(item => item.user_id === workerId && item.plan_date === planDate);
+      assert.equal(planner.entries.filter(item => item.user_id === workerId && item.plan_date === planDate && item.transport_mode !== 'transport_only').length, 1, 'approval creates exactly one official assignment');
       assert.equal(entry.work_mode, 'online');
       assert.equal(entry.shift, 'Noc');
       assert.equal(entry.controller_group_id, null);
@@ -2259,9 +2262,11 @@ test('publishing RAW sends unmanaged project changes to manager approval', () =>
     const worker = repository.saveUser(null, { username: 'raw.approval.worker', display_name: 'RAW Approval Worker', password: 'secret123', project_role: 'user', planner_enabled: 1 });
     const target = repository.saveProject(null, { code: 'RAPP', name: 'RAW approval target', active: 1 });
     repository.withProject(target.id, () => {
+      const targetAdmin = repository.me(admin.id, target.id);
       repository.saveUser(moderatorRecord.id, { project_active: 1, planner_enabled: 1, project_role: 'user' });
       repository.saveUser(worker.id, { project_active: 1, planner_enabled: 1, project_role: 'user' });
-      repository.savePlannerDay({ user_id: worker.id, plan_date: '2027-04-05', entries: [{ activity_type: 'work', allow_without_area: 1, work_mode: 'online', shift: 'Dzień', note: 'Plan docelowy przed RAW' }] }, repository.me(admin.id, target.id));
+      repository.savePlannerDay({ user_id: worker.id, plan_date: '2027-04-05', entries: [{ activity_type: 'work', allow_without_area: 1, work_mode: 'online', shift: 'Dzień', note: 'Plan docelowy przed RAW' }] }, targetAdmin);
+      repository.checkinPlanner(targetAdmin);
     });
     const moderator = repository.me(moderatorRecord.id, 1);
     const raw = repository.createPlannerRawPlan({ name: 'RAW do akceptacji', from_date: '2027-04-05', to_date: '2027-04-05' }, moderator);

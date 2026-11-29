@@ -128,15 +128,18 @@ test('konfigurator rozdziela zakres globalny i projektowy oraz zapisuje użytkow
   const row = page.locator(`.project-users-table tbody tr[data-project-user="${createdUser.id}"]`);
   const userId = createdUser.id;
   const checkbox = row.locator('[name="assignable"]');
+  const role = row.locator('[name="project_role"]');
   const initialChecked = await checkbox.isChecked();
   const initialServerValue = await page.evaluate(async id => Number((await fetch('/api/users').then(response => response.json())).find(item => item.id === id).assignable), userId);
   expect(Boolean(initialServerValue)).toBe(initialChecked);
   await checkbox.evaluate(input => input.click());
+  await role.selectOption('moderator');
   await expect(page.locator('#save-project-users')).toBeEnabled();
   const beforeSaveValue = await page.evaluate(async id => Number((await fetch('/api/users').then(response => response.json())).find(item => item.id === id).assignable), userId);
   expect(Boolean(beforeSaveValue)).toBe(initialChecked);
   await page.locator('#save-project-users').click();
   await expect.poll(() => page.evaluate(async id => Number((await fetch('/api/users').then(response => response.json())).find(item => item.id === id).assignable), userId)).toBe(initialChecked ? 0 : 1);
+  await expect(page.locator(`.project-users-table tbody tr[data-project-user="${createdUser.id}"] [name="project_role"]`)).toHaveValue('moderator');
   await expect(page.locator('#save-project-users')).toBeDisabled();
   await expectViewportContained(page);
 });
@@ -198,6 +201,9 @@ test('Planner ma zwarte wiersze, osobne oznaczenia widoku i rozwijane filtry wie
   });
   await openView(page, 'planner');
 
+  await expect(page.locator('#planner-history-toggle')).not.toBeChecked();
+  await expect(page.locator('.planner-unified')).not.toContainText('Klik zaznacza');
+
   await expect(page.locator('.planner-filter-bar')).toHaveCount(0);
   await page.locator('#planner-filters-toggle').click();
   await expect(page.locator('.planner-filter-bar')).toBeVisible();
@@ -232,8 +238,22 @@ test('Planner ma zwarte wiersze, osobne oznaczenia widoku i rozwijane filtry wie
     return { row: row.getBoundingClientRect().height, person: person.width, cell: cell.width };
   });
   expect(dimensions.row).toBeLessThanOrEqual(27);
-  expect(dimensions.person).toBeLessThanOrEqual(170);
+  expect(dimensions.person).toBeGreaterThanOrEqual(153);
+  expect(dimensions.person).toBeLessThanOrEqual(155);
   expect(dimensions.cell).toBeLessThanOrEqual(90);
+
+  if ((page.viewportSize()?.width || 0) > 700) {
+    await page.locator('#planner-days').selectOption('7');
+    await expect(page.locator('.planner-table tbody tr:has([data-planner-user-header])').first()).toBeVisible();
+    const compactDimensions = await page.locator('.planner-table tbody tr:has([data-planner-user-header])').first().evaluate(row => ({
+      person: row.querySelector('.person-col').getBoundingClientRect().width,
+      cell: row.querySelector('.planner-cell').getBoundingClientRect().width
+    }));
+    expect(Math.abs(compactDimensions.person - dimensions.person)).toBeLessThanOrEqual(1);
+    expect(compactDimensions.cell).toBeGreaterThan(dimensions.cell);
+    await page.locator('#planner-days').selectOption('14');
+    await expect(page.locator('.planner-table tbody tr:has([data-planner-user-header])').first()).toBeVisible();
+  }
 
   await page.locator('#planner-detail-toggle').check();
   await expect(page.locator('#planner-show-hours')).toBeVisible();
@@ -264,6 +284,9 @@ test('Planner ma zwarte wiersze, osobne oznaczenia widoku i rozwijane filtry wie
   await expect(page.locator('.requirement-values-key')).toContainText('online');
   await expect(page.locator('.requirement-values-key')).toContainText('offline');
   await expect(page.locator('.planner-legend .night-shift-key')).toBeVisible();
+  await expect(page.locator('.planner-legend')).not.toContainText('2/10');
+  await expect(page.locator('.planner-legend')).not.toContainText('3/3');
+  await expect(page.locator('.planner-legend')).not.toContainText('zadania/punkty/status/notatki');
   const legendOrder = await page.locator('.planner-legend').evaluate(legend => {
     const selectors = ['.mode-dot.online', '.offline-texture-key', '.night-shift-key', '.transport-color-key', '.vacation-color-key', '.time-off-color-key', '.project-color-key', '.requirement-values-key'];
     return selectors.map(selector => [...legend.children].findIndex(element => element.matches(selector)));
@@ -280,6 +303,7 @@ test('Planner ma zwarte wiersze, osobne oznaczenia widoku i rozwijane filtry wie
   await expect(requirementRows.first().locator('[data-requirement-toggle-inline="0"]')).toHaveAttribute('aria-label', /Rozwiń/);
   await requirementRows.first().locator('[data-requirement-toggle-inline="0"]').click();
   expect(await page.locator('.requirement-edit-row').count()).toBeGreaterThan(1);
+  expect(await page.locator('.requirement-edit-row').first().evaluate(row => Math.round(row.getBoundingClientRect().height))).toBeLessThanOrEqual(34);
   const requirementInput = page.locator('.requirement-grid-input').first();
   await requirementInput.focus();
   const selectedRequirementCell = requirementInput.locator('xpath=..');
@@ -357,6 +381,18 @@ test('Planner udostępnia transport, wolne i urlop w narzędziach oraz menu kont
   await expect(transportChip).not.toContainText('7 h 17 min');
   await expect(transportChip).toHaveAttribute('title', /7 h 17 min/);
   await expect(page.locator('#planner-bulk-approve')).toBeHidden();
+  await expect(page.locator('#planner-undo')).toBeEnabled();
+  await expect(page.locator('#planner-information')).not.toHaveText(/· 0$/);
+  await expect(savedCell.locator('.planner-history-mark')).toHaveCount(0);
+  await page.locator('#planner-history-toggle').check();
+  await expect(savedCell.locator('.planner-history-mark')).toBeVisible();
+  await page.locator('#planner-history-toggle').uncheck();
+  await expect(savedCell.locator('.planner-history-mark')).toHaveCount(0);
+  await page.locator('#planner-undo').click();
+  await expect(savedCell.locator('.plan-chip.transport-only')).toHaveCount(0);
+  await expect(page.locator('#planner-redo')).toBeEnabled();
+  await page.locator('#planner-redo').click();
+  await expect(savedCell.locator('.plan-chip.transport-only')).toContainText(transportCode);
 
   await savedCell.click();
   await page.keyboard.press('e');
@@ -368,6 +404,19 @@ test('Planner udostępnia transport, wolne i urlop w narzędziach oraz menu kont
   await expect(transportRow.locator('[data-plan-duration-minutes]')).toHaveValue('17');
   await expect(transportRow.locator('[data-plan-vehicle]')).toHaveValue(/\d+/);
   expect(await transportRow.evaluate(row => row.firstElementChild?.matches('[data-plan-vehicle]'))).toBe(true);
+  if ((page.viewportSize()?.width || 0) > 700) {
+    const transportGrid = await transportRow.evaluate(row => {
+      const position = element => ({ start: getComputedStyle(element).gridColumnStart, end: getComputedStyle(element).gridColumnEnd });
+      return {
+        vehicle: position(row.querySelector('[data-plan-vehicle]')),
+        duration: position(row.querySelector('.planner-entry-mode')),
+        comment: position(row.querySelector('[data-plan-note]'))
+      };
+    });
+    expect(transportGrid.vehicle).toEqual({ start: '1', end: '5' });
+    expect(transportGrid.duration).toEqual({ start: '5', end: '7' });
+    expect(transportGrid.comment.start).toBe('8');
+  }
   if ((page.viewportSize()?.width || 0) > 700) expect(await transportRow.locator('[data-plan-duration-hours]').evaluate(input => input.getBoundingClientRect().width)).toBeLessThan(75);
   expect(await page.locator('#planner-entry-list').evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
   await page.locator('#planner-dialog-close').click();
@@ -429,9 +478,12 @@ test('Planner udostępnia transport, wolne i urlop w narzędziach oraz menu kont
   for (const design of tileDesigns) {
     expect(design.borderStyle).toBe('solid');
     expect(design.borderWidth).toBe('1px');
-    expect(design.innerBackground).not.toBe(design.outerBackground);
     expect(design.innerNarrower).toBe(true);
   }
+  expect(tileDesigns[0].innerBackground).not.toBe(tileDesigns[0].outerBackground);
+  expect(tileDesigns[1].innerBackground).toBe(tileDesigns[1].outerBackground);
+  expect(tileDesigns[2].innerBackground).toBe(tileDesigns[2].outerBackground);
+  expect(tileDesigns[3].innerBackground).not.toBe(tileDesigns[3].outerBackground);
   expect(tileDesigns[0].innerWidth).toBe(38);
   for (const design of tileDesigns.slice(0, 3)) expect(design.innerHeight).toBe(14);
   expect(tileDesigns[1].innerWidth).toBeGreaterThan(38);
