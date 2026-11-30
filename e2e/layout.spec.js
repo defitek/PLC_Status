@@ -84,6 +84,23 @@ test('uproszczona nawigacja łączy pracę, plan i komunikację', async ({ page 
   await expect(page.locator('#daily-summary-dialog')).not.toBeVisible();
   await expect(page.locator('.start-shortcuts')).toContainText('Do działania');
 
+  await page.locator('#project-switch').click();
+  await expect(page.locator('#project-dialog')).toBeVisible();
+  const currentProjectOption = page.locator('#project-list .project-option.is-current');
+  await expect(currentProjectOption).toHaveCount(1);
+  await expect(currentProjectOption.locator('.project-emblem')).toBeVisible();
+  await expect(currentProjectOption.locator('.project-option-kicker')).toContainText('Aktualny projekt');
+  if ((page.viewportSize()?.width || 0) > 560) await expect(currentProjectOption.locator('.project-role')).toBeVisible();
+  const projectVisual = await currentProjectOption.evaluate(element => ({
+    backgroundImage: getComputedStyle(element).backgroundImage,
+    emblemRadius: getComputedStyle(element.querySelector('.project-emblem')).borderRadius,
+    accentWidth: Math.round(element.querySelector('.project-option-accent').getBoundingClientRect().width)
+  }));
+  expect(projectVisual.backgroundImage).toContain('gradient');
+  expect(projectVisual.emblemRadius).toBe('50%');
+  expect(projectVisual.accentWidth).toBe(4);
+  await page.locator('#project-close').click();
+
   await openView(page, 'tasks');
   await expect(page.locator('.workspace-tabs')).toContainText('Zależności zewnętrzne');
   await expect(page.locator('.workspace-tabs')).toContainText('Kamienie milowe');
@@ -581,9 +598,12 @@ test('Planner udostępnia transport, wolne i urlop w narzędziach oraz menu kont
 test('Planner przelicza godziny po dodaniu święta i dla ręcznie wybranego okresu', async ({ page }) => {
   await page.evaluate(async () => {
     const users = await fetch('/api/users').then(response => response.json());
-    const participant = users.find(user => user.project_active) || users[0];
-    const response = await fetch(`/api/users/${participant.id}/planner`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ planner_enabled: 1 }) });
-    if (!response.ok) throw new Error((await response.json()).error || 'Nie udało się włączyć uczestnika Plannera');
+    const participants = [...users.filter(user => user.project_active), ...users.filter(user => !user.project_active)].filter((user, index, all) => all.findIndex(item => item.id === user.id) === index).slice(0, 2);
+    if (participants.length < 2) throw new Error('Test nakładających się wykresów wymaga dwóch użytkowników');
+    for (const participant of participants) {
+      const response = await fetch(`/api/users/${participant.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ project_active: 1, planner_enabled: 1 }) });
+      if (!response.ok) throw new Error((await response.json()).error || 'Nie udało się włączyć uczestnika Plannera');
+    }
   });
   await page.reload();
   await expect(page.locator('#content')).toBeVisible();
@@ -636,12 +656,26 @@ test('Planner przelicza godziny po dodaniu święta i dla ręcznie wybranego okr
   await expect(page.locator('#planner-hours-charts-dialog')).toBeVisible();
   await expect(page.locator('.hours-line-chart')).toHaveCount(3);
   const firstChart = page.locator('.hours-chart-card').first();
-  const firstChartEmployee = (await firstChart.locator('.hours-chart-legend span').first().innerText()).trim();
-  await firstChart.locator('circle[data-chart-index]').first().hover({ force: true });
-  await expect(firstChart.locator('.hours-chart-tooltip')).toBeVisible();
-  await expect(firstChart.locator('.hours-chart-tooltip')).toContainText(firstChartEmployee);
-  await expect(firstChart.locator('.hours-chart-tooltip')).toContainText(/CW\d+.*\d+(?:\.\d)? h/);
   await expect(firstChart.locator('.chart-line-hit').first()).toHaveCSS('cursor', 'crosshair');
+  const overlapChart = page.locator('.hours-chart-card').last();
+  const overlap = await overlapChart.locator('.chart-person-series').evaluateAll(series => {
+    const groups = new Map();
+    series.forEach((item, seriesIndex) => {
+      const value = Number(JSON.parse(item.dataset.chartValues || '[]')[0] || 0);
+      const key = value.toFixed(4);
+      if (!groups.has(key)) groups.set(key, { value, seriesIndex, names: [] });
+      groups.get(key).names.push(item.dataset.chartName || '');
+    });
+    return [...groups.values()].sort((left, right) => right.names.length - left.names.length)[0];
+  });
+  expect(overlap.names.length).toBeGreaterThan(1);
+  await overlapChart.locator('.chart-person-series').nth(overlap.seriesIndex).locator('circle[data-chart-index="0"]').hover({ force: true });
+  const overlapTooltip = overlapChart.locator('.hours-chart-tooltip');
+  await expect(overlapTooltip).toBeVisible();
+  await expect(overlapTooltip.locator('.hours-chart-tooltip-row')).toHaveCount(overlap.names.length);
+  for (const employee of overlap.names) await expect(overlapTooltip).toContainText(employee);
+  await expect(overlapTooltip).toContainText(/CW\d+/);
+  await expect(overlapTooltip.locator('.hours-chart-tooltip-row em')).toHaveText(Array(overlap.names.length).fill(`${overlap.value.toFixed(0)} dni`));
   await expect(page.locator('.hours-weekend-stats thead')).toContainText('Niedziele + święta');
   await expect(page.locator('.hours-weekend-stats thead th')).toHaveCount(3);
   await expect(page.locator('.hours-weekend-stats thead th').first()).toHaveCSS('text-align', 'left');
