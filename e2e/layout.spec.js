@@ -654,9 +654,13 @@ test('Planner przelicza godziny po dodaniu święta i dla ręcznie wybranego okr
   await expect(page.locator('.planner-hours-toolbar small')).toContainText('Przeliczono:');
   await expect(page.locator('.hours-table thead')).toContainText('Godziny transportu');
   await expect(page.locator('.hours-table thead tr').first().locator('th')).toHaveText(['Pracownik','Godziny pracy','Godziny pracy offline','Godziny pracy online','Godziny transportu','Czas trwania wolnego','Sumaryczne nadgodziny bez mnożnika','Sumaryczne nadgodziny z mnożnikiem','Saldo nadgodzin bez mnożnika','Saldo nadgodzin z mnożnikiem']);
-  await page.locator('.hours-table [data-filter-text="name"]').fill('Nieistniejący pracownik XYZ');
+  await page.locator('.hours-table [data-filter-key="name"] summary').click();
+  await page.locator('.hours-table [data-filter-clear]').click();
   await expect(page.locator('.hours-table tbody')).toContainText('Brak danych');
-  await page.locator('.hours-table [data-filter-text="name"]').fill('');
+  await page.locator('.hours-table [data-filter-select-all]').click();
+  await expect(page.locator('.hours-table tbody')).not.toContainText('Brak danych');
+  await expect(page.locator('.hours-table input[type="number"]')).toHaveCount(0);
+  await page.locator('.hours-table [data-filter-key="name"] summary').click();
   await expect(page.locator('.hours-rules')).toContainText('Transport: tylko pula „Podróże służbowe”, bez nadgodzin');
   await page.locator('#planner-hours-charts-open').click();
   await expect(page.locator('#planner-hours-charts-dialog')).toBeVisible();
