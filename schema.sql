@@ -820,6 +820,7 @@ CREATE TABLE IF NOT EXISTS notifications (
   title TEXT NOT NULL,
   message TEXT NOT NULL DEFAULT '',
   event_count INTEGER NOT NULL DEFAULT 1,
+  planner_changes_json TEXT NOT NULL DEFAULT '',
   snoozed_until TEXT,
   read_at TEXT,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,

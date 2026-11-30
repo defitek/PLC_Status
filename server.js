@@ -443,6 +443,8 @@ async function handleProjectApi(request, response, url, user) {
   }
   if (method === 'GET' && path === '/api/notifications') return json(response, 200, repository.notifications(user, url.searchParams.get('limit')));
   if (method === 'POST' && path === '/api/notifications/read-all') return json(response, 200, repository.markAllNotificationsRead(user));
+  const plannerNotification=path.match(/^\/api\/notifications\/(\d+)\/planner-changes$/);
+  if(method==='GET'&&plannerNotification)return json(response,200,repository.plannerNotificationDetails(Number(plannerNotification[1]),user));
   if (method === 'GET' && path === '/api/communication-preferences') return json(response, 200, repository.communicationPreferences(user));
   if (method === 'PUT' && path === '/api/communication-preferences') return json(response, 200, repository.saveCommunicationPreferences(await readJson(request), user));
   const notificationRead = path.match(/^\/api\/notifications\/(\d+)\/read$/);

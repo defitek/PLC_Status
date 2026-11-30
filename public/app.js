@@ -1112,6 +1112,18 @@ async function openNotification(item) {
       updateNotificationUi();
     }
   } catch (error) { toast(error.message, true); }
+  if(item.has_planner_changes||item.planner_changes_json){
+    try{
+      const summary=await api(`/api/notifications/${item.id}/planner-changes`);
+      const dates=(summary.days||[]).map(day=>day.plan_date).sort();
+      state.plannerRawPlanId=null;
+      if(dates.length)state.plannerFrom=mondayOf(dates[0]);
+      state.plannerDays=Math.max(7,state.plannerDays||14);
+      await setView('planner');
+      await uiForm({title:'Zmiany w Twoim planie',description:`Przekazał(a): ${summary.informed_by_name||'Manager projektu'}`,submitLabel:'Zamknij',fields:[{name:'changes',type:'html',full:true,html:`<div class="planner-grouped-changes">${summary.note?`<p>${escapeHtml(summary.note)}</p>`:''}${(summary.days||[]).map(day=>`<details open><summary>${displayDate(day.plan_date)}</summary>${day.changes.map(change=>`<article><b>${escapeHtml(change.label)}</b><div class="planner-change-comparison"><span><small>Przed zmianą</small>${escapeHtml(plannerChangeValue(change.from))}</span><span><small>Po zmianie</small>${escapeHtml(plannerChangeValue(change.to))}</span></div></article>`).join('')||'<article>Brak zmian w tym dniu.</article>'}</details>`).join('')}</div>`}]});
+    }catch(error){toast(error.message,true);}
+    return;
+  }
   if (item.kind === 'automation' && String(item.title || '').startsWith('Zmiany w Twoim planie')) {
     try {
       const change=await api(`/api/planner/history-entry?id=${item.entity_id}`);
@@ -2281,7 +2293,7 @@ function plannerChangeValue(value){
   if(value===null||value===undefined||value==='')return '—';
   if(typeof value!=='object')return String(value);
   if(Array.isArray(value))return value.map(plannerChangeValue).join(' · ');
-  const labels={work_mode:'Tryb',shift:'Zmiana',note:'Komentarz',duration_hours:'Czas transportu',allocated_hours:'Godziny',absence_type:'Nieobecność',project_code:'Projekt',area_name:'Obszar',count_in_manpower:'Manpower'};
+  const labels={work_mode:'Tryb',shift:'Zmiana',note:'Komentarz',duration_hours:'Czas transportu (h)',allocated_hours:'Godziny',absence_type:'Nieobecność',project_code:'Projekt',area_name:'Obszar',area:'Obszar',vehicle:'Auto',count_in_manpower:'Manpower',actual_hours_adjustment:'Korekta godzin pracy',overtime_raw_adjustment:'Korekta nadgodzin',overtime_weighted_adjustment:'Korekta nadgodzin z mnożnikiem',work_start_time:'Praca od',work_end_time:'Praca do',overtime_raw_balance_override:'Saldo nadgodzin',overtime_weighted_balance_override:'Saldo z mnożnikiem'};
   return Object.entries(value).filter(([key])=>labels[key]).map(([key,item])=>`${labels[key]}: ${item==='online'?'Online':item==='offline'?'Offline':item==='vacation'?'Urlop':item==='time_off'?'Wolne':plannerChangeValue(item)}`).join(' · ')||'Zmiana wpisu planu';
 }
 
@@ -2506,6 +2518,7 @@ function renderPlanner() {
   if (canCoordinate()) {
     state.plannerSelectionAbort?.abort(); state.plannerSelectionAbort = new AbortController();
     const selectionSignal = state.plannerSelectionAbort.signal;
+    document.addEventListener('pointerdown',event=>{const cell=event.target.closest?.('.planner-cell[data-editable="1"]');if(event.button===0&&cell&&!event.target.closest('input,textarea,select,button,a,[contenteditable="true"]')){cell.tabIndex=-1;cell.focus({preventScroll:true});}},{capture:true,signal:selectionSignal});
     let rectangleStart = null; let rectangleBaseSelection = null; let selectingRectangle = false;
     $$('.planner-cell').forEach(cell => {
       cell.addEventListener('pointerdown', event => {
@@ -2832,12 +2845,13 @@ async function savePlannerBulkRequests(requests, message) {
   const before = requests.map(request => plannerDayRequest({ userId: request.user_id, date: request.plan_date }, plannerDaySnapshot(request.user_id, request.plan_date).entries, plannerDaySnapshot(request.user_id, request.plan_date)));
   try {
     const endpoint = state.plannerRawPlanId ? `/api/planner/raw-plans/${state.plannerRawPlanId}/day` : '/api/planner/day';
-    for (let index = 0; index < requests.length; index += 12) await Promise.all(requests.slice(index, index + 12).map(body => api(endpoint, { method: 'PUT', body: JSON.stringify(body) })));
+    let awaitingApproval=0;
+    for(const body of requests){const result=await api(endpoint,{method:'PUT',body:JSON.stringify(body)});awaitingApproval+=Number(result.awaiting_approval||0);}
     rememberPlannerAction(before, requests);
     state.plannerSelection.clear(); state.plannerEntrySelection.clear();
-    toast(`${message} · ${requests.length} ${requests.length === 1 ? 'dzień' : 'dni'}`);
+    toast(`${message} · ${requests.length} ${requests.length === 1 ? 'dzień' : 'dni'}${awaitingApproval?` · ${awaitingApproval} zmian oczekuje na akceptację managera innego projektu`:''}`);
     await reloadPlanner();
-  } catch (error) { toast(error.message, true); }
+  } catch (error) { await reloadPlanner();toast(error.message, true); }
 }
 
 function rememberPlannerAction(before, after) {
@@ -2983,7 +2997,7 @@ function emptyPlannerDayRequest(target) {
 }
 
 async function clearSelectedPlannerDays() {
-  if (state.plannerEntrySelection.size) return deleteSelectedPlannerEntries();
+  if (!state.plannerSelection.size && state.plannerEntrySelection.size) return deleteSelectedPlannerEntries();
   const targets = selectedPlannerDayTargets();
   if (!targets.length) return toast('Zaznacz co najmniej jeden dzień', true);
   const plural = targets.length === 1 ? 'wybranego dnia' : `${targets.length} wybranych dni`;

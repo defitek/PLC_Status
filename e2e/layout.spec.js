@@ -597,6 +597,71 @@ test('Planner udostępnia transport, wolne i urlop w narzędziach oraz menu kont
   await expect(workCell.locator('.plan-chip[data-current-project="1"]')).toHaveCount(0);
 });
 
+test('Planner przekazuje zmiany i RAW w jednej formie oraz czyści zaznaczone dni klawiszem Delete', async ({ page, browser }) => {
+  const credentials={username:`ui.planner.delivery.${Date.now()}`,password:'ui-delivery-password'};
+  const worker=await page.evaluate(async credentials=>{
+    const response=await fetch('/api/users',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...credentials,display_name:'Pracownik informacji planu',project_role:'user',project_active:1,planner_enabled:1,assignable:1})});
+    if(!response.ok)throw new Error((await response.json()).error);return response.json();
+  },credentials);
+  await page.reload();await openView(page,'planner');
+  const dates=await page.locator(`.planner-cell[data-user-id="${worker.id}"]`).evaluateAll(cells=>cells.slice(0,2).map(cell=>cell.dataset.date));
+  expect(dates).toHaveLength(2);
+  await page.evaluate(async ({worker,dates})=>{
+    for(const date of dates){const response=await fetch('/api/planner/day',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({user_id:worker.id,plan_date:date,entries:[{activity_type:'work',allow_without_area:1,work_mode:'online',shift:'Dzień',note:'Plan początkowy'},{activity_type:'transport',duration_hours:2,note:'Podróż początkowa'}]})});if(!response.ok)throw new Error((await response.json()).error);}
+    const response=await fetch('/api/planner/information',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({from:dates[0],to:dates[1],notify_users:0})});if(!response.ok)throw new Error((await response.json()).error);
+  },{worker,dates});
+  await page.reload();await openView(page,'planner');
+  const firstDay=page.locator(`.planner-cell[data-user-id="${worker.id}"][data-date="${dates[0]}"]`);
+  await firstDay.dblclick();
+  await page.locator('#planner-work-start').fill('06:00');await page.locator('#planner-work-end').fill('17:00');
+  await page.locator('[data-plan-duration-hours]').fill('3');
+  await page.locator('#planner-form .dialog-actions .primary').click();
+  await expect(page.locator('#planner-dialog')).not.toBeVisible();
+  await expect(page.locator('#planner-information')).toHaveClass(/warning-toggle/);
+  await page.locator('#planner-information').click();
+  await expect(page.locator('.planner-grouped-changes summary')).toContainText(['Pracownik informacji planu']);
+  await page.locator('#action-submit').click();
+  await expect(page.locator('#action-dialog')).not.toBeVisible();
+  const employeeContext=await browser.newContext();
+  try{
+    const employeePage=await employeeContext.newPage();employeePage.on('pageerror',error=>page.__pageErrors.push(error.message));
+    await employeePage.goto('/login.html');await employeePage.locator('[name="username"]').fill(credentials.username);await employeePage.locator('[name="password"]').fill(credentials.password);await employeePage.locator('#login-submit').click();
+    await employeePage.waitForURL(url=>!url.pathname.endsWith('/login.html'));
+    if(await employeePage.locator('#project-dialog').isVisible())await employeePage.locator('.project-option').first().click();
+    if(await employeePage.locator('#daily-summary-dialog').isVisible())await employeePage.locator('#daily-summary-close').click();
+    await openView(employeePage,'announcements');
+    await employeePage.locator('[data-message-notification]',{hasText:'Zmiany w Twoim planie'}).first().click();
+    await expect(employeePage.locator('#action-title')).toHaveText('Zmiany w Twoim planie');
+    await expect(employeePage.locator('.planner-change-comparison')).toContainText(['Po zmianie']);
+    await expect(employeePage.locator('#action-fields')).toContainText('17:00');
+    await employeePage.locator('#action-submit').click();
+    await expect(employeePage.locator('#title')).toHaveText('Plan');
+    await openView(employeePage,'announcements');
+    const rawResult=await page.evaluate(async ({worker,dates})=>{
+      const request=async(path,body,method='POST')=>{const response=await fetch(path,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const result=await response.json();if(!response.ok)throw new Error(result.error);return result;};
+      const raw=await request('/api/planner/raw-plans',{name:`Delivery RAW ${Date.now()}`,from_date:dates[0],to_date:dates[1]});
+      await request(`/api/planner/raw-plans/${raw.id}/day`,{user_id:worker.id,plan_date:dates[0],entries:[{activity_type:'work',allow_without_area:1,work_mode:'online',shift:'Dzień',note:'Wariant RAW przekazany'}],work_start_time:'06:00',work_end_time:'18:00'},'PUT');
+      return request(`/api/planner/raw-plans/${raw.id}/publish`,{notify_users:1});
+    },{worker,dates});
+    expect(rawResult.notified_users).toBe(1);
+    await employeePage.locator('.message-center-row.unread [data-message-notification]',{hasText:'Zmiany w Twoim planie'}).first().click();
+    await expect(employeePage.locator('#action-title')).toHaveText('Zmiany w Twoim planie');
+    await expect(employeePage.locator('#action-fields')).toContainText('18:00');
+    await expect(employeePage.locator('#action-fields')).toContainText('Wariant RAW przekazany');
+    await page.reload();await openView(page,'planner');
+    await expect(page.locator('#planner-information')).toContainText('· 0');
+    await page.locator('#planner-days').focus();
+    await firstDay.click({position:{x:2,y:2}});
+    await page.locator(`.planner-cell[data-user-id="${worker.id}"][data-date="${dates[1]}"]`).click({position:{x:2,y:2},modifiers:['Control']});
+    await expect(page.locator('.planner-cell.multi-selected')).toHaveCount(2);
+    expect(await page.evaluate(()=>document.activeElement.classList.contains('planner-cell'))).toBe(true);
+    await page.keyboard.press('Delete');await expect(page.locator('#action-description')).toContainText('2 wybranych dni');await page.keyboard.press('Enter');
+    await expect(page.locator('#action-dialog')).not.toBeVisible();
+    for(const date of dates)await expect(page.locator(`.planner-cell[data-user-id="${worker.id}"][data-date="${date}"] .plan-chip`)).toHaveCount(0);
+    await expect(page.locator('#planner-information')).toHaveClass(/warning-toggle/);
+  }finally{await employeeContext.close();}
+});
+
 test('Planner przelicza godziny po dodaniu święta i dla ręcznie wybranego okresu', async ({ page }) => {
   await page.evaluate(async () => {
     const users = await fetch('/api/users').then(response => response.json());

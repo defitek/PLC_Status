@@ -141,6 +141,7 @@ export function prepareDatabase(db, { seedDemo, demoLimit = 100 }) {
   runMigration(db, '063-remove-monthly-employee-reviews', () => removeMonthlyEmployeeReviews(db));
   runMigration(db, '064-remove-configured-user-areas', () => removeConfiguredUserAreas(db));
   runMigration(db, '065-formal-planner-model', () => migrateFormalPlannerModel(db));
+  runMigration(db, '066-planner-notification-snapshots', () => ensureColumn(db,'notifications','planner_changes_json',"TEXT NOT NULL DEFAULT ''"));
   return defaultProjectId;
 }
 

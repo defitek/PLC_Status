@@ -1446,6 +1446,75 @@ test('Planner reconciles undone changes, secures day history and links informati
   } finally { repository.close(); rmSync(temporary.directory, { recursive: true, force: true }); }
 });
 
+test('Planner tracks foreign work, duration, manpower and time changes, delivers snapshots once and clears complete days', () => {
+  const temporary=temporaryDatabase();const repository=openDatabase(temporary.path);
+  try{repository.withProject(1,()=>{
+    const admin=repository.me(repository.authenticate('admin').id);
+    const worker=repository.saveUser(null,{username:'planner.delivery.worker',display_name:'Delivery Worker',password:'secret123',project_role:'user',planner_enabled:1});
+    const observer=repository.saveUser(null,{username:'planner.delivery.observer',display_name:'Delivery Observer',password:'secret123',project_role:'user',planner_enabled:1});
+    const foreign=repository.saveProject(null,{code:'DELIVERY',planner_short_code:'DLV',name:'Delivery project',active:1});
+    repository.withProject(foreign.id,()=>repository.saveUser(worker.id,{project_active:1,planner_enabled:1,project_role:'user'}));
+    const dates=['2032-04-05','2032-04-06'];
+    const work={activity_type:'work',allow_without_area:1,work_mode:'online',shift:'Dzień',count_in_manpower:1,note:'Plan początkowy'};
+    const transport={activity_type:'transport',duration_hours:2,note:'Podróż'};
+    for(const date of dates)repository.savePlannerDay({user_id:worker.id,plan_date:date,entries:[work,transport]},admin);
+    repository.updatePlannerInformation({from:dates[0],to:dates[1],notify_users:0},admin);
+    repository.createPlannerCrossProjectRequests({target_project_id:foreign.id,items:[{user_id:worker.id,plan_date:dates[0],entries:[{...work,note:'Praca w innym projekcie'}],replace_all:1}]},admin);
+    let pending=repository.planner(dates[0],dates[1],admin).information_queue.filter(item=>item.status==='pending');
+    assert.equal(pending.length,1,'direct foreign edits enter the source manager information queue');
+    repository.savePlannerDay({user_id:worker.id,plan_date:dates[0],entries:[work,{...transport,duration_hours:3.5}]},admin);
+    repository.savePlannerDay({user_id:worker.id,plan_date:dates[1],entries:[{...work,count_in_manpower:0},transport],work_start_time:'06:00',work_end_time:'17:00'},admin);
+    pending=repository.planner(dates[0],dates[1],admin).information_queue.filter(item=>item.status==='pending');
+    assert.equal(pending.length,2,'time, transport duration and manpower edits are tracked');
+    const employee=repository.me(worker.id);assert.equal(repository.notifications(employee).length,0,'draft edits require explicit handover');
+    const sent=repository.updatePlannerInformation({ids:pending.map(item=>item.id),notify_users:1},admin);
+    assert.equal(sent.notified_users,1);assert.equal(sent.updated,2);
+    const notification=repository.notifications(employee)[0];assert.equal(notification.has_planner_changes,true);
+    const snapshot=repository.plannerNotificationDetails(notification.id,employee);
+    assert.deepEqual(snapshot.days.map(day=>day.plan_date),dates);
+    assert.ok(snapshot.days[0].changes.some(change=>change.to?.duration_hours===3.5));
+    assert.ok(snapshot.days[0].changes.some(change=>change.to?.project_id===foreign.id));
+    assert.ok(snapshot.days[1].changes.some(change=>change.type==='time'));
+    assert.ok(snapshot.days[1].changes.some(change=>change.to?.count_in_manpower===0));
+    assert.throws(()=>repository.plannerNotificationDetails(notification.id,repository.me(observer.id)),/Nie znaleziono/);
+    repository.savePlannerDay({user_id:worker.id,plan_date:dates[0],entries:[{...work,note:'Zmiana po wysłaniu'},transport]},admin);
+    assert.deepEqual(repository.plannerNotificationDetails(notification.id,employee),snapshot,'delivered summary does not change with later edits');
+    assert.equal(repository.updatePlannerInformation({ids:pending.map(item=>item.id),notify_users:1},admin).updated,0,'delivery retry does not resend informed records');
+    assert.equal(repository.notifications(employee).length,1);
+    assert.ok(repository.markNotificationRead(notification.id,employee).read_at);
+    const raw=repository.createPlannerRawPlan({name:'Delivery RAW',from_date:dates[0],to_date:dates[1]},admin);
+    repository.savePlannerRawDay(raw.id,{target_project_id:foreign.id,user_id:worker.id,plan_date:dates[0],entries:[{...work,note:'Tylko zmiana obcego projektu RAW'}]},admin);
+    const published=repository.publishPlannerRawPlan(raw.id,{notify_users:1},admin);assert.equal(published.notified_users,1);
+    const deliveries=repository.notifications(employee);assert.equal(deliveries.length,2);
+    assert.ok(deliveries.every(item=>item.has_planner_changes&&item.title.startsWith('Zmiany w Twoim planie')),'RAW and manual handover share one delivery format');
+    assert.equal(repository.planner(dates[0],dates[1],admin).information_queue.filter(item=>item.status==='pending').length,0);
+    const rawMessage=deliveries.find(item=>item.id!==notification.id);
+    assert.ok(JSON.stringify(repository.plannerNotificationDetails(rawMessage.id,employee)).includes('Tylko zmiana obcego projektu RAW'));
+    repository.savePlannerDay({user_id:worker.id,plan_date:dates[0],entries:[{...work,allocated_hours:4}]},admin);
+    repository.createPlannerCrossProjectRequests({target_project_id:foreign.id,items:[{user_id:worker.id,plan_date:dates[0],entries:[{...work,allocated_hours:6.5}],replace_all:1}]},admin);
+    assert.throws(()=>repository.savePlannerDay({user_id:worker.id,plan_date:dates[0],entries:[],clear_all_projects:1,work_start_time:'bad',work_end_time:'bad'},admin),/HH:MM/);
+    assert.ok(repository.planner(dates[0],dates[0],admin).cross_project_entries.some(entry=>entry.user_id===worker.id),'failed validation rolls back foreign project deletion');
+    for(const date of dates)repository.savePlannerDay({user_id:worker.id,plan_date:date,entries:[],clear_all_projects:1,absence_type:'',work_start_time:'',work_end_time:'',actual_hours_adjustment:0,overtime_raw_adjustment:0,overtime_weighted_adjustment:0,overtime_raw_balance_override:null,overtime_weighted_balance_override:null},admin);
+    const cleared=repository.planner(dates[0],dates[1],admin);
+    assert.equal([...cleared.entries,...cleared.cross_project_entries].filter(entry=>entry.user_id===worker.id).length,0,'complete day clearing includes foreign projects and global transport');
+    assert.equal(cleared.time_adjustments.filter(item=>item.user_id===worker.id).length,0);
+    repository.createPlannerCrossProjectRequests({target_project_id:foreign.id,items:[{user_id:worker.id,plan_date:dates[0],entries:[work],replace_all:1}]},admin);
+    repository.checkinPlanner(admin);
+    const managerAccount=repository.saveUser(null,{username:'planner.clear.manager',display_name:'Clear Manager',password:'secret123',project_role:'moderator',planner_enabled:0});
+    repository.withProject(foreign.id,()=>repository.saveUser(managerAccount.id,{project_active:1,project_role:'user',planner_enabled:0}));
+    const manager=repository.me(managerAccount.id);
+    const requestedClear=repository.savePlannerDay({user_id:worker.id,plan_date:dates[0],entries:[],clear_all_projects:1},manager);
+    assert.equal(requestedClear.awaiting_approval,1,'foreign deletion still requires its project manager approval');
+    assert.ok(requestedClear.cross_project_entries.some(entry=>entry.user_id===worker.id),'unapproved foreign work remains official');
+    repository.checkinPlanner(manager);
+    repository.withProject(foreign.id,()=>{
+      const targetAdmin=repository.me(admin.id,foreign.id);const request=repository.planner(dates[0],dates[0],targetAdmin).incoming_cross_project_requests.find(row=>row.user_id===worker.id);
+      repository.reviewPlannerCrossProjectRequest(request.id,{action:'approve'},targetAdmin);
+      assert.equal(repository.planner(dates[0],dates[0],targetAdmin).entries.filter(entry=>entry.user_id===worker.id).length,0);
+    });
+  });}finally{repository.close();rmSync(temporary.directory,{recursive:true,force:true});}
+});
+
 test('V9 supports guarded duplication, comments, pushes, calendar ranges and work-time calculation', () => {
   const temporary = temporaryDatabase();
   const repository = openDatabase(temporary.path);
