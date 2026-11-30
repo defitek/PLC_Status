@@ -1770,10 +1770,6 @@ function createRepository(db, defaultProjectId) {
     cleanupPlannerLocks();
     const existing = plannerLock(currentUser);
     if (existing && Number(existing.locked_by) !== Number(currentUser.id)) throw appError(`Planner jest wyewidencjonowany przez: ${existing.locked_by_name}`, 409);
-    if (!existing) {
-      const conflict = plannerConflictingProjectLocks()[0];
-      if (conflict) throw appError(`Nie można wyewidencjonować Plannera. Projekt ${conflict.project_code} został wyewidencjonowany przez ${conflict.locked_by_name} i obejmuje ${conflict.affected_users} współdzielonych pracowników`, 409);
-    }
     db.prepare(`INSERT INTO planner_project_locks(project_id,locked_by) VALUES(?,?)
       ON CONFLICT(project_id) DO UPDATE SET last_activity_at=CURRENT_TIMESTAMP`).run(activeProjectId(), currentUser.id);
     return plannerLock(currentUser);
@@ -1813,7 +1809,8 @@ function createRepository(db, defaultProjectId) {
       JOIN projects p ON p.id=lock.project_id AND p.active=1
       JOIN users u ON u.id=lock.locked_by
       WHERE lock.project_id!=?
-      ORDER BY lock.last_activity_at DESC LIMIT 1`, asId(userId), activeProjectId());
+        AND NOT EXISTS (SELECT 1 FROM planner_project_locks own WHERE own.project_id=? AND (own.locked_at<lock.locked_at OR (own.locked_at=lock.locked_at AND own.project_id<lock.project_id)))
+      ORDER BY lock.locked_at,lock.project_id LIMIT 1`, asId(userId), activeProjectId(), activeProjectId());
   }
 
   function assertPlannerSharedUserUnlocked(userId, currentUser) {
@@ -1964,7 +1961,8 @@ function createRepository(db, defaultProjectId) {
       JOIN users owner ON owner.id=lock.locked_by
       JOIN users affected ON affected.id=current_membership.user_id
       WHERE lock.project_id!=?
-      ORDER BY project.sort_order,affected.sort_order,affected.display_name`, activeProjectId(), activeProjectId()) : [];
+        AND NOT EXISTS (SELECT 1 FROM planner_project_locks own WHERE own.project_id=? AND (own.locked_at<lock.locked_at OR (own.locked_at=lock.locked_at AND own.project_id<lock.project_id)))
+      ORDER BY project.sort_order,affected.sort_order,affected.display_name`, activeProjectId(), activeProjectId(), activeProjectId()) : [];
     const currentProject = one('SELECT id,code,name,planner_color,planner_short_code FROM projects WHERE id=?', activeProjectId());
     const vehicles = all(`SELECT vehicle.* FROM planner_vehicles vehicle JOIN (
       SELECT MIN(id) id FROM planner_vehicles WHERE active=1 GROUP BY upper(code)
@@ -2929,6 +2927,7 @@ function createRepository(db, defaultProjectId) {
     if (Number(input.notify_users)) {
       const grouped = new Map(); changes.forEach(change => { if (!grouped.has(change.user_id)) grouped.set(change.user_id, []); grouped.get(change.user_id).push(change); });
       for (const [userId, rows] of grouped) createNotification(userId, 'automation', 'note', plan.id, `Zmiana planu pracy: ${plan.name}`, rows.map(row => `${row.plan_date} · ${row.project_label}: ${row.before} → ${row.after}`).join('\n'));
+      for(const change of changes)db.prepare("UPDATE planner_information_queue SET status='informed',informed_by=?,informed_at=CURRENT_TIMESTAMP WHERE project_id=? AND user_id=? AND plan_date=? AND status='pending'").run(currentUser.id,activeProjectId(),change.user_id,change.plan_date);
     }
     return { ok: true, published_at: one('SELECT published_at FROM planner_raw_plans WHERE id=?', plan.id).published_at, changes, awaiting_approval: awaitingApproval, notified_users: Number(input.notify_users) ? new Set(changes.map(change => change.user_id)).size : 0 };
   }

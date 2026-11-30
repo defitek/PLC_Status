@@ -2093,6 +2093,13 @@ input:is([type=checkbox],[type=radio]) { accent-color:var(--blue); cursor:pointe
 .planner-unified.planner-detailed .planner-table .plan-chip.shows-areas { height:18px; min-height:18px; max-height:18px; overflow:hidden; }
 .planner-unified.planner-detailed .planner-table .plan-chip.shows-areas { justify-items:stretch; padding:0; background-color:color-mix(in srgb,var(--project-color,#2563eb) 16%,var(--surface)); border-color:color-mix(in srgb,var(--project-color,#2563eb) 52%,var(--line)); }
 .planner-unified.planner-detailed .planner-table .plan-chip.shows-areas .area-mode-label { grid-column:1/-1; display:grid; place-items:center; width:100%; max-width:none; height:100%; min-height:100%; padding:0 4px; border-radius:4px; text-align:center; }
+.planner-unified.planner-detailed .planner-table .transport-only { padding:0; grid-template-columns:minmax(0,1fr); }
+.planner-unified.planner-detailed .planner-table .transport-only .mode-label { grid-column:1/-1; width:100%; max-width:none; height:100%; display:grid; place-items:center; padding:0 4px; }
+.planner-unified.planner-detailed .planner-table :is(.shows-areas,.transport-only) { grid-template-rows:16px; grid-auto-rows:0; }
+.planner-unified.planner-detailed .planner-table :is(.shows-areas,.transport-only)>.mode-label { grid-row:1; height:16px; min-height:16px; }
+.planner-unified.planner-detailed .planner-table :is(.shows-areas,.transport-only)>.planner-overlap-actions { grid-row:1; grid-column:1/-1; justify-self:end; z-index:2; }
+.planner-unified .planner-cell.raw-outside-range { background:color-mix(in srgb,var(--muted) 18%,var(--surface)); opacity:.5; cursor:not-allowed; }
+.planner-grouped-changes { display:grid; gap:6px; max-height:50vh; overflow:auto; }.planner-grouped-changes details { border:1px solid var(--line); border-radius:7px; background:var(--surface); }.planner-grouped-changes summary { padding:8px; cursor:pointer; }.planner-grouped-changes article { padding:8px; border-top:1px solid var(--line); }.planner-grouped-changes p { white-space:pre-wrap; margin:5px 0; }
 .planner-cell.raw-changed { outline:2px dashed #7c3aed; outline-offset:-3px; background-color:color-mix(in srgb,#7c3aed 9%,var(--surface)); }
 .planner-cell.raw-change-added { outline-color:#16a34a; }.planner-cell.raw-change-removed { outline-color:#dc2626; }
 .planner-raw-change-mark { position:absolute; z-index:9; top:2px; right:2px; display:grid; place-items:center; width:15px; height:15px; color:#fff; background:#7c3aed; border:1px solid var(--surface); border-radius:50%; font-size:9px; font-weight:750; cursor:help; }
@@ -2108,6 +2115,7 @@ input:is([type=checkbox],[type=radio]) { accent-color:var(--blue); cursor:pointe
 
 .hours-charts-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; padding:10px 14px; }
 .hours-charts-grid>.hours-chart-card:nth-child(3) { grid-column:1/-1; }
+.hours-chart-options { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:6px; font-size:9px; }.hours-chart-options label { display:flex; align-items:center; gap:4px; }.hours-chart-user-filter { position:relative; }.hours-chart-user-filter summary { padding:5px 8px; border:1px solid var(--line); border-radius:5px; cursor:pointer; }.hours-chart-user-filter>div { position:absolute; z-index:5; min-width:200px; max-height:220px; overflow:auto; padding:7px; background:var(--surface); border:1px solid var(--line); border-radius:5px; box-shadow:var(--shadow); }
 .planner-hours-chart-toolbar { display:flex; gap:8px; align-items:end; flex-wrap:wrap; padding:10px 14px; background:var(--surface); border-bottom:1px solid var(--line); }
 .planner-hours-chart-toolbar label { display:grid; gap:3px; color:var(--muted); font-size:8px; }.planner-hours-chart-toolbar :is(input,select,button) { min-height:30px; }.planner-hours-chart-toolbar small { align-self:center; margin-left:auto; color:var(--muted); }
 .hours-chart-card,.hours-weekend-stats { min-width:0; padding:10px; background:var(--surface); border:1px solid var(--line); border-radius:8px; }

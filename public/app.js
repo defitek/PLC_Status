@@ -1119,13 +1119,17 @@ async function openNotification(item) {
       state.plannerDays=Math.max(7,state.plannerDays||14);
       await setView('planner');
       requestAnimationFrame(()=>document.querySelector(`.planner-cell[data-user-id="${change.user_id}"][data-date="${change.plan_date}"]`)?.scrollIntoView({block:'center',inline:'center'}));
-      toast(`Plan na ${displayDate(change.plan_date)} został zaktualizowany`);
+      const dateMatches=String(item.message||'').match(/\d{4}-\d{2}-\d{2}/g)||[change.plan_date];
+      const dates=dateRange(dateMatches[0],dateMatches.at(-1));
+      const histories=await Promise.all(dates.map(async date=>({date,rows:await api(`/api/planner/history?user_id=${change.user_id}&plan_date=${date}`)})));
+      await uiForm({title:'Zmiany w Twoim planie',submitLabel:'Zamknij',fields:[{name:'changes',type:'html',html:`<div class="planner-grouped-changes">${histories.filter(day=>day.rows.length).map(day=>`<details open><summary>${displayDate(day.date)}</summary>${day.rows.map(row=>`<article><small>${escapeHtml(row.changed_by_name||'System')} · ${displayDateTime(row.created_at)}</small>${row.changes.map(entry=>`<p><b>${escapeHtml(entry.label)}</b> · ${escapeHtml(entry.type==='added'?'Dodano':entry.type==='removed'?'Usunięto':'Zmieniono')}<br>${escapeHtml(plannerChangeValue(entry.from))} → ${escapeHtml(plannerChangeValue(entry.to))}</p>`).join('')}</article>`).join('')}</details>`).join('')}</div>`,full:true}]});
     } catch(error) { toast(error.message,true); }
     return;
   }
   if (item.kind === 'automation' && String(item.title || '').startsWith('Zmiana planu pracy:')) {
+    const firstDate=String(item.message||'').match(/\d{4}-\d{2}-\d{2}/)?.[0];if(firstDate)state.plannerFrom=mondayOf(firstDate);
     await setView('planner');
-    toast(item.message || 'Plan pracy został zaktualizowany');
+    await uiForm({title:'Zmiany w Twoim planie',submitLabel:'Zamknij',fields:[{name:'changes',type:'html',html:`<div class="planner-grouped-changes">${String(item.message||'').split('\n').map(line=>`<article>${escapeHtml(line)}</article>`).join('')}</div>`,full:true}]});
     return;
   }
   if (item.entity_type === 'handover') {
@@ -2265,7 +2269,20 @@ async function editPlannerRawRange() {
 
 async function comparePlannerRawPlan() {
   const changes = state.planner?.raw_changes || [];
-  await uiForm({ title: `Porównanie RAW · ${state.planner?.raw_plan?.name || ''}`, description: changes.length ? `${changes.length} zmian względem planu produkcyjnego.` : 'Plan RAW jest identyczny z produkcyjnym.', submitLabel: 'Zamknij', fields: changes.length ? [{ name: 'changes', label: 'Zmiany pracowników', type: 'textarea', rows: Math.min(16, Math.max(5, changes.length * 2)), value: changes.map(change => `${change.display_name} · ${displayDate(change.plan_date)} · ${change.project_label || 'Plan'}\n${change.before} → ${change.after}`).join('\n\n'), full: true }] : [] });
+  await uiForm({ title: `Porównanie RAW · ${state.planner?.raw_plan?.name || ''}`, description: `${changes.length} zmian względem planu produkcyjnego.`, submitLabel: 'Zamknij', fields: [{name:'changes',type:'html',html:plannerGroupedChanges(changes),full:true}] });
+}
+
+function plannerGroupedChanges(changes){
+  const groups=new Map();for(const item of changes){const key=item.user_id;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(item);}
+  return `<div class="planner-grouped-changes">${[...groups.values()].map(items=>`<details><summary>${escapeHtml(items[0].display_name||'Pracownik')} <small>· ${items.length} zmian</small></summary>${items.map(item=>`<article><b>${displayDate(item.plan_date)}</b> ${escapeHtml(item.project_label||'')} ${item.before!==undefined?`<p>${escapeHtml(item.before)} → ${escapeHtml(item.after)}</p>`:''}</article>`).join('')}</details>`).join('')||'<p>Brak zmian.</p>'}</div>`;
+}
+
+function plannerChangeValue(value){
+  if(value===null||value===undefined||value==='')return '—';
+  if(typeof value!=='object')return String(value);
+  if(Array.isArray(value))return value.map(plannerChangeValue).join(' · ');
+  const labels={work_mode:'Tryb',shift:'Zmiana',note:'Komentarz',duration_hours:'Czas transportu',allocated_hours:'Godziny',absence_type:'Nieobecność',project_code:'Projekt',area_name:'Obszar',count_in_manpower:'Manpower'};
+  return Object.entries(value).filter(([key])=>labels[key]).map(([key,item])=>`${labels[key]}: ${item==='online'?'Online':item==='offline'?'Offline':item==='vacation'?'Urlop':item==='time_off'?'Wolne':plannerChangeValue(item)}`).join(' · ')||'Zmiana wpisu planu';
 }
 
 async function publishPlannerRawPlan() {
@@ -2321,7 +2338,7 @@ async function openPlannerInformationQueue() {
   const pendingDates=[...new Set(pending.map(item=>item.plan_date))].sort();
   const defaultFrom=pendingDates[0]||state.plannerFrom;
   const defaultTo=pendingDates.at(-1)||addDays(state.plannerFrom,state.plannerDays-1);
-  const queuePreview=pending.length?`<div class="planner-information-preview">${pending.slice(0,40).map(item=>`<span><b>${escapeHtml(item.display_name)}</b><small>${displayDate(item.plan_date)}</small></span>`).join('')}${pending.length>40?`<em>+${pending.length-40} kolejnych</em>`:''}</div>`:'<p class="sub">Brak zmian oczekujących na przekazanie.</p>';
+  const queuePreview=plannerGroupedChanges(pending);
   const result=await uiForm({title:'Zmiany wymagające przekazania',description:`Oczekuje ${pending.length} zmian. Możesz wysłać jedno zbiorcze powiadomienie na osobę albo odnotować przekazanie inną drogą.`,submitLabel:'Oznacz jako przekazane',fields:[
     {name:'queue_preview',type:'html',html:queuePreview,full:true},
     {name:'from',label:'Od',type:'date',value:defaultFrom,required:true},{name:'to',label:'Do',type:'date',value:defaultTo,required:true},
@@ -2421,7 +2438,7 @@ function renderPlanner() {
   const detailed = state.plannerDetailedView;
   const lock=data.planner_lock; const ownLock=lock&&Number(lock.locked_by)===Number(state.me.id);
   const sharedLocksBanner=plannerSharedLocksBanner(data.shared_user_locks||[]);
-  const checkoutBlocked=Boolean(lock&&!ownLock)||(!lock&&(data.shared_user_locks||[]).length>0);
+  const checkoutBlocked=Boolean(lock&&!ownLock);
   const activeFilterCount=Object.values(state.plannerFilters).reduce((sum,values)=>sum+values.length,0);
   const primaryControls=`<div class="planner-controls planner-controls-primary"><span class="planner-date-navigation"><button class="mini planner-shift" data-days="-${state.plannerDays}" aria-label="Poprzedni zakres">←</button><button class="mini" id="planner-today">Dzisiaj</button><button class="mini planner-shift" data-days="${state.plannerDays}" aria-label="Następny zakres">→</button></span><label>Zakres <select id="planner-days"><option value="7">7 dni</option><option value="14">14 dni</option><option value="28">28 dni</option><option value="31">31 dni</option><option value="90">Kwartał</option><option value="365">Rok</option></select></label>${data.can_manage_requirements ? `<button class="mini requirement-button ${state.plannerRequirementEdit ? 'active-toggle' : ''}" id="planner-requirements-open" aria-pressed="${state.plannerRequirementEdit}">Zapotrzebowanie${state.requirementDirty.size ? ` · ${state.requirementDirty.size}` : ''}</button>` : ''}<button class="mini ${state.plannerFiltersVisible ? 'active-toggle' : ''}" id="planner-filters-toggle" aria-expanded="${state.plannerFiltersVisible}">Filtry${activeFilterCount?` · ${activeFilterCount}`:''}</button>${canCoordinate()?`<button class="mini planner-tools-toggle ${state.plannerToolsVisible ? 'active-toggle' : ''}" id="planner-tools-toggle" aria-expanded="${state.plannerToolsVisible}">${state.plannerToolsVisible ? 'Ukryj narzędzia' : 'Pokaż narzędzia'}</button>`:''}<label class="planner-detail-toggle"><input type="checkbox" id="planner-detail-toggle" ${detailed ? 'checked' : ''}> Pokaż szczegóły</label><label class="planner-detail-toggle"><input type="checkbox" id="planner-history-toggle" ${state.plannerShowHistory ? 'checked' : ''}> Pokaż historię</label>${detailed ? `<span class="planner-detail-options"><button type="button" class="mini ${state.plannerShowHours ? 'active-toggle' : ''}" id="planner-show-hours" aria-pressed="${state.plannerShowHours}">Pokaż godziny</button><button type="button" class="mini ${state.plannerShowAreas ? 'active-toggle' : ''}" id="planner-show-areas" aria-pressed="${state.plannerShowAreas}">Pokaż przypisanie obszarów</button></span>` : ''}<span class="planner-range-label">${displayDate(days[0])} – ${displayDate(days.at(-1))}</span></div>`;
   const managerControls=canCoordinate()?`<div class="planner-controls planner-controls-manager">${data.raw_plan?'':`<button class="mini planner-history-action" id="planner-undo" ${state.plannerUndoStack.length?'':'disabled'} title="Cofnij własną zmianę planu produkcyjnego">↶ Cofnij <span>(${state.plannerUndoStack.length})</span></button><button class="mini planner-history-action" id="planner-redo" ${state.plannerRedoStack.length?'':'disabled'} title="Ponów własną zmianę planu produkcyjnego">↷ Ponów <span>(${state.plannerRedoStack.length})</span></button>`}<button class="mini" id="planner-snapshots">Snapshoty</button><button class="mini ${data.information_queue?.some(item=>item.status==='pending')?'warning-toggle':''}" id="planner-information">Zmiany do przekazania · ${(data.information_queue||[]).filter(item=>item.status==='pending').length}</button>${data.can_manage_time?'<button class="mini" id="planner-hours-open">Czas pracy i nadgodziny</button>':''}${plannerRawControls()}<button class="mini ${ownLock?'active-toggle':''}" id="planner-checkout" ${checkoutBlocked?'disabled':''} title="${checkoutBlocked?'Najpierw należy zaewidencjonować projekt blokujący Planner.':''}">${ownLock?'Zaewidencjonuj':checkoutBlocked?'Wyewidencjonowanie zablokowane':'Wyewidencjonuj'}</button></div>`:'';
@@ -2431,6 +2448,7 @@ function renderPlanner() {
   ${plannerUnifiedSection(filtered.users, days, entryMap, workMap, summaryMap, data.area_day_summary || [], data.can_manage_requirements, absenceMap, timeMap, holidayMap, detailed && state.plannerShowHours && data.can_manage_time, overlapMap, detailed ? data.annotations || [] : [], detailed && state.plannerShowAreas, filtered.matchingEntries || [])}
   <p class="planner-legend"><span class="mode-dot online"></span> praca online <span class="offline-texture-key"></span> praca offline <span class="night-shift-key"></span> praca nocna <span class="transport-color-key"></span> T · transport <span class="vacation-color-key"></span> urlop <span class="time-off-color-key"></span> wolne ${data.raw_plan?'<span class="raw-change-key">Δ</span> zmiana względem produkcyjnego':''} ${plannerProjectLegend(data)}${data.can_manage_requirements ? '<span class="requirement-shortage-key"></span> niedobór obsady' : ''}</p>`;
   resizePlannerColumns();
+  if(data.raw_plan)$$('.planner-cell').forEach(cell=>cell.classList.toggle('raw-outside-range',cell.dataset.date<data.raw_plan.from_date||cell.dataset.date>data.raw_plan.to_date));
   state.plannerColumnResizeObserver?.disconnect();
   state.plannerColumnResizeObserver = new ResizeObserver(resizePlannerColumns);
   if ($('.planner-unified .planner-scroll')) state.plannerColumnResizeObserver.observe($('.planner-unified .planner-scroll'));
@@ -3200,7 +3218,8 @@ function plannerCell(user, date, entries, work, absence, timeDetail, holiday, sh
   const lock=state.planner?.planner_lock;
   const sharedLock=(state.planner?.shared_user_locks||[]).find(item=>Number(item.user_id)===Number(user.id));
   const rawDiff=plannerRawCellDiff(user.id,date);
-  const editable = canCoordinate() && (!lock||Number(lock.locked_by)===Number(state.me.id)) && !sharedLock && (Number(user.planner_enabled) || date === today());
+  const rawOutsideRange = state.planner?.raw_plan && (date < state.planner.raw_plan.from_date || date > state.planner.raw_plan.to_date);
+  const editable = canCoordinate() && !rawOutsideRange && (!lock||Number(lock.locked_by)===Number(state.me.id)) && !sharedLock && (Number(user.planner_enabled) || date === today());
   const cellKey = plannerSelectionKey(user.id, date);
   const expanded = state.plannerExpandedCells.has(cellKey);
   const sortedEntries = plannerDisplayEntries(entries, !detailed).sort((left, right) => {
@@ -3495,7 +3514,7 @@ function openPlannerCell(userId, date, targetProjectId = Number(state.me.current
   $('#planner-weighted-balance').placeholder = `Aktualnie: ${Number(timeDetail.overtime_weighted_cumulative || 0).toFixed(1)} h`;
   $('#planner-adjustment-note').value = timeDetail.adjustment_note || '';
   const editorEntries=plannerEditorEntries(entries);
-  $('#planner-entry-list').innerHTML = editorEntries.map(plannerEntryRow).join('') || plannerEntryRow({project_id:Number(targetProjectId)||currentProjectId});
+  $('#planner-entry-list').innerHTML = editorEntries.map(plannerEntryRow).join('');
   $('.planner-day-kind').hidden = false;
   $('.planner-adjustments').hidden = false;
   bindPlannerEntryRows();
@@ -4105,10 +4124,18 @@ function plannerHoursWeeklyData(report,mode='weekly'){
   const rows=users.map(user=>{
     const details=(report.details||[]).filter(item=>Number(item.user_id)===user.id);
     const weekly=displayValues(valuesFor(details,item=>Number(item.actual_hours||0)));
-    const overtime=displayValues(valuesFor(details,item=>Number(item.overtime_weighted||0)));
+    const overtime=displayValues(valuesFor(details,item=>Math.max(0,Number(item.overtime_weighted||0))));
+    const rawOvertime=displayValues(valuesFor(details,item=>Math.max(0,Number(item.overtime_raw||0))));
+    const travel=displayValues(valuesFor(details,item=>Number(item.travel_hours||0)));
+    const modeHours=(item,mode)=>(item.project_hours||[]).filter(project=>project.work_mode===mode).reduce((sum,project)=>sum+Number(project.hours||0),0);
+    const offline=displayValues(valuesFor(details,item=>modeHours(item,'offline')));
+    const online=displayValues(valuesFor(details,item=>modeHours(item,'online')));
+    const workWithTravel=displayValues(valuesFor(details,item=>Number(item.actual_hours||0)+Number(item.travel_hours||0)));
+    const selectedDays=state.plannerChartDays||['saturday','sunday','holiday'];
+    const selectedWeekend=displayValues(valuesFor(details,item=>{if(Number(item.actual_hours||0)<=0)return 0;const day=new Date(`${item.date}T12:00:00Z`).getUTCDay();return Number(item.is_holiday?selectedDays.includes('holiday'):day===6?selectedDays.includes('saturday'):day===0?selectedDays.includes('sunday'):false);}));
     const weekendWork=displayValues(valuesFor(details,item=>{if(Number(item.actual_hours||0)<=0)return 0;const day=new Date(`${item.date}T12:00:00Z`).getUTCDay();return item.is_holiday||day===6||day===0?1:0;}));
     const dispositions=details.filter(item=>Number(item.actual_hours||0)>0).reduce((result,item)=>{const day=new Date(`${item.date}T12:00:00Z`).getUTCDay();if(item.is_holiday)result.holidays+=1;else if(day===6)result.saturdays+=1;else if(day===0)result.sundays+=1;return result;},{saturdays:0,sundays:0,holidays:0});
-    return {...user,weekly,overtime,weekendWork,dispositions};
+    return {...user,weekly,overtime,rawOvertime,travel,offline,online,workWithTravel,selectedWeekend,weekendWork,dispositions};
   });
   return {weeks,rows};
 }
@@ -4153,10 +4180,22 @@ function renderPlannerHoursCharts(){
   $('#planner-hours-charts-back').addEventListener('click',()=>$('#planner-hours-charts-dialog').close());
   $('#planner-hours-charts-mode').addEventListener('change',event=>{state.plannerHoursChartFrom=$('#planner-hours-charts-from').value;state.plannerHoursChartTo=$('#planner-hours-charts-to').value;state.plannerHoursChartMode=event.currentTarget.value;renderPlannerHoursCharts();});
   $('#planner-hours-charts-recalculate').addEventListener('click',recalculatePlannerHoursCharts);
+  const definitions=[['weekly','Godziny przepracowane',state.plannerChartTransport?'workWithTravel':'weekly','h'],['rawOvertime','Nadgodziny bez mnożników','rawOvertime','h'],['overtime','Nadgodziny po mnożnikach','overtime','h'],['weekend','Dyspozycje w soboty, niedziele i święta','selectedWeekend','dni'],['offline','Godziny offline','offline','h'],['online','Godziny online','online','h'],['travel','Godziny transportu','travel','h']];
+  state.plannerChartUsers ||= {};
+  $('.hours-charts-grid').innerHTML=definitions.map(([key,title,field,unit])=>{
+    const chosen=state.plannerChartUsers[key]??rows.map(row=>row.id);
+    const controls=`<details class="hours-chart-user-filter"><summary>Pracownicy · ${chosen.length}/${rows.length}</summary><div>${rows.map(row=>`<label><input type="checkbox" data-chart-user="${key}" value="${row.id}" ${chosen.includes(row.id)?'checked':''}>${escapeHtml(row.name)}</label>`).join('')}</div></details>${key==='weekly'?`<label><input type="checkbox" id="chart-include-transport" ${state.plannerChartTransport?'checked':''}> Uwzględnij transport</label>`:key==='weekend'?['saturday','sunday','holiday'].map((day,index)=>`<label><input type="checkbox" data-chart-day="${day}" ${(state.plannerChartDays||['saturday','sunday','holiday']).includes(day)?'checked':''}> ${['Soboty','Niedziele','Święta'][index]}</label>`).join(''):''}`;
+    const html=plannerHoursSvgChart(weeks,rows.filter(row=>chosen.includes(row.id)),field,`${title} · ${modeLabel}`,unit);
+    return html.replace('</h3>',`</h3><div class="hours-chart-options">${controls}</div>`);
+  }).join('');
+  $$('[data-chart-user]').forEach(input=>input.addEventListener('change',()=>{const key=input.dataset.chartUser;state.plannerChartUsers[key]=$$(`[data-chart-user="${key}"]:checked`).map(item=>Number(item.value));renderPlannerHoursCharts();}));
+  $('#chart-include-transport')?.addEventListener('change',event=>{state.plannerChartTransport=event.target.checked;renderPlannerHoursCharts();});
+  $$('[data-chart-day]').forEach(input=>input.addEventListener('change',()=>{state.plannerChartDays=$$('[data-chart-day]:checked').map(item=>item.dataset.chartDay);renderPlannerHoursCharts();}));
   bindPlannerHoursChartTooltips();
 }
 
 function openPlannerHoursCharts(report,from,to){
+  state.plannerHoursChartMode='cumulative';state.plannerChartUsers={};
   state.plannerHoursChartReport=report||{users:[],details:[]}; state.plannerHoursChartFrom=from; state.plannerHoursChartTo=to;
   renderPlannerHoursCharts();
   if(!$('#planner-hours-charts-dialog').open)$('#planner-hours-charts-dialog').showModal();
@@ -4183,6 +4222,9 @@ function renderPlannerHoursReport(report, from, to, recalculatedAt = '') {
   const detailRows = report.details.filter(item => item.label || item.overtime_balance || item.adjustment_note || item.travel_hours).map(item => `<tr><td>${displayDate(item.date)}</td><td>${escapeHtml(item.display_name)}</td><td>${escapeHtml(item.label || '—')}${item.is_holiday ? ' · święto' : ''}</td><td>${item.work_start_time && item.work_end_time ? `${escapeHtml(item.work_start_time)}–${escapeHtml(item.work_end_time)}` : 'automatycznie'}</td><td>${Number(item.actual_hours).toFixed(1)} h</td><td>${Number(item.travel_hours || 0).toFixed(1)} h</td><td>${Number(item.overtime_raw).toFixed(1)} / ${Number(item.overtime_weighted).toFixed(1)} h</td><td>${Number(item.overtime_raw_cumulative || 0).toFixed(1)} h${item.overtime_raw_balance_override !== null ? ' · korekta salda' : ''}</td><td>${Number(item.overtime_weighted_cumulative || 0).toFixed(1)} h${item.overtime_weighted_balance_override !== null ? ' · korekta salda' : ''}</td><td>${escapeHtml(item.adjustment_note || '—')}</td></tr>`).join('');
   $('#planner-hours-content').innerHTML = `<section class="planner-hours-toolbar"><label><span>Od</span><input type="date" id="planner-hours-from" value="${escapeHtml(from)}"></label><label><span>Do</span><input type="date" id="planner-hours-to" value="${escapeHtml(to)}"></label><button type="button" class="primary" id="planner-hours-recalculate">Przelicz godziny</button><button type="button" class="secondary" id="planner-hours-charts-open">Wykresy i statystyki</button><small>${recalculatedAt ? `Przeliczono: ${escapeHtml(recalculatedAt)}` : `Aktualny zakres: ${displayDate(from)} – ${displayDate(to)}`}</small></section><section class="hours-rules"><b>Zasady kalkulacji</b><span>ON ${escapeHtml(s.planner_online_hours || '10.5')} h</span><span>OFF ${escapeHtml(s.planner_offline_hours || '8')} h</span><span>Dzień roboczy: ${escapeHtml(s.planner_weekday_multiplier || '1.5')}× ponad ${escapeHtml(s.planner_base_hours || '8')} h</span><span>Sobota: ${escapeHtml(s.planner_saturday_multiplier || '1.5')}× całość</span><span>Niedziela / święto: ${escapeHtml(s.planner_sunday_holiday_multiplier || '2')}× całość</span><span>Wolne lub pusty dzień roboczy: −${escapeHtml(s.planner_time_off_debit || '8')} h</span><span>Transport: tylko pula „Podróże służbowe”, bez nadgodzin</span></section><div class="tablewrap"><table class="hours-table"><thead><tr><th>Pracownik</th><th>Praca</th><th>Urlop zaliczony</th><th>Podróże służbowe</th><th>Saldo bez mnożnika</th><th>Saldo z mnożnikiem</th><th>Przeciążenie</th></tr></thead><tbody>${usersRows}</tbody></table></div><details class="hours-details"><summary>Szczegóły dzienne i przebieg bilansu</summary><div class="tablewrap"><table><thead><tr><th>Data</th><th>Pracownik</th><th>Rodzaj</th><th>Praca od–do</th><th>Godziny pracy</th><th>Podróż służbowa</th><th>Nadgodziny dnia</th><th>Σ bez mnożnika</th><th>Σ z mnożnikiem</th><th>Powód korekty</th></tr></thead><tbody>${detailRows}</tbody></table></div></details>`;
   $('#planner-hours-recalculate').addEventListener('click', recalculatePlannerHoursRange);
+  const extraHeaders=['Nadgodziny bez mnożnika','Nadgodziny z mnożnikami','Offline','Online','Wolne / brak wpisu'];
+  $('.hours-table thead tr').insertAdjacentHTML('beforeend',extraHeaders.map(label=>`<th>${label}</th>`).join(''));
+  $$('.hours-table tbody tr').forEach((row,index)=>{const user=report.users[index];if(!user)return;const details=report.details.filter(item=>Number(item.user_id)===Number(user.user_id));const modeTotal=mode=>details.reduce((sum,item)=>sum+(item.project_hours||[]).filter(project=>project.work_mode===mode).reduce((total,project)=>total+Number(project.hours||0),0),0);const free=details.reduce((sum,item)=>sum+((item.absence_type==='time_off'||(!item.actual_hours&&!item.credited_hours&&!item.travel_hours))&&!item.is_weekend&&!item.is_holiday?Number(s.planner_time_off_debit||8):0),0);row.insertAdjacentHTML('beforeend',[Number(user.overtime_raw||0),Number(user.overtime_weighted||0),modeTotal('offline'),modeTotal('online'),free].map(value=>`<td>${value.toFixed(1)} h</td>`).join(''));});
   $('#planner-hours-charts-open').addEventListener('click',()=>openPlannerHoursCharts(report,from,to));
 }
 

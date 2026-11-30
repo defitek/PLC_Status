@@ -1286,7 +1286,8 @@ test('Planner preserves official cross-project work until approval and excludes 
       assert.equal(planner.incoming_cross_project_requests.length, 2);
       assert.ok(planner.shared_user_locks.some(lock => Number(lock.user_id) === Number(workerId) && Number(lock.project_id) === Number(sourceProjectId)), 'source checkout blocks the shared person in the target project');
       assert.equal(planner.shared_user_locks.find(lock => Number(lock.user_id) === Number(workerId)).affected_user_name, 'Cross Project Worker');
-      assert.throws(() => repository.checkoutPlanner(admin), /Nie można wyewidencjonować Plannera.*Cross Project Manager/, 'a second project cannot create a circular checkout for shared people');
+      assert.ok(repository.checkoutPlanner(admin), 'a second project can lock its own people while the earlier lock retains shared people');
+      assert.ok(repository.planner(planDate,rejectedDate,admin).shared_user_locks.some(lock=>Number(lock.user_id)===Number(workerId)), 'shared person stays protected by the earlier checkout');
       assert.throws(() => repository.savePlannerDay({ user_id: workerId, plan_date: planDate, entries: [{ activity_type: 'work', allow_without_area: 1, work_mode: 'online', shift: 'Dzień' }] }, admin), /wyewidencjonowany/);
       assert.equal(planner.entries.filter(entry => entry.user_id === workerId).length, 1, 'global transport remains visible while work proposals wait');
       assert.equal(planner.proposed_entries.filter(entry => entry.user_id === workerId).length, 2, 'work proposals are presented separately from the official plan');

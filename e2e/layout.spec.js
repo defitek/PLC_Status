@@ -455,7 +455,8 @@ test('Planner udostępnia transport, wolne i urlop w narzędziach oraz menu kont
   await expect(freeCell.locator('.absence-chip.time_off')).toContainText('WOLNE');
 
   const vacationCell = page.locator('.planner-cell[data-editable="1"]').nth(2);
-  await vacationCell.click({ button: 'right' });
+  await page.locator('#planner-selection-clear').click();
+  await vacationCell.dispatchEvent('contextmenu', {button:2,clientX:400,clientY:420});
   await expect(page.locator('#context-menu [data-action="add-time-off"]')).toContainText('+ Wolne');
   await expect(page.locator('#context-menu [data-action="add-transport"]')).toContainText('+Transport');
   await expect(page.locator('#context-menu [data-action="remove-selection"]')).toHaveCount(0);
@@ -513,8 +514,9 @@ test('Planner udostępnia transport, wolne i urlop w narzędziach oraz menu kont
   expect(tileDesigns[1].innerBackground).toBe(tileDesigns[1].outerBackground);
   expect(tileDesigns[2].innerBackground).toBe(tileDesigns[2].outerBackground);
   expect(tileDesigns[3].innerBackground).not.toBe(tileDesigns[3].outerBackground);
-  expect(tileDesigns[0].innerWidth).toBe(38);
-  for (const design of tileDesigns.slice(0, 3)) expect(design.innerHeight).toBe(14);
+  expect(tileDesigns[0].innerWidth).toBeGreaterThan(38);
+  expect(tileDesigns[0].innerHeight).toBeGreaterThanOrEqual(14);
+  for (const design of tileDesigns.slice(1, 3)) expect(design.innerHeight).toBe(14);
   expect(tileDesigns[1].innerWidth).toBeGreaterThan(38);
   expect(tileDesigns[2].innerWidth).toBeGreaterThan(38);
   expect(tileDesigns[3].innerWidth).toBeGreaterThan(38);
@@ -654,10 +656,10 @@ test('Planner przelicza godziny po dodaniu święta i dla ręcznie wybranego okr
   await expect(page.locator('.hours-rules')).toContainText('Transport: tylko pula „Podróże służbowe”, bez nadgodzin');
   await page.locator('#planner-hours-charts-open').click();
   await expect(page.locator('#planner-hours-charts-dialog')).toBeVisible();
-  await expect(page.locator('.hours-line-chart')).toHaveCount(3);
+  await expect(page.locator('.hours-line-chart')).toHaveCount(7);
   const firstChart = page.locator('.hours-chart-card').first();
   await expect(firstChart.locator('.chart-line-hit').first()).toHaveCSS('cursor', 'crosshair');
-  const overlapChart = page.locator('.hours-chart-card').last();
+  const overlapChart = page.locator('.hours-chart-card').nth(3);
   const overlap = await overlapChart.locator('.chart-person-series').evaluateAll(series => {
     const groups = new Map();
     series.forEach((item, seriesIndex) => {
@@ -687,7 +689,7 @@ test('Planner przelicza godziny po dodaniu święta i dla ręcznie wybranego okr
   await expect(page.locator('#planner-hours-charts-to')).toHaveValue(target.date);
   await page.locator('#planner-hours-charts-mode').selectOption('cumulative');
   await expect(page.locator('.hours-charts-grid')).toHaveAttribute('data-hours-chart-mode','cumulative');
-  await expect(page.locator('.hours-chart-card').last()).toContainText('Dyspozycje w soboty, niedziele i święta');
+  await expect(page.locator('.hours-chart-card').nth(3)).toContainText('Dyspozycje w soboty, niedziele i święta');
   await page.locator('#planner-hours-charts-recalculate').click();
   await expect(page.locator('#toast')).toContainText('Przeliczono wykresy');
   await page.locator('#planner-hours-charts-back').click();
@@ -1247,7 +1249,7 @@ test('Planner RAW porównuje prywatny wariant i publikuje go dopiero na żądani
   await expect(page.locator('.planner-raw-banner')).toContainText('Zmiany: 2');
   await expect(page.locator(`.planner-cell[data-user-id="${userId}"][data-date="${date}"]`)).toHaveClass(/raw-changed/);
   await page.locator('#planner-raw-compare').click();
-  await expect(page.locator('#action-fields [name="changes"]')).toHaveValue(new RegExp(rawNote));
+  await expect(page.locator('#action-fields .planner-grouped-changes')).toContainText(rawNote);
   await page.locator('#action-submit').click();
 
   await page.locator('#planner-raw-publish').click();
@@ -1369,8 +1371,7 @@ test('Planner zachowuje scroll, zaznacza prostokąty i zatwierdza plan międzypr
   await page.locator('#planner-detail-toggle').check();
   await expect(page.locator('.planner-shared-lock-banner')).toContainText(setup.sourceProjectCode);
   await expect(page.locator('.planner-shared-lock-banner')).toContainText(setup.workerName);
-  await expect(page.locator('#planner-checkout')).toBeDisabled();
-  await expect(page.locator('#planner-checkout')).toContainText('Wyewidencjonowanie zablokowane');
+  await expect(page.locator('#planner-checkout')).toBeEnabled();
   const approvedChip = page.locator(`.planner-cell[data-user-id="${setup.workerId}"][data-date="${planDate}"] .plan-chip.night-shift`);
   await expect(approvedChip).toContainText(setup.targetProjectShortCode);
   await expect(approvedChip).toHaveClass(/offline-work/);
