@@ -1517,6 +1517,12 @@ test('Planner tracks foreign work, duration, manpower and time changes, delivers
     const redelete=repository.restorePlannerDayChange(requestedClear.undo_history_id,manager);
     assert.equal(repository.planner(dates[0],dates[0],manager).outgoing_cross_project_requests.length,0,'undo cancels an unapproved removal');
     repository.restorePlannerDayChange(redelete.undo_history_id,manager);
+    const addedProposal=repository.createPlannerCrossProjectRequests({target_project_id:foreign.id,items:[{user_id:worker.id,plan_date:dates[1],entries:[work],replace_all:1}]},manager);
+    assert.equal(addedProposal.undo_history_ids.length,1,'pending additions also return an undo record');
+    const redoProposal=repository.restorePlannerDayChange(addedProposal.undo_history_ids[0],manager);
+    assert.ok(!repository.planner(dates[1],dates[1],manager).outgoing_cross_project_requests.some(row=>row.plan_date===dates[1]));
+    repository.restorePlannerDayChange(redoProposal.undo_history_id,manager);
+    assert.ok(repository.planner(dates[1],dates[1],manager).outgoing_cross_project_requests.some(row=>row.plan_date===dates[1]),'redo restores pending addition without bypassing approval');
     repository.checkinPlanner(manager);
     repository.withProject(foreign.id,()=>{
       const targetAdmin=repository.me(admin.id,foreign.id);const request=repository.planner(dates[0],dates[0],targetAdmin).incoming_cross_project_requests.find(row=>row.user_id===worker.id);

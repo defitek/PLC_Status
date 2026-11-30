@@ -675,6 +675,20 @@ test('Planner przekazuje zmiany i RAW w jednej formie oraz czyści zaznaczone dn
     await expect(page.locator('#planner-information')).toContainText('· 0');
     await page.locator('#planner-redo').click();
     for(const date of dates)await expect(page.locator(`.planner-cell[data-user-id="${worker.id}"][data-date="${date}"] .plan-chip`)).toHaveCount(0);
+    await firstDay.click({position:{x:2,y:2}});await page.keyboard.press('p');
+    const targetValue=await page.locator('#action-fields [name="target_project_id"] option').evaluateAll(options=>options.find(option=>option.textContent.startsWith('UNDO'))?.value);
+    await page.locator('#action-fields [name="target_project_id"]').selectOption(targetValue);
+    await page.locator('#action-submit').click();await expect(firstDay).toContainText('UNDO');
+    await page.locator('#planner-undo').click();await expect(firstDay.locator('.plan-chip')).toHaveCount(0);
+    await page.locator('#planner-redo').click();await expect(firstDay).toContainText('UNDO');
+    await page.locator('#planner-undo').click();await expect(firstDay.locator('.plan-chip')).toHaveCount(0);
+    await firstDay.dblclick();await page.locator('#planner-entry-add-work').click();
+    const editorProject=page.locator('#planner-entry-list [data-plan-project]').first();
+    const editorValue=await editorProject.locator('option').evaluateAll(options=>options.find(option=>option.textContent.startsWith('UNDO'))?.value);
+    await editorProject.selectOption(editorValue);await page.locator('#planner-entry-list [data-plan-note]').fill('Praca obcego projektu z edytora');
+    await page.locator('#planner-form .dialog-actions .primary').click();await expect(firstDay).toContainText('UNDO');
+    await page.locator('#planner-undo').click();await expect(firstDay.locator('.plan-chip')).toHaveCount(0);
+    await page.locator('#planner-redo').click();await expect(firstDay).toContainText('UNDO');
   }finally{await employeeContext.close();}
 });
 

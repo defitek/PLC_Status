@@ -3057,11 +3057,13 @@ function createRepository(db, defaultProjectId) {
       updated_at=CURRENT_TIMESTAMP`);
     const insertEntry = db.prepare(`INSERT INTO planner_entries(project_id,user_id,plan_date,shift,controller_group_id,work_mode,transport_mode,duration_hours,allocated_hours,count_in_manpower,vehicle_id,note,cross_project_request_id,created_by)
       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
-    let awaitingApproval = 0; let directlySaved = 0;
+    let awaitingApproval = 0; let directlySaved = 0; const undoHistoryIds=[];
     if(manageTransaction)db.exec('BEGIN IMMEDIATE');
     try {
       prepared.forEach(item => {
         const before=plannerDayState(item.userId,item.planDate);
+        before.pending_requests=all('SELECT * FROM planner_cross_project_requests WHERE user_id=? AND plan_date=? ORDER BY id',item.userId,item.planDate);
+        const rememberChange=()=>{const after=plannerDayState(item.userId,item.planDate);after.pending_requests=all('SELECT * FROM planner_cross_project_requests WHERE user_id=? AND plan_date=? ORDER BY id',item.userId,item.planDate);let id=recordPlannerDayChange(item.userId,item.planDate,before,after,currentUser);if(!id&&JSON.stringify(before.pending_requests)!==JSON.stringify(after.pending_requests))id=Number(db.prepare("INSERT INTO planner_day_history(project_id,user_id,plan_date,action,before_json,after_json,changes_json,changed_by) VALUES(?,?,?,'update',?,?,'[]',?)").run(activeProjectId(),item.userId,item.planDate,JSON.stringify(before),JSON.stringify(after),currentUser.id).lastInsertRowid);if(id)undoHistoryIds.push(id);};
         const workEntries = item.normalized.filter(entry => entry.activityType === 'work');
         const transportEntries = item.normalized.filter(entry => entry.activityType === 'transport');
         if(workEntries.length)validatePlannerWorkMode(item.userId, item.planDate, targetProjectId, workEntries);
@@ -3073,7 +3075,7 @@ function createRepository(db, defaultProjectId) {
           transportEntries.forEach(entry => insert(entry, null, activeProjectId()));
           directlySaved += 1;
           syncPlannerOverlapReview(item.userId, item.planDate, currentUser);
-          recordPlannerDayChange(item.userId,item.planDate,before,plannerDayState(item.userId,item.planDate),currentUser);
+          rememberChange();
           return;
         }
         if (directlyManaged) {
@@ -3088,7 +3090,7 @@ function createRepository(db, defaultProjectId) {
           }
           directlySaved += 1;
           syncPlannerOverlapReview(item.userId, item.planDate, currentUser);
-          recordPlannerDayChange(item.userId,item.planDate,before,plannerDayState(item.userId,item.planDate),currentUser);
+          rememberChange();
           return;
         }
         // Oficjalny plan pozostaje aktywny do decyzji projektu docelowego.
@@ -3113,11 +3115,11 @@ function createRepository(db, defaultProjectId) {
         }
         awaitingApproval += 1;
         syncPlannerOverlapReview(item.userId, item.planDate, currentUser);
-        recordPlannerDayChange(item.userId,item.planDate,before,plannerDayState(item.userId,item.planDate),currentUser);
+        rememberChange();
       });
       if(manageTransaction)db.exec('COMMIT');
     } catch (error) { if(manageTransaction)db.exec('ROLLBACK'); throw error; }
-    return { assigned: prepared.length, awaiting_approval: awaitingApproval, directly_saved: directlySaved, target_project_id: targetProjectId, direct_management: directlyManaged };
+    return { assigned: prepared.length, awaiting_approval: awaitingApproval, directly_saved: directlySaved, target_project_id: targetProjectId, direct_management: directlyManaged,undo_history_ids:undoHistoryIds };
   }
 
   function reviewPlannerCrossProjectRequest(id, input, currentUser) {

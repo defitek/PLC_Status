@@ -2819,10 +2819,12 @@ async function saveForeignPlannerDay(projectId, userId, date, entries, originalE
   if (state.plannerRawPlanId) return api(`/api/planner/raw-plans/${state.plannerRawPlanId}/day`, { method: 'PUT', body: JSON.stringify({ target_project_id: Number(projectId), user_id: Number(userId), plan_date: date, entries: normalized }) });
   const transportOnlyUpdate = !project.can_manage && plannerWorkSignature(normalized) === plannerWorkSignature(originalEntries);
   const submitted = transportOnlyUpdate ? normalized.filter(entry => entry.activity_type === 'transport') : normalized;
-  return api('/api/planner/cross-project-requests', { method: 'POST', body: JSON.stringify({
+  const saved=await api('/api/planner/cross-project-requests', { method: 'POST', body: JSON.stringify({
     target_project_id: Number(projectId),
     items: [{ user_id: Number(userId), plan_date: date, entries: submitted, replace_all: transportOnlyUpdate ? 0 : 1, transport_only_update: transportOnlyUpdate ? 1 : 0 }]
   }) });
+  rememberPlannerHistoryAction(saved.undo_history_ids);
+  return saved;
 }
 
 async function savePlannerProjectDay(projectId, userId, date, entries, originalEntries = plannerProjectDayEntries(projectId, userId, date)) {
@@ -2854,6 +2856,10 @@ async function savePlannerBulkRequests(requests, message) {
   } catch (error) { await reloadPlanner();toast(error.message, true); }
 }
 
+function rememberPlannerHistoryAction(ids){
+  if(ids?.length)rememberPlannerAction([...ids].reverse().map(id=>({restore_history_id:id})),[]);
+}
+
 function rememberPlannerAction(before, after) {
   if (state.plannerRawPlanId || state.plannerHistoryReplaying) return;
   const comparable = request => {
@@ -2878,7 +2884,7 @@ async function replayPlannerAction(direction) {
     const requests = direction === 'undo' ? action.before : action.after;
     const inverse=[];
     for (const request of requests) {const result=await api(request.restore_history_id?'/api/planner/restore-day':'/api/planner/day',{method:request.restore_history_id?'POST':'PUT',body:JSON.stringify(request.restore_history_id?{history_id:request.restore_history_id}:request)});inverse.push(result.undo_history_id?{restore_history_id:result.undo_history_id}:null);}
-    if(inverse.every(Boolean)){if(direction==='undo')action.after=inverse;else action.before=inverse;}
+    if(inverse.every(Boolean)){if(direction==='undo')action.after=inverse.reverse();else action.before=inverse.reverse();}
     target.push(action); if (target.length > 20) target.shift();
     toast(direction === 'undo' ? 'Cofnięto ostatnią zmianę Plannera' : 'Ponowiono zmianę Plannera');
     await reloadPlanner();
@@ -2936,6 +2942,7 @@ async function addWorkToPlannerSelection() {
         items: targets.map(target => ({ user_id: target.userId, plan_date: target.date, controller_group_ids: areaIds, work_mode: result.work_mode, shift: result.shift, count_in_manpower: result.count_in_manpower ? 1 : 0, note: result.note }))
       }) });
       clearPlannerSelections(false);
+      rememberPlannerHistoryAction(response.undo_history_ids);
       toast(response.awaiting_approval ? `Plan zapisany · ${response.awaiting_approval} ${response.awaiting_approval === 1 ? 'dzień oczekuje' : 'dni oczekuje'} na potwierdzenie` : 'Plan został zapisany w wybranym projekcie');
       await reloadPlanner();
     } catch (error) { toast(error.message, true); }
@@ -3587,16 +3594,17 @@ async function savePlannerCell(event) {
       for(const projectId of targets) await api(`/api/planner/raw-plans/${state.plannerRawPlanId}/day`, { method: 'PUT', body: JSON.stringify({ target_project_id:projectId, user_id: state.plannerCell.userId, plan_date: state.plannerCell.date, entries:absenceType?[]:[...entriesForProject(projectId),...(projectId===currentProjectId?transportEntries:[])], absence_type: absenceType, absence_note: $('#planner-absence-note').value,...(projectId===currentProjectId?rawTimePayload:{}) }) });
       $('#planner-dialog').close(); toast('Prywatny plan RAW i korekty czasu zostały zaktualizowane'); await reloadPlanner(); return;
     }
-    const beforeRequest = plannerDayRequest({ userId: state.plannerCell.userId, date: state.plannerCell.date }, previous.entries, previous);
     const request = { user_id: state.plannerCell.userId, plan_date: state.plannerCell.date, entries:absenceType?[]:[...entriesForProject(currentProjectId),...transportEntries], absence_type: absenceType, absence_note: $('#planner-absence-note').value, day_comment: $('#planner-day-comment').value, actual_hours_adjustment: previous.actual_hours_adjustment, overtime_raw_adjustment: previous.overtime_raw_adjustment, overtime_weighted_adjustment: previous.overtime_weighted_adjustment, work_start_time: $('#planner-work-start').value, work_end_time: $('#planner-work-end').value, overtime_raw_balance_override: $('#planner-raw-balance').value === '' ? null : Number($('#planner-raw-balance').value), overtime_weighted_balance_override: $('#planner-weighted-balance').value === '' ? null : Number($('#planner-weighted-balance').value), adjustment_note: $('#planner-adjustment-note').value };
-    await api('/api/planner/day', { method: 'PUT', body: JSON.stringify(request) });
+    const saved=await api('/api/planner/day', { method: 'PUT', body: JSON.stringify(request) });
+    const undoIds=saved.undo_history_id?[saved.undo_history_id]:[];
     let awaitingApproval=0;
     if(!absenceType)for(const projectId of projectIds.filter(id=>id!==currentProjectId)){
       const projectEntries=entriesForProject(projectId);
       const result=await api('/api/planner/cross-project-requests',{method:'POST',body:JSON.stringify({target_project_id:projectId,items:[{user_id:state.plannerCell.userId,plan_date:state.plannerCell.date,entries:projectEntries,replace_all:1,note:projectEntries.map(item=>item.note).filter(Boolean).join(' · ')}]})});
       awaitingApproval+=Number(result.awaiting_approval||0);
+      undoIds.push(...(result.undo_history_ids||[]));
     }
-    rememberPlannerAction([beforeRequest], [request]);
+    if(undoIds.length)rememberPlannerHistoryAction(undoIds);
     $('#planner-dialog').close(); toast(awaitingApproval?'Plan dnia zapisano; zmiany w pozostałych projektach przekazano do akceptacji':'Plan dnia i korekty czasu zostały zapisane'); await reloadPlanner();
   } catch (error) { toast(error.message, true); }
 }
