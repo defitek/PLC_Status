@@ -2294,7 +2294,7 @@ function plannerChangeValue(value){
   if(typeof value!=='object')return String(value);
   if(Array.isArray(value))return value.map(plannerChangeValue).join(' · ');
   const labels={work_mode:'Tryb',shift:'Zmiana',note:'Komentarz',duration_hours:'Czas transportu (h)',allocated_hours:'Godziny',absence_type:'Nieobecność',project_code:'Projekt',area_name:'Obszar',area:'Obszar',vehicle:'Auto',count_in_manpower:'Manpower',actual_hours_adjustment:'Korekta godzin pracy',overtime_raw_adjustment:'Korekta nadgodzin',overtime_weighted_adjustment:'Korekta nadgodzin z mnożnikiem',work_start_time:'Praca od',work_end_time:'Praca do',overtime_raw_balance_override:'Saldo nadgodzin',overtime_weighted_balance_override:'Saldo z mnożnikiem'};
-  return Object.entries(value).filter(([key])=>labels[key]).map(([key,item])=>`${labels[key]}: ${item==='online'?'Online':item==='offline'?'Offline':item==='vacation'?'Urlop':item==='time_off'?'Wolne':plannerChangeValue(item)}`).join(' · ')||'Zmiana wpisu planu';
+  return Object.entries(value).filter(([key,item])=>labels[key]&&!['duration_hours','allocated_hours','count_in_manpower'].includes(key)&&!(key==='vehicle'&&value.activity_type==='work')&&item!==null&&item!==undefined&&item!=='').map(([key,item])=>`${labels[key]}: ${item==='online'?'Online':item==='offline'?'Offline':item==='vacation'?'Urlop':item==='time_off'?'Wolne':plannerChangeValue(item)}`).join(' · ')||'Zmiana wpisu planu';
 }
 
 async function publishPlannerRawPlan() {
@@ -2846,7 +2846,7 @@ async function savePlannerBulkRequests(requests, message) {
   try {
     const endpoint = state.plannerRawPlanId ? `/api/planner/raw-plans/${state.plannerRawPlanId}/day` : '/api/planner/day';
     let awaitingApproval=0;
-    for(const body of requests){const result=await api(endpoint,{method:'PUT',body:JSON.stringify(body)});awaitingApproval+=Number(result.awaiting_approval||0);}
+    for(let index=0;index<requests.length;index++){const body=requests[index];const result=await api(endpoint,{method:'PUT',body:JSON.stringify(body)});awaitingApproval+=Number(result.awaiting_approval||0);if(body.clear_all_projects&&result.undo_history_id)before[index]={restore_history_id:result.undo_history_id};}
     rememberPlannerAction(before, requests);
     state.plannerSelection.clear(); state.plannerEntrySelection.clear();
     toast(`${message} · ${requests.length} ${requests.length === 1 ? 'dzień' : 'dni'}${awaitingApproval?` · ${awaitingApproval} zmian oczekuje na akceptację managera innego projektu`:''}`);
@@ -2876,7 +2876,9 @@ async function replayPlannerAction(direction) {
   state.plannerHistoryReplaying = true;
   try {
     const requests = direction === 'undo' ? action.before : action.after;
-    for (const request of requests) await api('/api/planner/day', { method: 'PUT', body: JSON.stringify(request) });
+    const inverse=[];
+    for (const request of requests) {const result=await api(request.restore_history_id?'/api/planner/restore-day':'/api/planner/day',{method:request.restore_history_id?'POST':'PUT',body:JSON.stringify(request.restore_history_id?{history_id:request.restore_history_id}:request)});inverse.push(result.undo_history_id?{restore_history_id:result.undo_history_id}:null);}
+    if(inverse.every(Boolean)){if(direction==='undo')action.after=inverse;else action.before=inverse;}
     target.push(action); if (target.length > 20) target.shift();
     toast(direction === 'undo' ? 'Cofnięto ostatnią zmianę Plannera' : 'Ponowiono zmianę Plannera');
     await reloadPlanner();

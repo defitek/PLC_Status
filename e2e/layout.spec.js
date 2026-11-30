@@ -606,8 +606,15 @@ test('Planner przekazuje zmiany i RAW w jednej formie oraz czyści zaznaczone dn
   await page.reload();await openView(page,'planner');
   const dates=await page.locator(`.planner-cell[data-user-id="${worker.id}"]`).evaluateAll(cells=>cells.slice(0,2).map(cell=>cell.dataset.date));
   expect(dates).toHaveLength(2);
+  await page.evaluate(async worker=>{
+    const request=async(path,body,method='POST')=>{const response=await fetch(path,{method,headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});const result=await response.json();if(!response.ok)throw new Error(result.error);return result;};
+    const me=await request('/api/me',null,'GET');const foreign=await request('/api/projects',{code:`UNDO${Date.now()}`,planner_short_code:'UNDO',name:'Projekt cofania',active:1});
+    await request('/api/select-project',{project_id:foreign.id});await request(`/api/users/${worker.id}`,{project_active:1,project_role:'user',planner_enabled:1},'PATCH');await request('/api/select-project',{project_id:me.current_project.id});
+  },worker);
   await page.evaluate(async ({worker,dates})=>{
     for(const date of dates){const response=await fetch('/api/planner/day',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({user_id:worker.id,plan_date:date,entries:[{activity_type:'work',allow_without_area:1,work_mode:'online',shift:'Dzień',note:'Plan początkowy'},{activity_type:'transport',duration_hours:2,note:'Podróż początkowa'}]})});if(!response.ok)throw new Error((await response.json()).error);}
+    const me=await fetch('/api/me').then(response=>response.json());const foreign=me.projects.find(project=>project.planner_short_code==='UNDO');
+    const cross=await fetch('/api/planner/cross-project-requests',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({target_project_id:foreign.id,items:[{user_id:worker.id,plan_date:dates[0],entries:[{activity_type:'work',allow_without_area:1,work_mode:'online',shift:'Dzień',note:'Drugi projekt do przywrócenia'}],replace_all:1}]})});if(!cross.ok)throw new Error((await cross.json()).error);
     const response=await fetch('/api/planner/information',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({from:dates[0],to:dates[1],notify_users:0})});if(!response.ok)throw new Error((await response.json()).error);
   },{worker,dates});
   await page.reload();await openView(page,'planner');
@@ -648,6 +655,9 @@ test('Planner przekazuje zmiany i RAW w jednej formie oraz czyści zaznaczone dn
     await expect(employeePage.locator('#action-title')).toHaveText('Zmiany w Twoim planie');
     await expect(employeePage.locator('#action-fields')).toContainText('18:00');
     await expect(employeePage.locator('#action-fields')).toContainText('Wariant RAW przekazany');
+    await expect(employeePage.locator('#action-fields')).not.toContainText('Czas transportu (h)');
+    await expect(employeePage.locator('#action-fields')).not.toContainText('Manpower');
+    await expect(employeePage.locator('#action-fields')).not.toContainText('Godziny:');
     await page.reload();await openView(page,'planner');
     await expect(page.locator('#planner-information')).toContainText('· 0');
     await page.locator('#planner-days').focus();
@@ -659,6 +669,12 @@ test('Planner przekazuje zmiany i RAW w jednej formie oraz czyści zaznaczone dn
     await expect(page.locator('#action-dialog')).not.toBeVisible();
     for(const date of dates)await expect(page.locator(`.planner-cell[data-user-id="${worker.id}"][data-date="${date}"] .plan-chip`)).toHaveCount(0);
     await expect(page.locator('#planner-information')).toHaveClass(/warning-toggle/);
+    await page.locator('#planner-undo').click();
+    await expect(firstDay).toContainText('UNDO');
+    await expect(page.locator(`.planner-cell[data-user-id="${worker.id}"][data-date="${dates[1]}"] .plan-chip`)).not.toHaveCount(0);
+    await expect(page.locator('#planner-information')).toContainText('· 0');
+    await page.locator('#planner-redo').click();
+    for(const date of dates)await expect(page.locator(`.planner-cell[data-user-id="${worker.id}"][data-date="${date}"] .plan-chip`)).toHaveCount(0);
   }finally{await employeeContext.close();}
 });
 

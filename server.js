@@ -400,6 +400,7 @@ async function handleProjectApi(request, response, url, user) {
     if (method === 'DELETE') return json(response, 200, repository.deletePlannerRawPlan(Number(plannerRawId[1]), user));
   }
   if (method === 'PUT' && path === '/api/planner/day') { requireRole(user, 'moderator'); return json(response, 200, repository.savePlannerDay(await readJson(request), user)); }
+  if(method==='POST'&&path==='/api/planner/restore-day'){requireRole(user,'moderator');return json(response,200,repository.restorePlannerDayChange((await readJson(request)).history_id,user));}
   if (method === 'POST' && path === '/api/planner/cross-project-requests') { requireRole(user, 'moderator'); return json(response, 201, repository.createPlannerCrossProjectRequests(await readJson(request), user)); }
   const plannerCrossProjectRequestAction = path.match(/^\/api\/planner\/cross-project-requests\/(\d+)\/action$/);
   if (plannerCrossProjectRequestAction && method === 'POST') { requireRole(user, 'moderator'); return json(response, 200, repository.reviewPlannerCrossProjectRequest(Number(plannerCrossProjectRequestAction[1]), await readJson(request), user)); }

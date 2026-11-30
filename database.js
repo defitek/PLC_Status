@@ -2442,6 +2442,7 @@ function createRepository(db, defaultProjectId) {
     validatePlannerProjectLimit(userId, planDate, activeProjectId(), normalized.some(entry => entry.activityType === 'work'));
     let awaitingApproval=0;
     const before = plannerDayState(userId, planDate);
+    if(clearAll)before.pending_requests=all('SELECT * FROM planner_cross_project_requests WHERE user_id=? AND plan_date=? ORDER BY id',userId,planDate);
     db.exec('BEGIN IMMEDIATE');
     try {
       if(clearAll){
@@ -2485,10 +2486,48 @@ function createRepository(db, defaultProjectId) {
         }
       }
       const after = plannerDayState(userId, planDate);
-      recordPlannerDayChange(userId, planDate, before, after, currentUser);
+      if(clearAll)after.pending_requests=all('SELECT * FROM planner_cross_project_requests WHERE user_id=? AND plan_date=? ORDER BY id',userId,planDate);
+      const historyId=recordPlannerDayChange(userId, planDate, before, after, currentUser)|| (clearAll?Number(db.prepare("INSERT INTO planner_day_history(project_id,user_id,plan_date,action,before_json,after_json,changes_json,changed_by) VALUES(?,?,?,'update',?,?,'[]',?)").run(activeProjectId(),userId,planDate,JSON.stringify(before),JSON.stringify(after),currentUser.id).lastInsertRowid):null);
       db.exec('COMMIT');
+      return {...plannerData(planDate, planDate, currentUser),awaiting_approval:awaitingApproval,undo_history_id:historyId};
     } catch (error) { db.exec('ROLLBACK'); throw error; }
-    return {...plannerData(planDate, planDate, currentUser),awaiting_approval:awaitingApproval};
+  }
+
+  function restorePlannerDayChange(historyId,currentUser){
+    const history=one('SELECT * FROM planner_day_history WHERE id=? AND project_id=?',asId(historyId),activeProjectId());
+    if(!history)throw appError('Nie znaleziono zmiany do cofnięcia',404);
+    const userId=history.user_id,date=history.plan_date;
+    validatePlannerUserDate(userId,date);assertPlannerSharedUserUnlocked(userId,currentUser);touchPlannerLock(currentUser);touchPlannerGlobalLock(userId,date,currentUser);
+    const desired=parseJson(history.before_json,{}),expected=parseJson(history.after_json,{}),current=plannerDayState(userId,date);
+    if(plannerStateChanges(expected,current).length)throw appError('Plan tego dnia zmienił się od wykonania operacji. Odśwież plan przed kolejną edycją.',409);
+    const requests=all('SELECT * FROM planner_cross_project_requests WHERE user_id=? AND plan_date=? ORDER BY id',userId,date);
+    if(expected.pending_requests&&JSON.stringify(requests)!==JSON.stringify(expected.pending_requests))throw appError('Zgłoszenia tego dnia zostały już zmienione lub rozpatrzone',409);
+    const projects=[...new Set([...(desired.entries||[]),...(current.entries||[]),...(desired.time_adjustments||[]),...(current.time_adjustments||[])].map(row=>Number(row.project_id)))];
+    const changedProjects=projects.filter(id=>JSON.stringify((desired.entries||[]).filter(row=>row.project_id===id&&row.activity_type!=='transport'))!==JSON.stringify(current.entries.filter(row=>row.project_id===id&&row.activity_type!=='transport'))||JSON.stringify((desired.time_adjustments||[]).filter(row=>row.project_id===id))!==JSON.stringify(current.time_adjustments.filter(row=>row.project_id===id)));
+    for(const id of changedProjects)if(!canManagePlannerProject(currentUser,id))throw appError('Przywrócenie planu wymaga uprawnień managera zmienionego projektu',403);
+    const normalized=new Map(projects.map(id=>[id,normalizePlannerEntries((desired.entries||[]).filter(row=>row.project_id===id).map(row=>({...row,controller_group_id:row.area_id,allow_without_area:row.area_id?0:1})),id)]));
+    current.pending_requests=requests;
+    db.exec('BEGIN IMMEDIATE');
+    try{
+      for(const id of changedProjects){db.prepare("DELETE FROM planner_entries WHERE project_id=? AND user_id=? AND plan_date=? AND transport_mode!='transport_only'").run(id,userId,date);db.prepare('DELETE FROM planner_time_adjustments WHERE project_id=? AND user_id=? AND plan_date=?').run(id,userId,date);}
+      db.prepare("DELETE FROM planner_entries WHERE user_id=? AND plan_date=? AND transport_mode='transport_only'").run(userId,date);
+      const insert=db.prepare('INSERT INTO planner_entries(project_id,user_id,plan_date,shift,controller_group_id,work_mode,transport_mode,duration_hours,allocated_hours,count_in_manpower,vehicle_id,note,created_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)');
+      for(const [id,entries] of normalized)for(const entry of entries)if(changedProjects.includes(id)||entry.activityType==='transport')insert.run(id,userId,date,entry.shift,entry.groupId,entry.workMode,entry.transportMode,entry.durationHours,entry.allocatedHours,entry.countInManpower,entry.vehicleId,entry.note,currentUser.id);
+      for(const row of desired.time_adjustments||[])if(changedProjects.includes(row.project_id))db.prepare('INSERT INTO planner_time_adjustments(project_id,user_id,plan_date,actual_hours_adjustment,overtime_raw_adjustment,overtime_weighted_adjustment,work_start_time,work_end_time,overtime_raw_balance_override,overtime_weighted_balance_override,note,updated_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)').run(row.project_id,userId,date,row.actual_hours_adjustment,row.overtime_raw_adjustment,row.overtime_weighted_adjustment,row.work_start_time,row.work_end_time,row.overtime_raw_balance_override,row.overtime_weighted_balance_override,row.note,currentUser.id);
+      db.prepare('DELETE FROM system_absences WHERE user_id=? AND absence_date=?').run(userId,date);
+      if(desired.absence)db.prepare('INSERT INTO system_absences(user_id,absence_date,absence_type,note,created_by) VALUES(?,?,?,?,?)').run(userId,date,desired.absence.absence_type,desired.absence.note,currentUser.id);
+      db.prepare('DELETE FROM planner_day_comments WHERE user_id=? AND plan_date=?').run(userId,date);
+      if(desired.day_comment)db.prepare('INSERT INTO planner_day_comments(user_id,plan_date,comment,updated_by) VALUES(?,?,?,?)').run(userId,date,desired.day_comment,currentUser.id);
+      if(expected.pending_requests){
+        const oldIds=new Set((desired.pending_requests||[]).map(row=>row.id));
+        for(const row of requests)if(!oldIds.has(row.id))db.prepare("UPDATE planner_cross_project_requests SET status='rejected',decided_by=?,decided_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=?").run(currentUser.id,row.id);
+        for(const row of desired.pending_requests||[])db.prepare('UPDATE planner_cross_project_requests SET status=?,entries_json=?,work_mode=?,shift=?,count_in_manpower=?,note=?,requested_by=?,decided_by=?,decided_at=?,linked_entry_id=?,updated_at=? WHERE id=?').run(row.status,row.entries_json,row.work_mode,row.shift,row.count_in_manpower,row.note,row.requested_by,row.decided_by,row.decided_at,row.linked_entry_id,row.updated_at,row.id);
+      }
+      syncPlannerOverlapReview(userId,date,currentUser);
+      const after=plannerDayState(userId,date);after.pending_requests=all('SELECT * FROM planner_cross_project_requests WHERE user_id=? AND plan_date=? ORDER BY id',userId,date);
+      const inverseId=recordPlannerDayChange(userId,date,current,after,currentUser)||Number(db.prepare("INSERT INTO planner_day_history(project_id,user_id,plan_date,action,before_json,after_json,changes_json,changed_by) VALUES(?,?,?,'update',?,?,'[]',?)").run(activeProjectId(),userId,date,JSON.stringify(current),JSON.stringify(after),currentUser.id).lastInsertRowid);
+      db.exec('COMMIT');return {ok:true,undo_history_id:inverseId};
+    }catch(error){db.exec('ROLLBACK');throw error;}
   }
 
   function plannerDayHistory(userId, planDate, currentUser) {
@@ -5927,6 +5966,7 @@ function createRepository(db, defaultProjectId) {
     publishPlannerRawPlan(id, input, currentUser) { return publishPlannerRawPlan(id, input, currentUser); },
     deletePlannerRawPlan(id, currentUser) { return deletePlannerRawPlan(id, currentUser); },
     savePlannerDay(input, currentUser) { return savePlannerDay(input, currentUser); },
+    restorePlannerDayChange(id,currentUser){return restorePlannerDayChange(id,currentUser);},
     createPlannerCrossProjectRequests(input, currentUser) { return createPlannerCrossProjectRequests(input, currentUser); },
     reviewPlannerCrossProjectRequest(id, input, currentUser) { return reviewPlannerCrossProjectRequest(id, input, currentUser); },
     movePlannerEntry(input, currentUser) { return movePlannerEntry(input, currentUser); },

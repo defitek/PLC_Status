@@ -1494,11 +1494,19 @@ test('Planner tracks foreign work, duration, manpower and time changes, delivers
     repository.createPlannerCrossProjectRequests({target_project_id:foreign.id,items:[{user_id:worker.id,plan_date:dates[0],entries:[{...work,allocated_hours:6.5}],replace_all:1}]},admin);
     assert.throws(()=>repository.savePlannerDay({user_id:worker.id,plan_date:dates[0],entries:[],clear_all_projects:1,work_start_time:'bad',work_end_time:'bad'},admin),/HH:MM/);
     assert.ok(repository.planner(dates[0],dates[0],admin).cross_project_entries.some(entry=>entry.user_id===worker.id),'failed validation rolls back foreign project deletion');
-    for(const date of dates)repository.savePlannerDay({user_id:worker.id,plan_date:date,entries:[],clear_all_projects:1,absence_type:'',work_start_time:'',work_end_time:'',actual_hours_adjustment:0,overtime_raw_adjustment:0,overtime_weighted_adjustment:0,overtime_raw_balance_override:null,overtime_weighted_balance_override:null},admin);
+    const undoIds=[];
+    for(const date of dates)undoIds.push(repository.savePlannerDay({user_id:worker.id,plan_date:date,entries:[],clear_all_projects:1,absence_type:'',work_start_time:'',work_end_time:'',actual_hours_adjustment:0,overtime_raw_adjustment:0,overtime_weighted_adjustment:0,overtime_raw_balance_override:null,overtime_weighted_balance_override:null},admin).undo_history_id);
     const cleared=repository.planner(dates[0],dates[1],admin);
     assert.equal([...cleared.entries,...cleared.cross_project_entries].filter(entry=>entry.user_id===worker.id).length,0,'complete day clearing includes foreign projects and global transport');
     assert.equal(cleared.time_adjustments.filter(item=>item.user_id===worker.id).length,0);
+    const redo=repository.restorePlannerDayChange(undoIds[0],admin);
+    const restored=repository.planner(dates[0],dates[0],admin);
+    assert.ok(restored.entries.some(entry=>entry.user_id===worker.id));
+    assert.ok(restored.cross_project_entries.some(entry=>entry.user_id===worker.id&&entry.project_id===foreign.id),'undo restores foreign work too');
+    repository.restorePlannerDayChange(redo.undo_history_id,admin);
+    assert.equal(repository.planner(dates[0],dates[0],admin).cross_project_entries.filter(entry=>entry.user_id===worker.id).length,0,'redo removes foreign work again');
     repository.createPlannerCrossProjectRequests({target_project_id:foreign.id,items:[{user_id:worker.id,plan_date:dates[0],entries:[work],replace_all:1}]},admin);
+    assert.throws(()=>repository.restorePlannerDayChange(undoIds[0],admin),/zmienił się/,'undo must not overwrite edits made after deletion');
     repository.checkinPlanner(admin);
     const managerAccount=repository.saveUser(null,{username:'planner.clear.manager',display_name:'Clear Manager',password:'secret123',project_role:'moderator',planner_enabled:0});
     repository.withProject(foreign.id,()=>repository.saveUser(managerAccount.id,{project_active:1,project_role:'user',planner_enabled:0}));
@@ -1506,6 +1514,9 @@ test('Planner tracks foreign work, duration, manpower and time changes, delivers
     const requestedClear=repository.savePlannerDay({user_id:worker.id,plan_date:dates[0],entries:[],clear_all_projects:1},manager);
     assert.equal(requestedClear.awaiting_approval,1,'foreign deletion still requires its project manager approval');
     assert.ok(requestedClear.cross_project_entries.some(entry=>entry.user_id===worker.id),'unapproved foreign work remains official');
+    const redelete=repository.restorePlannerDayChange(requestedClear.undo_history_id,manager);
+    assert.equal(repository.planner(dates[0],dates[0],manager).outgoing_cross_project_requests.length,0,'undo cancels an unapproved removal');
+    repository.restorePlannerDayChange(redelete.undo_history_id,manager);
     repository.checkinPlanner(manager);
     repository.withProject(foreign.id,()=>{
       const targetAdmin=repository.me(admin.id,foreign.id);const request=repository.planner(dates[0],dates[0],targetAdmin).incoming_cross_project_requests.find(row=>row.user_id===worker.id);
