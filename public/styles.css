@@ -2114,7 +2114,16 @@ input:is([type=checkbox],[type=radio]) { accent-color:var(--blue); cursor:pointe
 }
 
 .hours-charts-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; padding:10px 14px; }
-.hours-charts-grid>.hours-chart-card:nth-child(3) { grid-column:1/-1; }
+.hours-charts-grid>.hours-chart-card { grid-column:auto; }
+.hours-charts-grid>.hours-chart-card[hidden] { display:none; }
+#planner-hours-table-panel { border:1px solid var(--line); border-radius:8px; margin:10px 14px; }
+.hours-table { width:100%; border-collapse:separate; border-spacing:0; font-variant-numeric:tabular-nums; }
+.hours-table th { background:var(--panel-alt); font-size:9px; vertical-align:middle; }
+.hours-table td { padding:9px 10px; border-bottom:1px solid var(--line); text-align:right; white-space:nowrap; }
+.hours-table td:first-child { text-align:left; font-weight:550; }
+.hours-table tbody tr:nth-child(even) { background:color-mix(in srgb,var(--panel-alt) 50%,var(--surface)); }
+.hours-table tbody tr:hover { background:var(--blue-soft); }
+.hours-table td small { color:var(--muted); font-size:8px; }
 .hours-chart-options { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:6px; font-size:9px; }.hours-chart-options label { display:flex; align-items:center; gap:4px; }.hours-chart-user-filter { position:relative; }.hours-chart-user-filter summary { padding:5px 8px; border:1px solid var(--line); border-radius:5px; cursor:pointer; }.hours-chart-user-filter>div { position:absolute; z-index:5; min-width:200px; max-height:220px; overflow:auto; padding:7px; background:var(--surface); border:1px solid var(--line); border-radius:5px; box-shadow:var(--shadow); }
 .planner-hours-chart-toolbar { display:flex; gap:8px; align-items:end; flex-wrap:wrap; padding:10px 14px; background:var(--surface); border-bottom:1px solid var(--line); }
 .planner-hours-chart-toolbar label { display:grid; gap:3px; color:var(--muted); font-size:8px; }.planner-hours-chart-toolbar :is(input,select,button) { min-height:30px; }.planner-hours-chart-toolbar small { align-self:center; margin-left:auto; color:var(--muted); }

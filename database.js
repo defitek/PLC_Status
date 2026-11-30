@@ -2758,6 +2758,11 @@ function createRepository(db, defaultProjectId) {
   function plannerRawData(id, from, to, currentUser) {
     const plan = plannerRawPlanRow(id, currentUser); const range = safeDateRange(from || plan.from_date, to || plan.to_date, 366);
     const data = plannerData(range.from, range.to, currentUser); const currentProjectId = activeProjectId();
+    const outside=date=>date<plan.from_date||date>plan.to_date;
+    const contextEntries=[...(data.entries||[]),...(data.cross_project_entries||[])].filter(entry=>outside(entry.plan_date));
+    const contextAbsences=(data.absences||[]).filter(item=>outside(item.absence_date));
+    const contextAdjustments=(data.time_adjustments||[]).filter(item=>outside(item.plan_date));
+    data.planner_lock=null;data.shared_user_locks=[];
     const projectIds = plannerRawScopeProjectIds(plan.id); const projectMeta = new Map();
     data.assignment_projects = (data.assignment_projects || []).filter(project => projectIds.includes(Number(project.id)));
     data.requirement_projects = (data.requirement_projects || []).filter(project => projectIds.includes(Number(project.id)));
@@ -2770,12 +2775,12 @@ function createRepository(db, defaultProjectId) {
       const meta = projectMeta.get(Number(entry.project_id)); const area = meta?.groups.get(Number(entry.controller_group_id)); const vehicle = meta?.vehicles.get(Number(entry.vehicle_id)); const project = meta?.project || {};
       return { ...entry, id: -Number(entry.id), raw_entry_id: Number(entry.id), activity_type: entry.transport_mode === 'transport_only' ? 'transport' : 'work', transport_code: vehicle?.code || 'T', vehicle_registration: vehicle?.registration_number || '', project_code: project.code || '', project_short_code: project.planner_short_code || String(project.code || '').slice(0, 6), project_name: project.name || project.code || '', project_color: project.planner_color, is_current_project: Number(entry.project_id) === Number(currentProjectId), area_name: area?.name || '', area_path: area?.path_label || '', area_depth: area?.depth || 0, root_area_id: area?.root_group_id || null };
     };
-    const visible = all('SELECT * FROM planner_raw_entries WHERE raw_plan_id=? AND plan_date BETWEEN ? AND ? ORDER BY plan_date,user_id,project_id,id', plan.id, range.from, range.to).map(decorate);
+    const visible = [...all('SELECT * FROM planner_raw_entries WHERE raw_plan_id=? AND plan_date BETWEEN ? AND ? ORDER BY plan_date,user_id,project_id,id', plan.id, range.from, range.to).map(decorate),...contextEntries];
     const entries = visible.filter(entry => Number(entry.project_id) === Number(currentProjectId));
     const crossProjectEntries = visible.filter(entry => Number(entry.project_id) !== Number(currentProjectId));
     data.entries = entries; data.cross_project_entries = crossProjectEntries;
     data.absences = all(`SELECT id,user_id,absence_date,absence_type,note FROM planner_raw_absences
-      WHERE raw_plan_id=? AND absence_date BETWEEN ? AND ? ORDER BY absence_date,user_id`, plan.id, range.from, range.to).map(item => ({ ...item, id: -Number(item.id), raw_absence_id: Number(item.id) }));
+      WHERE raw_plan_id=? AND absence_date BETWEEN ? AND ? ORDER BY absence_date,user_id`, plan.id, range.from, range.to).map(item => ({ ...item, id: -Number(item.id), raw_absence_id: Number(item.id) })).concat(contextAbsences);
     const rawPreviousDate = new Date(`${range.from}T12:00:00Z`); rawPreviousDate.setUTCDate(rawPreviousDate.getUTCDate() - 1);
     data.previous_project_user_ids = all("SELECT DISTINCT user_id FROM planner_raw_entries WHERE raw_plan_id=? AND plan_date=? AND transport_mode!='transport_only'", plan.id, rawPreviousDate.toISOString().slice(0, 10)).map(row => Number(row.user_id));
     const byDate = new Map(); visible.filter(entry => Number(entry.count_in_manpower) !== 0).forEach(entry => { if (!byDate.has(entry.plan_date)) byDate.set(entry.plan_date, []); byDate.get(entry.plan_date).push(entry); });
@@ -2810,7 +2815,7 @@ function createRepository(db, defaultProjectId) {
     const overlapGroups = new Map(); visible.forEach(entry => { const key = `${entry.user_id}:${entry.plan_date}`; if (!overlapGroups.has(key)) overlapGroups.set(key, new Set()); overlapGroups.get(key).add(Number(entry.project_id)); });
     data.overlap_reviews = [...overlapGroups].filter(([, projects]) => projects.size > 1).map(([key, projects]) => { const [userId, planDate] = key.split(':'); return { project_id: currentProjectId, user_id: Number(userId), plan_date: planDate, status: 'pending', other_project_codes: [...projects].filter(projectId => projectId !== currentProjectId).map(projectId => projectMeta.get(projectId)?.project?.code).filter(Boolean).join(', ') }; });
     data.time_adjustments = data.can_manage_time ? all(`SELECT * FROM planner_raw_time_adjustments
-      WHERE raw_plan_id=? AND project_id=? AND plan_date BETWEEN ? AND ? ORDER BY plan_date,user_id`,plan.id,currentProjectId,range.from,range.to) : [];
+      WHERE raw_plan_id=? AND project_id=? AND plan_date BETWEEN ? AND ? ORDER BY plan_date,user_id`,plan.id,currentProjectId,range.from,range.to).concat(contextAdjustments) : [];
     if (data.can_manage_time) data.time_details = plannerTimeCalculation(range, data.users, visible, data.absences, data.holidays || [], data.time_adjustments || [], range);
     data.raw_plan = plan; data.raw_changes = plannerRawChanges(plan);
     return data;
@@ -2925,9 +2930,8 @@ function createRepository(db, defaultProjectId) {
     changedDays.forEach(key => { const [userId, planDate] = key.split(':'); syncPlannerOverlapReview(Number(userId), planDate, currentUser); });
     for(const key of productionChangeKeys){const [userId,planDate]=key.split(':');recordPlannerDayChange(Number(userId),planDate,beforeStates.get(key),plannerDayState(Number(userId),planDate),currentUser);}
     if (Number(input.notify_users)) {
-      const grouped = new Map(); changes.forEach(change => { if (!grouped.has(change.user_id)) grouped.set(change.user_id, []); grouped.get(change.user_id).push(change); });
-      for (const [userId, rows] of grouped) createNotification(userId, 'automation', 'note', plan.id, `Zmiana planu pracy: ${plan.name}`, rows.map(row => `${row.plan_date} · ${row.project_label}: ${row.before} → ${row.after}`).join('\n'));
-      for(const change of changes)db.prepare("UPDATE planner_information_queue SET status='informed',informed_by=?,informed_at=CURRENT_TIMESTAMP WHERE project_id=? AND user_id=? AND plan_date=? AND status='pending'").run(currentUser.id,activeProjectId(),change.user_id,change.plan_date);
+      const ids=[...new Set(changes.flatMap(change=>all("SELECT id FROM planner_information_queue WHERE project_id=? AND user_id=? AND plan_date=? AND status='pending'",activeProjectId(),change.user_id,change.plan_date).map(row=>row.id)))];
+      if(ids.length)updatePlannerInformation({ids,notify_users:1,note:`Publikacja RAW · ${plan.name}`},currentUser);
     }
     return { ok: true, published_at: one('SELECT published_at FROM planner_raw_plans WHERE id=?', plan.id).published_at, changes, awaiting_approval: awaitingApproval, notified_users: Number(input.notify_users) ? new Set(changes.map(change => change.user_id)).size : 0 };
   }

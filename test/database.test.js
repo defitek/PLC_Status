@@ -2245,6 +2245,12 @@ test('Planner RAW plans stay private, compare changes and publish with personal 
     assert.equal(resized.to_date, extendedDate);
     repository.savePlannerDay({ user_id: worker.id, plan_date: extendedDate, entries: [{ activity_type: 'work', allow_without_area: 1, work_mode: 'online', shift: 'Dzień', note: 'Po rozszerzeniu produkcji' }] }, admin);
     const comparison = repository.plannerRawData(raw.id, planDate, extendedDate, admin);
+    assert.equal(comparison.planner_lock,null,'private RAW does not inherit production checkout');
+    assert.deepEqual(comparison.shared_user_locks,[],'private RAW does not inherit cross-project locks');
+    const contextDate=new Date(`${extendedDate}T12:00:00Z`);contextDate.setUTCDate(contextDate.getUTCDate()+1);const outsideDate=contextDate.toISOString().slice(0,10);
+    repository.savePlannerDay({user_id:worker.id,plan_date:outsideDate,entries:[{activity_type:'work',allow_without_area:1,work_mode:'online',shift:'Dzień',note:'Kontekst poza RAW'}]},admin);
+    assert.ok(repository.plannerRawData(raw.id,planDate,outsideDate,admin).entries.some(entry=>entry.plan_date===outsideDate&&entry.note==='Kontekst poza RAW'),'production remains visible outside editable RAW range');
+    assert.throws(()=>repository.savePlannerRawDay(raw.id,{user_id:worker.id,plan_date:outsideDate,entries:[]},admin),/zakresu planu RAW/);
     assert.ok(comparison.raw_changes.length >= 4);
     assert.ok(comparison.raw_changes.some(change=>change.kind==='time'&&change.plan_date===planDate));
     assert.equal(comparison.time_adjustments.find(item=>item.user_id===worker.id&&item.plan_date===planDate)?.work_start_time,'07:00');
@@ -2259,7 +2265,7 @@ test('Planner RAW plans stay private, compare changes and publish with personal 
     assert.equal(repository.planner(absenceDate, absenceDate, admin).absences.find(item => item.user_id === worker.id)?.note, 'Wolne RAW');
     assert.equal(repository.planner(extendedDate, extendedDate, admin).entries.find(item => item.user_id === worker.id).note, 'Snapshot rozszerzenia');
     repository.withProject(foreignProject.id, () => assert.equal(repository.planner(planDate, planDate, repository.me(admin.id, foreignProject.id)).entries.find(item => item.user_id === worker.id).note, 'Obcy projekt RAW'));
-    assert.ok(repository.notifications(repository.me(worker.id)).some(item => item.title === 'Zmiana planu pracy: Wariant A'));
+    assert.ok(repository.notifications(repository.me(worker.id)).some(item => item.title.startsWith('Zmiany w Twoim planie')));
 
     for (let index = 2; index <= 5; index += 1) repository.createPlannerRawPlan({ name: `Wariant ${index}`, from_date: planDate, to_date: extendedDate }, admin);
     assert.equal(repository.plannerRawPlans(admin).length, 5);
