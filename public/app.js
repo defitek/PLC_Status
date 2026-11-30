@@ -4171,6 +4171,10 @@ function bindPlannerHoursChartTooltips(){
   });
 }
 
+function plannerChartSelectionActions(key){
+  return `<div class="filter-actions"><button type="button" class="filter-select-all" data-chart-select="${key}" data-chart-select-value="all">Zaznacz wszystko</button><button type="button" class="filter-clear" data-chart-select="${key}" data-chart-select-value="none">Odznacz wszystko</button></div>`;
+}
+
 function renderPlannerHoursCharts(){
   const openFilters=[...document.querySelectorAll('#planner-hours-charts-content details[data-hours-filter][open]')].map(menu=>({key:menu.dataset.hoursFilter,scroll:menu.querySelector('div')?.scrollTop||0,focus:[...menu.querySelectorAll('input')].indexOf(document.activeElement)}));
   const dialogScroll=$('#planner-hours-charts-dialog').scrollTop;
@@ -4185,17 +4189,16 @@ function renderPlannerHoursCharts(){
   const definitions=[['weekly','Godziny przepracowane',state.plannerChartTransport?'workWithTravel':'weekly','h'],['rawOvertime','Nadgodziny bez mnożników','rawOvertime','h'],['overtime','Nadgodziny po mnożnikach','overtime','h'],['weekend','Dyspozycje w soboty, niedziele i święta','selectedWeekend','dni'],['offline','Godziny offline','offline','h'],['online','Godziny online','online','h'],['travel','Godziny transportu','travel','h']];
   state.plannerChartUsers ||= {};
   const visibleCharts=state.plannerVisibleCharts??definitions.map(([key])=>key);
-  $('.planner-hours-chart-toolbar').insertAdjacentHTML('beforeend',`<details class="hours-chart-user-filter" data-hours-filter="visible"><summary>Widoczne wykresy · ${visibleCharts.length}/${definitions.length}</summary><div><label><input type="checkbox" id="chart-visible-all" ${visibleCharts.length===definitions.length?'checked':''}>Wszystkie wykresy</label>${definitions.map(([key,label])=>`<label><input type="checkbox" data-chart-visible="${key}" ${visibleCharts.includes(key)?'checked':''}>${label}</label>`).join('')}</div></details>`);
+  $('.planner-hours-chart-toolbar').insertAdjacentHTML('beforeend',`<details class="hours-chart-user-filter" data-hours-filter="visible"><summary>Widoczne wykresy · ${visibleCharts.length}/${definitions.length}</summary><div>${plannerChartSelectionActions('visible')}${definitions.map(([key,label])=>`<label><input type="checkbox" data-chart-visible="${key}" ${visibleCharts.includes(key)?'checked':''}>${label}</label>`).join('')}</div></details>`);
   $('.hours-charts-grid').innerHTML=definitions.map(([key,title,field,unit])=>{
     const chosen=state.plannerChartUsers[key]??rows.map(row=>row.id);
-    const controls=`<details class="hours-chart-user-filter" data-hours-filter="users-${key}"><summary>Pracownicy · ${chosen.length}/${rows.length}</summary><div><label><input type="checkbox" data-chart-all="${key}" ${chosen.length===rows.length?'checked':''}>Wszyscy</label>${rows.map(row=>`<label><input type="checkbox" data-chart-user="${key}" value="${row.id}" ${chosen.includes(row.id)?'checked':''}>${escapeHtml(row.name)}</label>`).join('')}</div></details>${key==='weekly'?`<label><input type="checkbox" id="chart-include-transport" ${state.plannerChartTransport?'checked':''}> Uwzględnij transport</label>`:key==='weekend'?['saturday','sunday','holiday'].map((day,index)=>`<label><input type="checkbox" data-chart-day="${day}" ${(state.plannerChartDays||['saturday','sunday','holiday']).includes(day)?'checked':''}> ${['Soboty','Niedziele','Święta'][index]}</label>`).join(''):''}`;
+    const controls=`<details class="hours-chart-user-filter" data-hours-filter="users-${key}"><summary>Pracownicy · ${chosen.length}/${rows.length}</summary><div>${plannerChartSelectionActions(key)}${rows.map(row=>`<label><input type="checkbox" data-chart-user="${key}" value="${row.id}" ${chosen.includes(row.id)?'checked':''}>${escapeHtml(row.name)}</label>`).join('')}</div></details>${key==='weekly'?`<label><input type="checkbox" id="chart-include-transport" ${state.plannerChartTransport?'checked':''}> Uwzględnij transport</label>`:key==='weekend'?['saturday','sunday','holiday'].map((day,index)=>`<label><input type="checkbox" data-chart-day="${day}" ${(state.plannerChartDays||['saturday','sunday','holiday']).includes(day)?'checked':''}> ${['Soboty','Niedziele','Święta'][index]}</label>`).join(''):''}`;
     const html=plannerHoursSvgChart(weeks,rows.filter(row=>chosen.includes(row.id)),field,`${title} · ${modeLabel}`,unit);
     return html.replace('</h3>',`</h3><div class="hours-chart-options">${controls}</div>`);
   }).join('');
   $$('.hours-charts-grid>.hours-chart-card').forEach((card,index)=>card.hidden=!visibleCharts.includes(definitions[index][0]));
-  $('#chart-visible-all').addEventListener('change',event=>{state.plannerVisibleCharts=event.target.checked?definitions.map(([key])=>key):[];renderPlannerHoursCharts();});
+  $$('[data-chart-select]').forEach(button=>button.addEventListener('click',()=>{const selected=button.dataset.chartSelectValue==='all';const key=button.dataset.chartSelect;if(key==='visible')state.plannerVisibleCharts=selected?definitions.map(([id])=>id):[];else state.plannerChartUsers[key]=selected?rows.map(row=>row.id):[];renderPlannerHoursCharts();}));
   $$('[data-chart-visible]').forEach(input=>input.addEventListener('change',()=>{state.plannerVisibleCharts=$$('[data-chart-visible]:checked').map(item=>item.dataset.chartVisible);renderPlannerHoursCharts();}));
-  $$('[data-chart-all]').forEach(input=>input.addEventListener('change',()=>{state.plannerChartUsers[input.dataset.chartAll]=input.checked?rows.map(row=>row.id):[];renderPlannerHoursCharts();}));
   $$('[data-chart-user]').forEach(input=>input.addEventListener('change',()=>{const key=input.dataset.chartUser;state.plannerChartUsers[key]=$$(`[data-chart-user="${key}"]:checked`).map(item=>Number(item.value));renderPlannerHoursCharts();}));
   $('#chart-include-transport')?.addEventListener('change',event=>{state.plannerChartTransport=event.target.checked;renderPlannerHoursCharts();});
   $$('[data-chart-day]').forEach(input=>input.addEventListener('change',()=>{state.plannerChartDays=$$('[data-chart-day]:checked').map(item=>item.dataset.chartDay);renderPlannerHoursCharts();}));

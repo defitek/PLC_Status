@@ -666,6 +666,11 @@ test('Planner przelicza godziny po dodaniu święta i dla ręcznie wybranego okr
   await expect(page.locator('#planner-hours-charts-dialog')).toBeVisible();
   await expect(page.locator('.hours-line-chart')).toHaveCount(7);
   await page.locator('[data-hours-filter="visible"] summary').click();
+  await page.locator('[data-chart-select="visible"][data-chart-select-value="none"]').click();
+  await expect(page.locator('.hours-chart-card:visible')).toHaveCount(0);
+  await expect(page.locator('[data-hours-filter="visible"]')).toHaveAttribute('open','');
+  await page.locator('[data-chart-select="visible"][data-chart-select-value="all"]').click();
+  await expect(page.locator('.hours-chart-card:visible')).toHaveCount(7);
   await page.locator('[data-chart-visible="travel"]').uncheck();
   await expect(page.locator('[data-hours-filter="visible"]')).toHaveAttribute('open','');
   await expect(page.locator('.hours-chart-card:visible')).toHaveCount(6);
@@ -674,9 +679,9 @@ test('Planner przelicza godziny po dodaniu święta i dla ręcznie wybranego okr
   await expect(page.locator('.hours-chart-card:visible')).toHaveCount(7);
   await page.locator('[data-hours-filter="visible"] summary').click();
   await page.locator('[data-hours-filter="users-weekly"] summary').click();
-  await page.locator('[data-chart-all="weekly"]').uncheck();
+  await page.locator('[data-chart-select="weekly"][data-chart-select-value="none"]').click();
   await expect(page.locator('[data-hours-filter="users-weekly"]')).toHaveAttribute('open','');
-  await page.locator('[data-chart-all="weekly"]').check();
+  await page.locator('[data-chart-select="weekly"][data-chart-select-value="all"]').click();
   await expect(page.locator('[data-hours-filter="users-weekly"]')).toHaveAttribute('open','');
   await page.locator('[data-hours-filter="users-weekly"] summary').click();
   const firstChart = page.locator('.hours-chart-card').first();
