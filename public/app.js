@@ -4172,6 +4172,8 @@ function bindPlannerHoursChartTooltips(){
 }
 
 function renderPlannerHoursCharts(){
+  const openFilters=[...document.querySelectorAll('#planner-hours-charts-content details[data-hours-filter][open]')].map(menu=>({key:menu.dataset.hoursFilter,scroll:menu.querySelector('div')?.scrollTop||0,focus:[...menu.querySelectorAll('input')].indexOf(document.activeElement)}));
+  const dialogScroll=$('#planner-hours-charts-dialog').scrollTop;
   const report=state.plannerHoursChartReport||{users:[],details:[]}; const from=state.plannerHoursChartFrom; const to=state.plannerHoursChartTo; const mode=state.plannerHoursChartMode;
   const {weeks,rows}=plannerHoursWeeklyData(report,mode);
   const stats=rows.map(row=>`<tr><td>${escapeHtml(row.name)}</td><td>${row.dispositions.saturdays}</td><td><span class="hours-weekend-total"><b>${row.dispositions.sundays+row.dispositions.holidays}</b><small>(${row.dispositions.sundays} + ${row.dispositions.holidays})</small></span></td></tr>`).join('')||'<tr><td colspan="3" class="empty">Brak dyspozycji w zakresie.</td></tr>';
@@ -4183,20 +4185,23 @@ function renderPlannerHoursCharts(){
   const definitions=[['weekly','Godziny przepracowane',state.plannerChartTransport?'workWithTravel':'weekly','h'],['rawOvertime','Nadgodziny bez mnożników','rawOvertime','h'],['overtime','Nadgodziny po mnożnikach','overtime','h'],['weekend','Dyspozycje w soboty, niedziele i święta','selectedWeekend','dni'],['offline','Godziny offline','offline','h'],['online','Godziny online','online','h'],['travel','Godziny transportu','travel','h']];
   state.plannerChartUsers ||= {};
   const visibleCharts=state.plannerVisibleCharts??definitions.map(([key])=>key);
-  $('.planner-hours-chart-toolbar').insertAdjacentHTML('beforeend',`<details class="hours-chart-user-filter"><summary>Widoczne wykresy · ${visibleCharts.length}/${definitions.length}</summary><div>${definitions.map(([key,label])=>`<label><input type="checkbox" data-chart-visible="${key}" ${visibleCharts.includes(key)?'checked':''}>${label}</label>`).join('')}</div></details>`);
+  $('.planner-hours-chart-toolbar').insertAdjacentHTML('beforeend',`<details class="hours-chart-user-filter" data-hours-filter="visible"><summary>Widoczne wykresy · ${visibleCharts.length}/${definitions.length}</summary><div><label><input type="checkbox" id="chart-visible-all" ${visibleCharts.length===definitions.length?'checked':''}>Wszystkie wykresy</label>${definitions.map(([key,label])=>`<label><input type="checkbox" data-chart-visible="${key}" ${visibleCharts.includes(key)?'checked':''}>${label}</label>`).join('')}</div></details>`);
   $('.hours-charts-grid').innerHTML=definitions.map(([key,title,field,unit])=>{
     const chosen=state.plannerChartUsers[key]??rows.map(row=>row.id);
-    const controls=`<details class="hours-chart-user-filter"><summary>Pracownicy · ${chosen.length}/${rows.length}</summary><div><label><input type="checkbox" data-chart-all="${key}" ${chosen.length===rows.length?'checked':''}>Wszyscy</label>${rows.map(row=>`<label><input type="checkbox" data-chart-user="${key}" value="${row.id}" ${chosen.includes(row.id)?'checked':''}>${escapeHtml(row.name)}</label>`).join('')}</div></details>${key==='weekly'?`<label><input type="checkbox" id="chart-include-transport" ${state.plannerChartTransport?'checked':''}> Uwzględnij transport</label>`:key==='weekend'?['saturday','sunday','holiday'].map((day,index)=>`<label><input type="checkbox" data-chart-day="${day}" ${(state.plannerChartDays||['saturday','sunday','holiday']).includes(day)?'checked':''}> ${['Soboty','Niedziele','Święta'][index]}</label>`).join(''):''}`;
+    const controls=`<details class="hours-chart-user-filter" data-hours-filter="users-${key}"><summary>Pracownicy · ${chosen.length}/${rows.length}</summary><div><label><input type="checkbox" data-chart-all="${key}" ${chosen.length===rows.length?'checked':''}>Wszyscy</label>${rows.map(row=>`<label><input type="checkbox" data-chart-user="${key}" value="${row.id}" ${chosen.includes(row.id)?'checked':''}>${escapeHtml(row.name)}</label>`).join('')}</div></details>${key==='weekly'?`<label><input type="checkbox" id="chart-include-transport" ${state.plannerChartTransport?'checked':''}> Uwzględnij transport</label>`:key==='weekend'?['saturday','sunday','holiday'].map((day,index)=>`<label><input type="checkbox" data-chart-day="${day}" ${(state.plannerChartDays||['saturday','sunday','holiday']).includes(day)?'checked':''}> ${['Soboty','Niedziele','Święta'][index]}</label>`).join(''):''}`;
     const html=plannerHoursSvgChart(weeks,rows.filter(row=>chosen.includes(row.id)),field,`${title} · ${modeLabel}`,unit);
     return html.replace('</h3>',`</h3><div class="hours-chart-options">${controls}</div>`);
   }).join('');
   $$('.hours-charts-grid>.hours-chart-card').forEach((card,index)=>card.hidden=!visibleCharts.includes(definitions[index][0]));
+  $('#chart-visible-all').addEventListener('change',event=>{state.plannerVisibleCharts=event.target.checked?definitions.map(([key])=>key):[];renderPlannerHoursCharts();});
   $$('[data-chart-visible]').forEach(input=>input.addEventListener('change',()=>{state.plannerVisibleCharts=$$('[data-chart-visible]:checked').map(item=>item.dataset.chartVisible);renderPlannerHoursCharts();}));
   $$('[data-chart-all]').forEach(input=>input.addEventListener('change',()=>{state.plannerChartUsers[input.dataset.chartAll]=input.checked?rows.map(row=>row.id):[];renderPlannerHoursCharts();}));
   $$('[data-chart-user]').forEach(input=>input.addEventListener('change',()=>{const key=input.dataset.chartUser;state.plannerChartUsers[key]=$$(`[data-chart-user="${key}"]:checked`).map(item=>Number(item.value));renderPlannerHoursCharts();}));
   $('#chart-include-transport')?.addEventListener('change',event=>{state.plannerChartTransport=event.target.checked;renderPlannerHoursCharts();});
   $$('[data-chart-day]').forEach(input=>input.addEventListener('change',()=>{state.plannerChartDays=$$('[data-chart-day]:checked').map(item=>item.dataset.chartDay);renderPlannerHoursCharts();}));
   bindPlannerHoursChartTooltips();
+  for(const saved of openFilters){const menu=[...document.querySelectorAll('#planner-hours-charts-content details[data-hours-filter]')].find(item=>item.dataset.hoursFilter===saved.key);if(menu){menu.open=true;menu.querySelector('div').scrollTop=saved.scroll;if(saved.focus>=0)menu.querySelectorAll('input')[saved.focus]?.focus({preventScroll:true});}}
+  $('#planner-hours-charts-dialog').scrollTop=dialogScroll;
 }
 
 function openPlannerHoursCharts(report,from,to){
