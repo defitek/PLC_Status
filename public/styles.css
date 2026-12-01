@@ -2188,6 +2188,16 @@ input:is([type=checkbox],[type=radio]) { accent-color:var(--blue); cursor:pointe
 .holiday-calendar { margin:8px 0; border:1px solid var(--line); border-radius:7px; background:var(--surface); }
 .holiday-calendar>summary { padding:8px; cursor:pointer; font-size:11px; }
 .holiday-calendar-content { padding:8px; }
+.snapshot-tabs { display:flex; gap:5px; flex-wrap:wrap; padding:8px 14px; border-bottom:1px solid var(--line); }
+.snapshot-body { display:grid; gap:10px; padding:14px; max-height:65vh; overflow:auto; }
+.snapshot-list { display:grid; gap:5px; }
+.snapshot-list article { display:flex; gap:10px; align-items:center; padding:8px; border:1px solid var(--line); border-radius:6px; }
+.snapshot-list article>span { flex:1; min-width:0; overflow-wrap:anywhere; }
+.snapshot-list small { display:block; color:var(--muted); margin-top:3px; }
+.snapshot-dates { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+.snapshot-dates[hidden] { display:none; }
+.snapshot-comparison { flex-wrap:wrap; }
+.absence-chip.entry-selected { outline:2px solid var(--blue); outline-offset:-2px; box-shadow:0 0 0 1px var(--blue); }
 .holiday-list-toolbar { display:flex; justify-content:space-between; align-items:center; gap:8px; margin:6px 0; }
 .holiday-list-toolbar small { color:var(--muted); }
 .holiday-list-config { max-height:196px; border:1px solid var(--line); border-radius:5px; background:var(--surface); }

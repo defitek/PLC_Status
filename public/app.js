@@ -2343,20 +2343,45 @@ async function togglePlannerCheckout() {
 }
 
 async function openPlannerSnapshots() {
-  try { state.plannerSnapshots=await api('/api/planner/snapshots'); } catch(error){ return toast(error.message,true); }
-  const now=new Date(); const currentYear=Math.min(2040,Math.max(2026,now.getUTCFullYear())); const currentQuarter=Math.floor(now.getUTCMonth()/3)+1;
-  const result=await uiForm({title:'Kwartalne snapshoty Plannera',description:'Wspólny, nieedytowalny punkt przywracania obejmuje pełny kwartał i globalny plan uczestników projektu. Limit: 3 snapshoty na kwartał.',submitLabel:'Wykonaj',fields:[
-    {name:'action',label:'Operacja',type:'select',value:'create',options:[{value:'create',label:'Utwórz snapshot'},{value:'restore',label:'Przywróć snapshot'}],full:true},
-    {name:'snapshot_id',label:'Istniejący snapshot',type:'select',options:state.plannerSnapshots.map(item=>({value:item.id,label:`Q${item.quarter} ${item.year} · ${item.name} · ${item.created_by_name||''}`})),full:true},
-    {name:'year',label:'Rok',type:'number',value:currentYear},{name:'quarter',label:'Kwartał',type:'number',value:currentQuarter},
-    {name:'name',label:'Nazwa nowego snapshotu',full:true},{name:'from',label:'Przywróć od (opcjonalnie)',type:'date'},{name:'to',label:'Przywróć do (opcjonalnie)',type:'date'}
-  ]});
-  if(!result)return;
-  try{
-    if(result.action==='create') await api('/api/planner/snapshots',{method:'POST',body:JSON.stringify({year:Number(result.year),quarter:Number(result.quarter),name:result.name})});
-    else { if(!result.snapshot_id) return toast('Wybierz snapshot do przywrócenia',true); if(!await uiConfirm('Przywróć snapshot','Plan produkcyjny wybranego zakresu zostanie zastąpiony, a zmiany trafią do historii i kolejki informowania.','Przywróć',true))return; await api(`/api/planner/snapshots/${result.snapshot_id}/restore`,{method:'POST',body:JSON.stringify({from:result.from,to:result.to})}); }
-    toast(result.action==='create'?'Utworzono snapshot kwartalny':'Przywrócono snapshot'); await reloadPlanner();
-  }catch(error){toast(error.message,true);}
+  let dialog=$('#planner-snapshots-dialog');
+  if(!dialog){dialog=document.createElement('dialog');dialog.id='planner-snapshots-dialog';dialog.className='wide-dialog';document.body.append(dialog);}
+  let tab='manage';
+  const render=async()=>{
+    try{state.plannerSnapshots=await api('/api/planner/snapshots');}catch(error){toast(error.message,true);return;}
+    const snapshots=state.plannerSnapshots;
+    // The global toast may have been elevated into this modal; preserve it on refresh.
+    const activeToast=$('#toast');if(activeToast&&dialog.contains(activeToast))document.body.append(activeToast);
+    dialog.innerHTML=`<header class="dialog-head"><div><h2>Snapshoty Plannera</h2><p>Niezmienny zapis planu kwartalnego · maksymalnie 3 na kwartał.</p></div><button type="button" class="x" data-snap-close aria-label="Zamknij">×</button></header><nav class="snapshot-tabs">${[['manage','Zarządzanie'],['restore','Przywracanie'],['compare','Porównanie']].map(([key,label])=>`<button type="button" class="mini ${tab===key?'active-toggle':''}" data-snap-tab="${key}" aria-pressed="${tab===key}">${label}</button>`).join('')}</nav><section class="snapshot-body">${tab==='manage'?`<button type="button" class="secondary" data-snap-create>+ Utwórz snapshot</button><div class="snapshot-list">${snapshots.map(item=>`<article><span><b>${escapeHtml(item.name)}</b><small>Q${item.quarter} ${item.year} · ${escapeHtml(item.created_by_name||'')} · ${displayDateTime(item.created_at)}</small></span><button type="button" class="mini danger-outline" data-snap-delete="${item.id}">Usuń</button></article>`).join('')||'<p class="sub">Brak snapshotów.</p>'}</div>`:`<label class="field"><span>Snapshot</span><select data-snap-id>${snapshots.map(item=>`<option value="${item.id}">Q${item.quarter} ${item.year} · ${escapeHtml(item.name)}</option>`).join('')}</select></label>${tab==='restore'?'<label class="field"><span>Zakres przywracania</span><select data-snap-scope><option value="full">Cały kwartał</option><option value="range">Wybrany zakres dat</option></select></label><div class="snapshot-dates" hidden><label class="field"><span>Od</span><input type="date" data-snap-from></label><label class="field"><span>Do</span><input type="date" data-snap-to></label></div><p class="sub">Przywrócenie zmieni plan produkcyjny. Zmiany innych projektów wymagające akceptacji trafią do ich managerów.</p>':'<p class="sub">Różnice zobaczysz bezpośrednio w siatce planu produkcyjnego. Podpowiedź pokaże stan ze snapshotu i aktualny plan. Porównanie nie zmienia danych.</p>'}<button type="button" class="primary" data-snap-run ${snapshots.length?'':'disabled'}>${tab==='restore'?'Przywróć plan':'Porównaj w Plannerze'}</button>`}</section>`;
+    dialog.querySelector('[data-snap-close]').onclick=()=>dialog.close();
+    dialog.querySelectorAll('[data-snap-tab]').forEach(button=>button.onclick=()=>{tab=button.dataset.snapTab;render();});
+    dialog.querySelector('[data-snap-create]')?.addEventListener('click',async()=>{
+      const now=new Date();const result=await uiForm({title:'Utwórz snapshot',submitLabel:'Utwórz',fields:[{name:'year',label:'Rok',type:'number',value:now.getFullYear(),min:2026,max:2040,required:true},{name:'quarter',label:'Kwartał',type:'number',value:Math.floor(now.getMonth()/3)+1,min:1,max:4,required:true},{name:'name',label:'Nazwa',required:true,full:true}]});
+      if(!result)return;try{await api('/api/planner/snapshots',{method:'POST',body:JSON.stringify(result)});toast('Snapshot utworzony');await render();}catch(error){toast(error.message,true);}
+    });
+    dialog.querySelectorAll('[data-snap-delete]').forEach(button=>button.onclick=async()=>{if(!await uiConfirm('Usuń snapshot','Usunięcie snapshotu nie zmieni planu produkcyjnego.','Usuń',true))return;try{await api(`/api/planner/snapshots/${button.dataset.snapDelete}`,{method:'DELETE'});if(Number(state.plannerSnapshotComparison?.id)===Number(button.dataset.snapDelete))state.plannerSnapshotComparison=null;await render();await reloadPlanner();}catch(error){toast(error.message,true);}});
+    elevateVisibleToast();
+    const select=dialog.querySelector('[data-snap-id]');
+    const bounds=()=>{const snapshot=snapshots.find(item=>Number(item.id)===Number(select?.value));if(!snapshot)return null;return {from:new Date(Date.UTC(snapshot.year,(snapshot.quarter-1)*3,1)).toISOString().slice(0,10),to:new Date(Date.UTC(snapshot.year,snapshot.quarter*3,0)).toISOString().slice(0,10)};};
+    const resetDates=()=>{const range=bounds();if(!range)return;for(const part of ['from','to']){const input=dialog.querySelector(`[data-snap-${part}]`);if(input){input.min=range.from;input.max=range.to;input.value=range[part];}}};
+    if(select)select.onchange=resetDates;resetDates();
+    const scope=dialog.querySelector('[data-snap-scope]');if(scope)scope.onchange=()=>dialog.querySelector('.snapshot-dates').hidden=scope.value!=='range';
+    dialog.querySelector('[data-snap-run]')?.addEventListener('click',async()=>{
+      const id=select.value;
+      try{
+        if(tab==='compare'){
+          state.plannerSnapshotComparison=await api(`/api/planner/snapshots/${id}/compare`);state.plannerRawPlanId=null;
+          state.plannerFrom=state.plannerSnapshotComparison.from;state.plannerDays=dateRange(state.plannerSnapshotComparison.from,state.plannerSnapshotComparison.to).length;
+        }else{
+          const range=scope.value==='full'?bounds():{from:dialog.querySelector('[data-snap-from]').value,to:dialog.querySelector('[data-snap-to]').value};
+          const allowed=bounds();if(!range.from||!range.to||range.from>range.to||range.from<allowed.from||range.to>allowed.to)return toast('Wybierz prawidłowy zakres w kwartale snapshotu',true);
+          if(!await uiConfirm('Przywróć plan ze snapshotu',`Plan produkcyjny od ${displayDate(range.from)} do ${displayDate(range.to)} zostanie zastąpiony.`,'Przywróć',true))return;
+          const result=await api(`/api/planner/snapshots/${id}/restore`,{method:'POST',body:JSON.stringify(range)});toast(`Przywrócono snapshot${result.awaiting_approval?` · ${result.awaiting_approval} zmian czeka na akceptację`:''}`);
+        }
+        dialog.close();await reloadPlanner();
+      }catch(error){toast(error.message,true);}
+    });
+  };
+  await render();if(!dialog.open)dialog.showModal();
 }
 
 async function openPlannerInformationQueue() {
@@ -2457,6 +2482,7 @@ function bindPlanRangeControls(prefix){
 }
 
 function renderPlanner() {
+  if(!canCoordinate()||state.plannerRawPlanId||Number(state.plannerSnapshotComparison?.project_id)!==Number(state.me.current_project?.id))state.plannerSnapshotComparison=null;
   state.calendarFrom=state.plannerFrom;state.calendarTo=addDays(state.plannerFrom,state.plannerDays-1);
   queueMicrotask(decorateUnifiedWorkspace);
   const previousPlannerScroll = $('.planner-scroll');
@@ -2492,6 +2518,17 @@ function renderPlanner() {
   if(manager){
     const requirement=$('#planner-requirements-open');if(requirement)manager.append(requirement);
     for(const selector of ['.planner-raw-controls','#planner-undo','#planner-redo','#planner-snapshots','#planner-checkout','#planner-information','#planner-show-hours','#planner-hours-open','#planner-requirements-open']){const control=manager.querySelector(selector);if(control)manager.append(control);}
+  }
+  if(state.plannerSnapshotComparison){
+    const comparison=state.plannerSnapshotComparison;
+    $('.planner-command').insertAdjacentHTML('beforeend',`<div class="planner-raw-banner snapshot-comparison"><b>Porównanie: ${escapeHtml(comparison.name)}</b><span>Siatka: plan produkcyjny · ${comparison.changes.length} różnic · Δ pokazuje stan snapshotu i aktualny plan</span><button type="button" class="mini" id="snapshot-diff-summary">Podsumowanie różnic</button><button type="button" class="mini" id="snapshot-diff-close">Zakończ porównanie</button></div>`);
+    $('#snapshot-diff-close').onclick=()=>{state.plannerSnapshotComparison=null;renderPlanner();};
+    $('#snapshot-diff-summary').onclick=()=>uiForm({title:'Snapshot → plan produkcyjny',submitLabel:'Zamknij',fields:[{name:'comparison',type:'html',full:true,html:plannerGroupedChanges(comparison.changes)}]});
+    $$('.planner-cell .planner-raw-change-mark').forEach(mark=>{
+      mark.tabIndex=0;mark.setAttribute('role','button');
+      mark.onclick=event=>{event.stopPropagation();const cell=mark.closest('.planner-cell');const change=comparison.changes.find(item=>Number(item.user_id)===Number(cell.dataset.userId)&&item.plan_date===cell.dataset.date);if(change)uiForm({title:`${change.display_name} · ${displayDate(change.plan_date)}`,submitLabel:'Zamknij',fields:[{name:'day_diff',type:'html',full:true,html:`<div class="planner-change-comparison"><span><small>Snapshot</small>${escapeHtml(change.before)}</span><span><small>Plan produkcyjny</small>${escapeHtml(change.after)}</span></div>`}]});};
+      mark.ondblclick=event=>event.stopPropagation();mark.onkeydown=event=>{if(['Enter',' '].includes(event.key)){event.preventDefault();mark.click();}};
+    });
   }
   resizePlannerColumns();
   if(data.raw_plan)$$('.planner-cell').forEach(cell=>cell.classList.toggle('raw-outside-range',cell.dataset.date<data.raw_plan.from_date||cell.dataset.date>data.raw_plan.to_date));
@@ -2560,7 +2597,7 @@ function renderPlanner() {
           rectangleStart = state.plannerSelectionAnchor || position; selectPlannerRectangle(rectangleStart, position); state.plannerSelectionAnchor = rectangleStart; return;
         }
         if (event.ctrlKey || event.metaKey) {
-          if (state.plannerEntrySelection.size) { state.plannerEntrySelection.clear(); $$('.plan-chip.entry-selected').forEach(chip => chip.classList.remove('entry-selected')); }
+          if (state.plannerEntrySelection.size||document.querySelector('.absence-chip.entry-selected'))clearPlannerSelections(false);
           rectangleBaseSelection = new Set(state.plannerSelection); rectangleStart = position; state.plannerSelectionAnchor = position; selectingRectangle = true; selectPlannerRectangle(rectangleStart, position, rectangleBaseSelection); return;
         }
         if (event.shiftKey) {
@@ -2595,41 +2632,12 @@ function renderPlanner() {
     }, { signal: selectionSignal });
     bindPlannerBulkToolbar();
     $$('.plan-chip[draggable="true"]').forEach(chip => {
-      chip.addEventListener('pointerdown', event => {
-        if (event.button !== 0) return;
-        event.stopPropagation();
-        if (event.shiftKey) {
-          event.preventDefault();
-          const cell = chip.closest('.planner-cell');
-          chip.draggable = false; chip.dataset.shiftDragDisabled = '1';
-          clearPlannerSelections(false); rectangleStart = plannerCellGridPosition(cell); selectingRectangle = true;
-          selectPlannerRectangle(rectangleStart, rectangleStart); return;
-        }
-        const ids = plannerChipEntryIds(chip); const id = ids[0]; const additive = event.ctrlKey || event.metaKey;
-        const selected = ids.length && ids.every(entryId => state.plannerEntrySelection.has(entryId));
-        if (!additive && !selected) clearPlannerSelections(false);
-        else if (state.plannerSelection.size) { state.plannerSelection.clear(); $$('.planner-cell.multi-selected').forEach(cell => cell.classList.remove('multi-selected')); }
-        setPlannerEntrySelected(chip, additive ? !selected : true);
-      });
+      chip.addEventListener('pointerdown',event=>selectPlannerTile(chip,event));
       chip.addEventListener('dragstart', event => { if (event.shiftKey || selectingRectangle) return event.preventDefault(); state.plannerDragging = true; state.plannerDragEntry = Number(chip.dataset.entryId); event.dataTransfer.effectAllowed = 'copyMove'; event.dataTransfer.setData('text/planner-entry', chip.dataset.entryId); chip.classList.add('dragging'); });
       chip.addEventListener('dragend', () => { state.plannerDragEntry = null; chip.classList.remove('dragging'); $$('.planner-cell').forEach(cell => cell.classList.remove('drag-over')); setTimeout(() => { state.plannerDragging = false; }, 0); });
     });
     $$('.absence-chip[draggable="true"]').forEach(chip => {
-      chip.addEventListener('pointerdown', event => {
-        if (event.button !== 0) return;
-        event.stopPropagation();
-        const cell = chip.closest('.planner-cell');
-        if (event.shiftKey) {
-          event.preventDefault();
-          chip.draggable = false; chip.dataset.shiftDragDisabled = '1';
-          clearPlannerSelections(false); rectangleStart = plannerCellGridPosition(cell); selectingRectangle = true;
-          selectPlannerRectangle(rectangleStart, rectangleStart); return;
-        }
-        const additive = event.ctrlKey || event.metaKey;
-        if (!additive) clearPlannerSelections(false);
-        else if (state.plannerEntrySelection.size) { state.plannerEntrySelection.clear(); $$('.plan-chip.entry-selected').forEach(item => item.classList.remove('entry-selected')); }
-        setPlannerCellSelected(cell, additive ? !state.plannerSelection.has(plannerSelectionKey(cell.dataset.userId, cell.dataset.date)) : true);
-      });
+      chip.addEventListener('pointerdown',event=>selectPlannerTile(chip,event));
       chip.addEventListener('dblclick', event => { event.preventDefault(); event.stopPropagation(); const cell = chip.closest('.planner-cell'); openPlannerCell(Number(cell.dataset.userId), cell.dataset.date); });
       chip.addEventListener('dragstart', event => { if (event.shiftKey || selectingRectangle) return event.preventDefault(); state.plannerDragging = true; const cell = chip.closest('.planner-cell'); state.plannerDragDay = { userId: Number(cell.dataset.userId), date: cell.dataset.date }; event.dataTransfer.effectAllowed = 'copyMove'; event.dataTransfer.setData('text/planner-day', JSON.stringify(state.plannerDragDay)); chip.classList.add('dragging'); });
       chip.addEventListener('dragend', () => { state.plannerDragDay = null; chip.classList.remove('dragging'); $$('.planner-cell').forEach(cell => cell.classList.remove('drag-over')); setTimeout(() => { state.plannerDragging = false; }, 0); });
@@ -2696,6 +2704,7 @@ function selectPlannerRectangle(anchor, focus, baseSelection = null) {
   if (!anchor || !focus) return;
   const top = Math.min(anchor.row, focus.row); const bottom = Math.max(anchor.row, focus.row); const left = Math.min(anchor.column, focus.column); const right = Math.max(anchor.column, focus.column);
   state.plannerSelection = new Set(baseSelection || []); state.plannerEntrySelection.clear();
+  state.plannerAbsenceSelection?.clear(); state.plannerChipAnchor = null;
   $$('.planner-table tbody tr .planner-cell').forEach(cell => {
     const position = plannerCellGridPosition(cell);
     const key = plannerSelectionKey(cell.dataset.userId, cell.dataset.date);
@@ -2703,7 +2712,7 @@ function selectPlannerRectangle(anchor, focus, baseSelection = null) {
     cell.classList.toggle('multi-selected', selected);
     if (selected) state.plannerSelection.add(key);
   });
-  $$('.plan-chip.entry-selected').forEach(chip => chip.classList.remove('entry-selected'));
+  $$('.plan-chip.entry-selected,.absence-chip.entry-selected').forEach(chip => chip.classList.remove('entry-selected'));
   updatePlannerBulkCount();
 }
 
@@ -2711,6 +2720,7 @@ function plannerClipboardLabel() {
   if (!state.plannerClipboard) return 'zawartość';
   if (state.plannerClipboard.kind === 'day') return 'skopiowany dzień';
   if (state.plannerClipboard.kind === 'days') return `${state.plannerClipboard.days?.length || 0} skopiowanych dni`;
+  if (state.plannerClipboard.kind === 'tile_days') return 'skopiowane kafelki';
   return state.plannerClipboard.entries?.length === 1 ? 'skopiowaną aktywność' : `${state.plannerClipboard.entries?.length || 0} skopiowanych aktywności`;
 }
 
@@ -2739,12 +2749,50 @@ async function reviewPlannerCrossProjectRequest(id, action) {
 
 function setPlannerCellSelected(cell, selected) {
   const key = plannerSelectionKey(cell.dataset.userId, cell.dataset.date);
+  state.plannerAbsenceSelection?.delete(key);
+  cell.querySelector('.absence-chip')?.classList.remove('entry-selected');
   if (selected) state.plannerSelection.add(key); else state.plannerSelection.delete(key);
   cell.classList.toggle('multi-selected', selected);
   updatePlannerBulkCount();
 }
 
+function selectPlannerTile(chip, event) {
+  if (event.button !== 0) return;
+  event.stopPropagation();
+  const cell = chip.closest('.planner-cell'); const position = plannerCellGridPosition(cell);
+  if (event.shiftKey) {
+    event.preventDefault(); chip.draggable = false; chip.dataset.shiftDragDisabled = '1';
+    const anchor = state.plannerChipAnchor || position;
+    clearPlannerSelections(false); state.plannerChipAnchor = anchor;
+    $$('.planner-cell[data-editable="1"]').forEach(candidate => {
+      const point = plannerCellGridPosition(candidate);
+      if (point.row >= Math.min(anchor.row, position.row) && point.row <= Math.max(anchor.row, position.row)
+        && point.column >= Math.min(anchor.column, position.column) && point.column <= Math.max(anchor.column, position.column)) {
+        candidate.querySelectorAll('.plan-chip[draggable="true"],.absence-chip[draggable="true"]').forEach(tile => setPlannerEntrySelected(tile, true));
+      }
+    });
+    return;
+  }
+  const additive = event.ctrlKey || event.metaKey;
+  const selected = chip.classList.contains('entry-selected');
+  if (!additive && !selected) clearPlannerSelections(false);
+  else {
+    for (const key of state.plannerSelection) if (!state.plannerAbsenceSelection?.has(key)) state.plannerSelection.delete(key);
+    $$('.planner-cell.multi-selected').forEach(item => item.classList.remove('multi-selected'));
+  }
+  setPlannerEntrySelected(chip, additive ? !selected : true);
+  if (!additive || !state.plannerChipAnchor) state.plannerChipAnchor = position;
+}
+
 function setPlannerEntrySelected(chip, selected) {
+  if (chip.classList.contains('absence-chip')) {
+    const cell = chip.closest('.planner-cell'); const key = plannerSelectionKey(cell.dataset.userId, cell.dataset.date);
+    state.plannerAbsenceSelection ||= new Set();
+    if (selected) { state.plannerSelection.add(key); state.plannerAbsenceSelection.add(key); }
+    else { state.plannerSelection.delete(key); state.plannerAbsenceSelection.delete(key); }
+    cell.classList.remove('multi-selected');
+    chip.classList.toggle('entry-selected', selected); updatePlannerBulkCount(); return;
+  }
   const ids = plannerChipEntryIds(chip);
   ids.forEach(id => { if (selected) state.plannerEntrySelection.add(id); else state.plannerEntrySelection.delete(id); });
   chip.classList.toggle('entry-selected', selected);
@@ -2752,10 +2800,12 @@ function setPlannerEntrySelected(chip, selected) {
 }
 
 function clearPlannerSelections(update = true) {
+  state.plannerChipAnchor=null;
   state.plannerSelection.clear(); state.plannerEntrySelection.clear();
+  state.plannerAbsenceSelection?.clear();
   state.plannerSelectionAnchor = null;
   $$('.planner-cell.multi-selected').forEach(cell => cell.classList.remove('multi-selected'));
-  $$('.plan-chip.entry-selected').forEach(chip => chip.classList.remove('entry-selected'));
+  $$('.plan-chip.entry-selected,.absence-chip.entry-selected').forEach(chip => chip.classList.remove('entry-selected'));
   if (update) updatePlannerBulkCount();
 }
 
@@ -2790,7 +2840,8 @@ function plannerSelectionOverlapReviews() {
 }
 
 function updatePlannerBulkCount() {
-  const dayCount = state.plannerSelection.size; const entryCount = state.plannerEntrySelection.size;
+  const absenceCount = [...(state.plannerAbsenceSelection || [])].filter(key => state.plannerSelection.has(key)).length;
+  const dayCount = state.plannerSelection.size - absenceCount; const entryCount = state.plannerEntrySelection.size + absenceCount;
   if ($('#planner-selection-count')) $('#planner-selection-count').textContent = String(dayCount);
   if ($('#planner-entry-selection-count')) $('#planner-entry-selection-count').textContent = String(entryCount);
   ['#planner-bulk-add', '#planner-bulk-transport', '#planner-bulk-time-off', '#planner-bulk-vacation'].forEach(selector => { const button = $(selector); if (button) button.disabled = !dayCount; });
@@ -2892,7 +2943,7 @@ async function savePlannerBulkRequests(requests, message) {
     const copyUndoIds=[];
     for(let index=0;index<requests.length;index++){const body=requests[index];const result=await api(endpoint,{method:'PUT',body:JSON.stringify(body)});awaitingApproval+=Number(result.awaiting_approval||0);if(body.clear_all_projects&&result.undo_history_id)before[index]={restore_history_id:result.undo_history_id};if(result.undo_history_id)copyUndoIds.push(result.undo_history_id);for(const project of body.copied_project_days||[]){const saved=state.plannerRawPlanId?await api(endpoint,{method:'PUT',body:JSON.stringify({target_project_id:project.project_id,user_id:body.user_id,plan_date:body.plan_date,entries:project.entries})}):await api('/api/planner/cross-project-requests',{method:'POST',body:JSON.stringify({target_project_id:project.project_id,items:[{user_id:body.user_id,plan_date:body.plan_date,entries:project.entries,replace_all:1}]})});copyUndoIds.push(...(saved.undo_history_ids||[]));awaitingApproval+=Number(saved.awaiting_approval||0);}}
     if(requests.some(request=>request.copied_project_days?.length))rememberPlannerHistoryAction(copyUndoIds);else rememberPlannerAction(before, requests);
-    state.plannerSelection.clear(); state.plannerEntrySelection.clear();
+    clearPlannerSelections(false);
     toast(`${message} · ${requests.length} ${requests.length === 1 ? 'dzień' : 'dni'}${awaitingApproval?` · ${awaitingApproval} zmian oczekuje na akceptację managera innego projektu`:''}`);
     await reloadPlanner();
   } catch (error) { await reloadPlanner();toast(error.message, true); }
@@ -3048,6 +3099,7 @@ function emptyPlannerDayRequest(target) {
 }
 
 async function clearSelectedPlannerDays() {
+  if(document.querySelector('.absence-chip.entry-selected'))return deleteSelectedPlannerEntries();
   if (!state.plannerSelection.size && state.plannerEntrySelection.size) return deleteSelectedPlannerEntries();
   const targets = selectedPlannerDayTargets();
   if (!targets.length) return toast('Zaznacz co najmniej jeden dzień', true);
@@ -3058,8 +3110,10 @@ async function clearSelectedPlannerDays() {
 
 async function deleteSelectedPlannerEntries() {
   const entries = selectedPlannerEntries();
-  if (!entries.length) return toast('Zaznacz co najmniej jeden kafelek', true);
-  if (!await uiConfirm('Usuń zaznaczone kafelki', `Z planu zostanie usuniętych ${entries.length} ${entries.length === 1 ? 'aktywność' : 'aktywności'}.`, 'Usuń', true)) return;
+  const absences=$$('.absence-chip.entry-selected').map(chip=>{const cell=chip.closest('.planner-cell');return {userId:Number(cell.dataset.userId),date:cell.dataset.date};});
+  const count=entries.length+absences.length;
+  if (!count) return toast('Zaznacz co najmniej jeden kafelek', true);
+  if (!await uiConfirm('Usuń zaznaczone kafelki', `Z planu zostanie usuniętych ${count} aktywności.`, 'Usuń', true)) return;
   const groups = new Map();
   entries.forEach(entry => {
     const projectId = plannerEntryProjectId(entry); const key = `${projectId}:${entry.user_id}:${entry.plan_date}`;
@@ -3067,11 +3121,12 @@ async function deleteSelectedPlannerEntries() {
     (entry.merged_entry_ids || [entry.id]).forEach(id => groups.get(key).ids.add(Number(id)));
   });
   try {
+    if(absences.length)await savePlannerBulkRequests(absences.map(target=>{const day=plannerDaySnapshot(target.userId,target.date);return plannerDayRequest(target,day.entries,{...day,absence_type:'',absence_note:''});}),'Usunięto nieobecności');
     for (const group of groups.values()) {
       const original = plannerProjectDayEntries(group.projectId, group.userId, group.date);
       await savePlannerProjectDay(group.projectId, group.userId, group.date, original.filter(entry => !group.ids.has(Number(entry.id))), original);
     }
-    clearPlannerSelections(false); toast(`Usunięto ${entries.length} ${entries.length === 1 ? 'aktywność' : 'aktywności'}`); await reloadPlanner();
+    clearPlannerSelections(false); toast(`Usunięto ${count} ${count === 1 ? 'aktywność' : 'aktywności'}`); await reloadPlanner();
   } catch (error) { toast(error.message, true); }
 }
 
@@ -3090,6 +3145,13 @@ function editSelectedPlannerDay() {
 
 function copyPlannerSelection() {
   const entries = selectedPlannerEntries();
+  if(document.querySelector('.absence-chip.entry-selected')){
+    const targets=selectedPlannerDayTargets().sort((a,b)=>(state.planner.users||[]).findIndex(user=>Number(user.id)===a.userId)-(state.planner.users||[]).findIndex(user=>Number(user.id)===b.userId)||a.date.localeCompare(b.date));
+    state.plannerClipboard={kind:'tile_days',days:targets.map(target=>{
+      const day=plannerDaySnapshot(target.userId,target.date);
+      return day.absence_type?day:{...day,entries:day.entries.filter(entry=>state.plannerEntrySelection.has(Number(entry.id))),foreign_entries:(day.foreign_entries||[]).filter(entry=>state.plannerEntrySelection.has(Number(entry.id)))};
+    })};toast(`Skopiowano aktywności z ${targets.length} dni`);updatePlannerBulkCount();return true;
+  }
   if (entries.length) {
     state.plannerClipboard = { kind: 'entry', entries: entries.map(entry => ({ ...plannerEntryPayload(entry), source_project_id: plannerEntryProjectId(entry) })) };
     toast(`Skopiowano ${entries.length} ${entries.length === 1 ? 'aktywność' : entries.length < 5 ? 'aktywności' : 'aktywności'}`);
@@ -3111,6 +3173,20 @@ function copyPlannerSelection() {
 async function pastePlannerSelection() {
   const targets = selectedPlannerTargets(); const clipboard = state.plannerClipboard;
   if (!targets.length || !clipboard) return;
+  if(clipboard.kind==='tile_days'){
+    try{
+      const absences=[];
+      for(let index=0;index<targets.length;index++){
+        const target=targets[index];const source=clipboard.days[index%clipboard.days.length];const day=plannerDaySnapshot(target.userId,target.date);
+        if(source.absence_type){absences.push(plannerDayRequest(target,[],{...day,absence_type:source.absence_type,absence_note:source.absence_note}));continue;}
+        if(day.absence_type)continue;
+        const groups=new Map();for(const entry of [...source.entries,...(source.foreign_entries||[])]){const projectId=Number(entry.project_id||state.me.current_project.id);if(!groups.has(projectId))groups.set(projectId,[]);groups.get(projectId).push(entry);}
+        for(const [projectId,entries] of groups){const original=plannerProjectDayEntries(projectId,target.userId,target.date);await savePlannerProjectDay(projectId,target.userId,target.date,[...original,...entries],original);}
+      }
+      if(absences.length)await savePlannerBulkRequests(absences,'Wklejono nieobecności');
+      clearPlannerSelections(false);await reloadPlanner();toast('Wklejono wybrane kafelki');
+    }catch(error){await reloadPlanner();toast(error.message,true);}return;
+  }
   if (clipboard.kind === 'day') return savePlannerBulkRequests(targets.map(target => plannerDayRequest(target, clipboard.entries || [], clipboard,true)), 'Wklejono skopiowany dzień');
   if (clipboard.kind === 'days') return savePlannerBulkRequests(targets.map((target, index) => { const source = clipboard.days[index % clipboard.days.length]; return plannerDayRequest(target, source.entries || [], source,true); }), 'Wklejono skopiowany zakres dni');
   const usable = targets.filter(target => !plannerDaySnapshot(target.userId, target.date).absence_type);
@@ -3151,7 +3227,7 @@ async function approvePlannerSelectionOverlaps() {
   if (!reviews.length) return toast('W zaznaczeniu nie ma kolizji oczekujących na decyzję');
   try {
     for (let index = 0; index < reviews.length; index += 15) await Promise.all(reviews.slice(index, index + 15).map(item => api('/api/planner/overlaps/action', { method: 'POST', body: JSON.stringify({ user_id: item.user_id, plan_date: item.plan_date, action: 'approve' }) })));
-    toast(`Zatwierdzono ${reviews.length} nakładających się dni`); state.plannerSelection.clear(); state.plannerEntrySelection.clear(); await reloadPlanner();
+    toast(`Zatwierdzono ${reviews.length} nakładających się dni`); clearPlannerSelections(false); await reloadPlanner();
   } catch (error) { toast(error.message, true); }
 }
 
@@ -3266,6 +3342,8 @@ function plannerCombinedChip(user, date, entries, editable) {
 }
 
 function plannerRawCellDiff(userId,date){
+  if(state.plannerSnapshotComparison){const change=state.plannerSnapshotComparison.changes.find(item=>Number(item.user_id)===Number(userId)&&item.plan_date===date);return change?{type:change.before==='Brak planu'?'added':change.after==='Brak planu'?'removed':'modified',title:`Snapshot:\n${change.before}\nPlan produkcyjny:\n${change.after}`}:null;}
+
   if(!state.planner?.raw_plan)return null;
   const changes=(state.planner.raw_changes||[]).filter(change=>Number(change.user_id)===Number(userId)&&change.plan_date===date);
   if(!changes.length)return null;
@@ -3317,7 +3395,7 @@ function plannerCell(user, date, entries, work, absence, timeDetail, holiday, sh
   }).join('');
   const chips = detailed ? detailedChips : plannerCombinedChip(user, date, sortedEntries, editable);
   const workload = detailed && work && (work.tasks || work.points || work.statuses || work.notes) ? `<span class="workload" title="Zadania / otwarte punkty / status / notatki">${work.tasks}/${work.points}/${work.statuses}/${work.notes}</span>` : '';
-  const absenceChip = absence ? `<span class="absence-chip ${absence.absence_type}" draggable="${editable ? 'true' : 'false'}" title="${escapeHtml(absence.note || (absence.absence_type === 'vacation' ? 'Urlop' : 'Wolne'))}"><b>${absence.absence_type === 'vacation' ? 'URLOP' : 'WOLNE'}</b>${absence.note ? `<small>${escapeHtml(absence.note)}</small><span class="plan-note" data-note="${escapeHtml(absence.note)}" title="${escapeHtml(absence.note)}" tabindex="0" aria-label="Notatka: ${escapeHtml(absence.note)}">i</span>` : ''}</span>` : '';
+  const absenceChip = absence ? `<span class="absence-chip ${absence.absence_type} ${state.plannerSelection.has(cellKey) && state.plannerAbsenceSelection?.has(cellKey) ? 'entry-selected' : ''}" draggable="${editable ? 'true' : 'false'}" title="${escapeHtml(absence.note || (absence.absence_type === 'vacation' ? 'Urlop' : 'Wolne'))}"><b>${absence.absence_type === 'vacation' ? 'URLOP' : 'WOLNE'}</b>${absence.note ? `<small>${escapeHtml(absence.note)}</small><span class="plan-note" data-note="${escapeHtml(absence.note)}" title="${escapeHtml(absence.note)}" tabindex="0" aria-label="Notatka: ${escapeHtml(absence.note)}">i</span>` : ''}</span>` : '';
   const tileCount = detailed ? sortedEntries.length + Number(Boolean(absence)) : Number(Boolean(chips)) + Number(Boolean(absence));
   const expandButton = detailed && tileCount > 3 ? `<button type="button" class="planner-cell-expand" data-planner-expand="${escapeHtml(cellKey)}" aria-expanded="${expanded}">${expanded ? 'Zwiń' : `+${tileCount - 3}`}</button>` : '';
   const hours = showTime && timeDetail ? `<span class="planner-hours-chip" title="Praca i urlop: ${Number(timeDetail.actual_hours + timeDetail.credited_hours).toFixed(1)} h · podróż służbowa: ${Number(timeDetail.travel_hours || 0).toFixed(1)} h · narastająco bez mnożnika: ${Number(timeDetail.overtime_raw_cumulative || 0).toFixed(1)} h · z mnożnikiem: ${Number(timeDetail.overtime_weighted_cumulative || 0).toFixed(1)} h"><b>${Number(timeDetail.actual_hours + timeDetail.credited_hours).toFixed(1)}h${Number(timeDetail.travel_hours || 0) ? ` · T ${Number(timeDetail.travel_hours).toFixed(1)}h` : ''}</b><i>Σ ${Number(timeDetail.overtime_raw_cumulative || 0).toFixed(1)} / ${Number(timeDetail.overtime_weighted_cumulative || 0).toFixed(1)}</i></span>` : '';
@@ -3326,8 +3404,8 @@ function plannerCell(user, date, entries, work, absence, timeDetail, holiday, sh
   const commentIcon=commentLines.length?`<button type="button" class="planner-cell-note" title="${escapeHtml(commentLines.join('\n'))}" aria-label="Komentarze dnia">i</button>`:'';
   const historyCount=Number((state.planner?.history_counts||[]).find(item=>Number(item.user_id)===Number(user.id)&&item.plan_date===date)?.history_count||0);
   const historyIcon=state.plannerShowHistory&&historyCount>0?`<button type="button" class="planner-history-mark" data-planner-history-user="${user.id}" data-planner-history-date="${date}" title="Historia zmian dnia · ${historyCount} ${historyCount===1?'wpis':'wpisów'}">↺</button>`:'';
-  const rawDiffMark=rawDiff?`<span class="planner-raw-change-mark ${rawDiff.type}" title="${escapeHtml(rawDiff.title)}" aria-label="Zmiana planu RAW względem produkcyjnego">Δ</span>`:'';
-  const selected = state.plannerSelection.has(cellKey);
+  const rawDiffMark=rawDiff?`<span class="planner-raw-change-mark ${rawDiff.type}" title="${escapeHtml(rawDiff.title)}" aria-label="${state.plannerSnapshotComparison?'Różnica snapshotu względem planu produkcyjnego':'Zmiana planu RAW względem produkcyjnego'}">Δ</span>`:'';
+  const selected = state.plannerSelection.has(cellKey) && !state.plannerAbsenceSelection?.has(cellKey);
   const editTitle=sharedLock?`Plan tej osoby wyewidencjonowano w projekcie ${sharedLock.project_code} przez ${sharedLock.locked_by_name}`:editable?'Lewy przycisk: zaznacz · prawy przycisk: edytuj i kopiuj · przeciągnij aktywność':'Plan tylko do odczytu';
   return `<td class="planner-cell ${weekend ? 'weekend' : ''} ${holiday ? 'holiday' : ''} ${absence ? 'absent' : ''} ${date === today() ? 'today' : ''} ${state.plannerHighlightedDates.has(date)?'visual-highlight':''} ${entries.length ? 'planned' : ''} ${detailed && overlap ? `overlap-${overlap.status}` : ''} ${selected ? 'multi-selected' : ''} ${expanded ? 'entries-expanded' : ''} ${sharedLock?'shared-user-locked':''} ${rawDiff?`raw-changed raw-change-${rawDiff.type}`:''} ${editable ? '' : 'read-only'}" data-user-id="${user.id}" data-date="${date}" data-editable="${editable ? 1 : 0}" title="${holiday ? `${escapeHtml(holiday.name)} · ` : ''}${escapeHtml(rawDiff?`${editTitle}\n${rawDiff.title}`:editTitle)}">${absenceChip}${chips}${expandButton}${workload}${hours}${commentIcon}${historyIcon}${rawDiffMark}${!absenceChip && !chips && editable ? '<i>+</i>' : ''}</td>`;
 }
@@ -3405,6 +3483,7 @@ async function reloadPlanner() {
     const query = `?from=${state.plannerFrom}&to=${addDays(state.plannerFrom, state.plannerDays - 1)}`;
     if (canCoordinate()) state.plannerRawPlans = await api('/api/planner/raw-plans');
     state.planner = await api(state.plannerRawPlanId ? `/api/planner/raw-plans/${state.plannerRawPlanId}${query}` : `/api/planner${query}`);
+    if(state.plannerSnapshotComparison&&!state.plannerRawPlanId&&Number(state.plannerSnapshotComparison.project_id)===Number(state.me.current_project?.id))state.plannerSnapshotComparison=await api(`/api/planner/snapshots/${state.plannerSnapshotComparison.id}/compare`);
     if (state.plannerRequirementEdit) {
       state.requirementFrom = state.plannerFrom; state.requirementDays = state.plannerDays; state.requirementData = state.planner;
       mergePlannerRequirementData(state.requirementData);
@@ -4401,14 +4480,15 @@ function showPlannerContext(event, userId, date, entryIds = [], targetProjectId 
     if (!state.plannerSelection.has(key)) { clearPlannerSelections(false); state.plannerSelection.add(key); event.target.closest('.planner-cell')?.classList.add('multi-selected'); }
   }
   updatePlannerBulkCount();
-  const selectedLabel = state.plannerEntrySelection.size ? `${state.plannerEntrySelection.size} aktywności` : `${state.plannerSelection.size} dni`;
+  const tileCount = state.plannerEntrySelection.size + (state.plannerAbsenceSelection?.size || 0);
+  const selectedLabel = tileCount ? `${tileCount} aktywności` : `${state.plannerSelection.size} dni`;
   const approveCollision = plannerSelectionOverlapReviews().length ? '<button data-action="approve-selection">Zatwierdź kolizje</button>' : '';
   const addTransport = state.plannerSelection.size ? '<button data-action="add-transport">+Transport <small>T</small></button>' : '';
   const addAbsences = state.plannerSelection.size ? '<button data-action="add-time-off">+ Wolne <small>W</small></button><button data-action="add-vacation">+ Urlop <small>U</small></button>' : '';
   const addWork = state.plannerSelection.size ? '<button data-action="add-work">+ Praca <small>P</small></button>' : '';
-  const currentProjectActions = foreignProject ? '' : `<button data-action="assign">Przypisz zadania, status lub punkty</button>${entry ? '<button data-action="repeat-entry">Powiel aktywność na wiele dni…</button>' : ''}<button data-action="repeat-day">Powiel cały dzień na wiele dni…</button>${state.plannerClipboard && state.plannerClipboard.kind !== 'days' ? '<button data-action="paste-range">Wklej na zakres dni…</button>' : ''}`;
-  const deleteLabel = state.plannerEntrySelection.size ? 'Usuń zaznaczone kafelki' : 'Wyczyść cały dzień';
-  menu.innerHTML = `<section><b>Zaznaczenie · ${selectedLabel}</b>${addWork}${addTransport}${addAbsences}<button data-action="copy-selection">Kopiuj zaznaczenie <small>Ctrl+C</small></button>${state.plannerClipboard && state.plannerSelection.size ? `<button data-action="paste-selection">Wklej ${plannerClipboardLabel()} <small>Ctrl+V</small></button>` : ''}${approveCollision}<button data-action="clear-selection">Wyczyść zaznaczenie</button></section><section><b>Edycja</b><button data-action="edit">Edytuj plan dnia <small>E</small></button>${currentProjectActions}</section><section class="context-danger"><b>${state.plannerEntrySelection.size ? 'Aktywności' : 'Dzień'}</b><button class="danger-text" data-action="clear">${deleteLabel} <small>Delete</small></button></section>`;
+  const currentProjectActions = foreignProject ? '' : `<button data-action="assign">Przypisz zadania, status lub punkty</button>${entry ? '<button data-action="repeat-entry">Powiel aktywność na wiele dni…</button>' : ''}<button data-action="repeat-day">Powiel cały dzień na wiele dni…</button>${state.plannerClipboard && !['days','tile_days'].includes(state.plannerClipboard.kind) ? '<button data-action="paste-range">Wklej na zakres dni…</button>' : ''}`;
+  const deleteLabel = tileCount ? 'Usuń zaznaczone kafelki' : 'Wyczyść cały dzień';
+  menu.innerHTML = `<section><b>Zaznaczenie · ${selectedLabel}</b>${addWork}${addTransport}${addAbsences}<button data-action="copy-selection">Kopiuj zaznaczenie <small>Ctrl+C</small></button>${state.plannerClipboard && state.plannerSelection.size ? `<button data-action="paste-selection">Wklej ${plannerClipboardLabel()} <small>Ctrl+V</small></button>` : ''}${approveCollision}<button data-action="clear-selection">Wyczyść zaznaczenie</button></section><section><b>Edycja</b><button data-action="edit">Edytuj plan dnia <small>E</small></button>${currentProjectActions}</section><section class="context-danger"><b>${tileCount ? 'Aktywności' : 'Dzień'}</b><button class="danger-text" data-action="clear">${deleteLabel} <small>Delete</small></button></section>`;
   menu.style.left = `${Math.min(event.clientX, innerWidth - 300)}px`; menu.style.top = `${Math.max(8, Math.min(event.clientY, innerHeight - 430))}px`; menu.classList.remove('hidden');
   menu.querySelectorAll('button').forEach(button => button.addEventListener('click', async () => {
     menu.classList.add('hidden');

@@ -385,6 +385,10 @@ async function handleProjectApi(request, response, url, user) {
   if (method === 'GET' && path === '/api/planner/snapshots') { requireRole(user, 'moderator'); return json(response, 200, repository.plannerSnapshots()); }
   if (method === 'POST' && path === '/api/planner/snapshots') { requireRole(user, 'moderator'); return json(response, 201, repository.createPlannerSnapshot(await readJson(request), user)); }
   const plannerSnapshotRestore = path.match(/^\/api\/planner\/snapshots\/(\d+)\/restore$/);
+  const snapshotCompare=path.match(/^\/api\/planner\/snapshots\/(\d+)\/compare$/);
+  if(snapshotCompare&&method==='GET'){requireRole(user,'moderator');return json(response,200,repository.comparePlannerSnapshot(Number(snapshotCompare[1])));}
+  const snapshotDelete=path.match(/^\/api\/planner\/snapshots\/(\d+)$/);
+  if(snapshotDelete&&method==='DELETE'){requireRole(user,'moderator');return json(response,200,repository.deletePlannerSnapshot(Number(snapshotDelete[1])));}
   if (plannerSnapshotRestore && method === 'POST') { requireRole(user, 'moderator'); return json(response, 200, repository.restorePlannerSnapshot(Number(plannerSnapshotRestore[1]), await readJson(request), user)); }
   if (method === 'GET' && path === '/api/planner/raw-plans') { requireRole(user, 'moderator'); return json(response, 200, repository.plannerRawPlans(user)); }
   if (method === 'POST' && path === '/api/planner/raw-plans') { requireRole(user, 'moderator'); return json(response, 201, repository.createPlannerRawPlan(await readJson(request), user)); }

@@ -13,6 +13,39 @@ function temporaryDatabase() {
   return { directory, path: join(directory, 'test.db') };
 }
 
+test('Planner snapshots compare production without writes, restore a selected range and are scoped when deleted', () => {
+  const temporary=temporaryDatabase();const repository=openDatabase(temporary.path);
+  try{
+    const admin=repository.me(repository.authenticate('admin').id);
+    const worker=repository.saveUser(null,{username:'snapshot-compare',display_name:'Snapshot Compare',password:'test-password',project_role:'user',planner_enabled:1});
+    const work={activity_type:'work',allow_without_area:1,work_mode:'online',shift:'Dzień',allocated_hours:8,note:'Snapshot baseline'};
+    for(const date of ['2034-01-03','2034-01-04'])repository.savePlannerDay({user_id:worker.id,plan_date:date,entries:[work],overtime_raw_balance_override:1,adjustment_note:'Saldo snapshotu'},admin);
+    const other=repository.projects().find(project=>project.id!==admin.current_project.id);
+    repository.checkinPlanner(admin);
+    repository.withProject(other.id,()=>{
+      repository.saveUser(worker.id,{project_active:1,project_role:'user',planner_enabled:1});
+      repository.savePlannerDay({user_id:worker.id,plan_date:'2034-01-03',entries:[{activity_type:'transport',duration_hours:2}]},admin);
+      repository.checkinPlanner(admin);
+    });
+    const snapshot=repository.createPlannerSnapshot({year:2034,quarter:1,name:'Comparison'},admin);
+    assert.equal(repository.comparePlannerSnapshot(snapshot.id).changes.length,0);
+    for(const date of ['2034-01-03','2034-01-04'])repository.savePlannerDay({user_id:worker.id,plan_date:date,entries:[{...work,note:'Production change'}],overtime_raw_balance_override:5,adjustment_note:'Saldo produkcyjne'},admin);
+    repository.checkinPlanner(admin);
+    const comparison=repository.comparePlannerSnapshot(snapshot.id);
+    assert.equal(comparison.changes.length,2);assert.ok(comparison.changes.every(change=>change.before.includes('Snapshot baseline')&&change.after.includes('Production change')));
+    assert.equal(Boolean(repository.planner('2034-01-03','2034-01-04',admin).planner_lock),false);
+    repository.restorePlannerSnapshot(snapshot.id,{from:'2034-01-03',to:'2034-01-03'},admin);
+    assert.deepEqual(repository.comparePlannerSnapshot(snapshot.id).changes.map(change=>change.plan_date),['2034-01-04']);
+    assert.equal(repository.planner('2034-01-03','2034-01-04',admin).time_adjustments.find(item=>item.user_id===worker.id&&item.plan_date==='2034-01-03').overtime_raw_balance_override,1);
+    assert.throws(()=>repository.restorePlannerSnapshot(snapshot.id,{from:'invalid'},admin),/prawidłowy zakres/);
+    repository.withProject(other.id,()=>{assert.throws(()=>repository.comparePlannerSnapshot(snapshot.id),/Nie znaleziono/);assert.throws(()=>repository.deletePlannerSnapshot(snapshot.id),/Nie znaleziono/);});
+    repository.restorePlannerSnapshot(snapshot.id,{},admin);
+    assert.equal(repository.comparePlannerSnapshot(snapshot.id).changes.length,0);
+    repository.deletePlannerSnapshot(snapshot.id);assert.throws(()=>repository.comparePlannerSnapshot(snapshot.id),/Nie znaleziono/);
+    assert.ok(repository.planner('2034-01-03','2034-01-03',admin).entries.some(entry=>entry.user_id===worker.id),'deleting the snapshot leaves production unchanged');
+  }finally{repository.close();rmSync(temporary.directory,{recursive:true,force:true});}
+});
+
 test('Planner persists explicit activity order through foreign projects, undo, RAW, snapshots and same-place drops', () => {
   const temporary=temporaryDatabase();let repository=openDatabase(temporary.path);
   try{

@@ -2568,13 +2568,55 @@ function createRepository(db, defaultProjectId) {
     return { year:normalizedYear,quarter:normalizedQuarter,from,to };
   }
 
+  function deletePlannerSnapshot(id) {
+    const result=db.prepare('DELETE FROM planner_snapshots WHERE id=? AND project_id=?').run(asId(id),activeProjectId());
+    if(!result.changes)throw appError('Nie znaleziono snapshotu',404);
+    return {deleted:true};
+  }
+
+  function comparePlannerSnapshot(id) {
+    const row=one('SELECT * FROM planner_snapshots WHERE id=? AND project_id=?',asId(id),activeProjectId());
+    if(!row)throw appError('Nie znaleziono snapshotu',404);
+    const saved=JSON.parse(row.snapshot_json);const range=plannerQuarterRange(row.year,row.quarter);
+    const users=plannerProjectUsers();const allowed=new Set(users.map(user=>Number(user.id)));
+    const userIds=[...allowed];const placeholders=userIds.map(()=>'?').join(',');
+    const current={
+      entries:userIds.length?all(`SELECT * FROM planner_entries WHERE user_id IN (${placeholders}) AND plan_date BETWEEN ? AND ?`,...userIds,range.from,range.to):[],
+      absences:userIds.length?all(`SELECT * FROM system_absences WHERE user_id IN (${placeholders}) AND absence_date BETWEEN ? AND ?`,...userIds,range.from,range.to):[],
+      comments:userIds.length?all(`SELECT * FROM planner_day_comments WHERE user_id IN (${placeholders}) AND plan_date BETWEEN ? AND ?`,...userIds,range.from,range.to):[]
+    };
+    current.time_adjustments=userIds.length&&Object.hasOwn(saved,'time_adjustments')?all(`SELECT * FROM planner_time_adjustments WHERE project_id=? AND user_id IN (${placeholders}) AND plan_date BETWEEN ? AND ?`,activeProjectId(),...userIds,range.from,range.to):[];
+    const group=source=>{const map=new Map();for(const kind of ['entries','absences','comments','time_adjustments'])for(const item of source[kind]||[]){if(!allowed.has(Number(item.user_id)))continue;const date=item.plan_date||item.absence_date;const key=`${item.user_id}:${date}`;if(!map.has(key))map.set(key,{entries:[],absences:[],comments:[],time_adjustments:[]});map.get(key)[kind].push(item);}return map;};
+    const before=group(saved);const after=group(current);
+    const timeKeys=['actual_hours_adjustment','overtime_raw_adjustment','overtime_weighted_adjustment','work_start_time','work_end_time','overtime_raw_balance_override','overtime_weighted_balance_override','note'];
+    // Transport is global; restoring it may change its storing project without changing the activity.
+    const entryShape=entry=>({...plannerRawEntryShape(entry),project_id:entry.transport_mode==='transport_only'?0:Number(entry.project_id)});
+    const shape=day=>JSON.stringify({entries:day.entries.map(entryShape).sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b))),absences:day.absences.map(item=>({absence_type:item.absence_type,note:item.note})),comments:day.comments.map(item=>item.comment),time:(day.time_adjustments||[]).map(item=>Object.fromEntries(timeKeys.map(key=>[key,item[key]])))});
+    const projects=new Map(all('SELECT id,code,planner_short_code FROM projects').map(project=>[project.id,project.planner_short_code||project.code]));
+    const areas=new Map(all('SELECT id,name FROM controller_groups').map(area=>[area.id,area.name]));
+    const vehicles=new Map(all('SELECT id,code FROM planner_vehicles').map(vehicle=>[vehicle.id,vehicle.code]));
+    const describe=day=>{
+      const entries=[...day.entries].sort((a,b)=>a.activity_order-b.activity_order).map(entry=>{
+        const transport=entry.transport_mode==='transport_only';
+        const label=transport?`${vehicles.get(entry.vehicle_id)||'T'} · ${formatTransportDuration(entry.duration_hours)}`:`${projects.get(entry.project_id)||entry.project_id} · ${entry.work_mode==='online'?'Online':'Offline'} · ${entry.shift}${entry.controller_group_id?` · ${areas.get(entry.controller_group_id)||'obszar usunięty'}`:''}${entry.allocated_hours!=null?` · ${formatTransportDuration(entry.allocated_hours)}`:''}${Number(entry.count_in_manpower)===0?' · poza obsadą':''}`;
+        return `#${Number(entry.activity_order||0)+1} · ${label}${entry.note?` · ${entry.note}`:''}`;
+      });
+      const time=(day.time_adjustments||[]).map(item=>`Korekty: praca ${item.actual_hours_adjustment||0} h · nadgodziny ${item.overtime_raw_adjustment||0} h / po mnożniku ${item.overtime_weighted_adjustment||0} h${item.work_start_time?` · ${item.work_start_time}–${item.work_end_time}`:''}${item.overtime_raw_balance_override!=null?` · saldo ${item.overtime_raw_balance_override} h`:''}${item.overtime_weighted_balance_override!=null?` · saldo po mnożniku ${item.overtime_weighted_balance_override} h`:''}${item.note?` · ${item.note}`:''}`);
+      return [...entries,...day.absences.map(item=>`${item.absence_type==='vacation'?'Urlop':'Wolne'} ${item.note||''}`.trim()),...day.comments.map(item=>item.comment),...time].join('\n')||'Brak planu';
+    };
+    const changes=[];
+    for(const key of new Set([...before.keys(),...after.keys()])){const left=before.get(key)||{entries:[],absences:[],comments:[]};const right=after.get(key)||{entries:[],absences:[],comments:[]};if(shape(left)===shape(right))continue;const [userId,date]=key.split(':');changes.push({user_id:Number(userId),display_name:users.find(user=>user.id===Number(userId))?.display_name||'',plan_date:date,before:describe(left),after:describe(right)});}
+    return {id:row.id,project_id:row.project_id,name:row.name,...range,changes};
+  }
+
   function createPlannerSnapshot(input,currentUser) {
     const range=plannerQuarterRange(input.year,input.quarter);
     if (Number(one('SELECT COUNT(*) count FROM planner_snapshots WHERE project_id=? AND year=? AND quarter=?',activeProjectId(),range.year,range.quarter)?.count||0)>=3) throw appError('Dla jednego kwartału można utworzyć maksymalnie 3 snapshoty');
     const userIds=plannerProjectUsers().map(user=>Number(user.id)); const placeholders=userIds.map(()=>'?').join(',');
     const projectIds=userIds.length?all(`SELECT DISTINCT pm.project_id FROM project_memberships pm JOIN projects p ON p.id=pm.project_id AND p.active=1
       WHERE pm.user_id IN (${placeholders}) AND pm.active=1 AND pm.planner_enabled=1 ORDER BY pm.project_id`,...userIds).map(row=>Number(row.project_id)):[];
-    const payload={ version:1,...range,project_ids:projectIds,
+    const payload={ version:2,...range,project_ids:projectIds,
+      time_adjustments:userIds.length?all(`SELECT * FROM planner_time_adjustments WHERE project_id=? AND user_id IN (${placeholders}) AND plan_date BETWEEN ? AND ?`,activeProjectId(),...userIds,range.from,range.to):[],
       entries:userIds.length?all(`SELECT * FROM planner_entries WHERE user_id IN (${placeholders}) AND plan_date BETWEEN ? AND ? ORDER BY plan_date,user_id,project_id,id`,...userIds,range.from,range.to):[],
       absences:userIds.length?all(`SELECT * FROM system_absences WHERE user_id IN (${placeholders}) AND absence_date BETWEEN ? AND ? ORDER BY absence_date,user_id`,...userIds,range.from,range.to):[],
       comments:userIds.length?all(`SELECT * FROM planner_day_comments WHERE user_id IN (${placeholders}) AND plan_date BETWEEN ? AND ? ORDER BY plan_date,user_id`,...userIds,range.from,range.to):[] };
@@ -2587,13 +2629,16 @@ function createRepository(db, defaultProjectId) {
     const row=one('SELECT * FROM planner_snapshots WHERE id=? AND project_id=?',asId(id),activeProjectId());
     if(!row) throw appError('Nie znaleziono snapshotu',404);
     const payload=JSON.parse(row.snapshot_json||'{}'); const range=plannerQuarterRange(row.year,row.quarter);
+    if((input.from&&!nullableDate(input.from))||(input.to&&!nullableDate(input.to)))throw appError('Podaj prawidłowy zakres dat');
     const from=nullableDate(input.from)||range.from; const to=nullableDate(input.to)||range.to;
     if(from<range.from||to>range.to||from>to) throw appError('Zakres przywracania musi mieścić się w kwartale snapshotu');
-    touchPlannerLock(currentUser);
     const userIds=plannerProjectUsers().map(user=>Number(user.id));
+    for(const userId of userIds)assertPlannerSharedUserUnlocked(userId,currentUser);
+    touchPlannerLock(currentUser);
     const targetEntries=(payload.entries||[]).filter(entry=>userIds.includes(Number(entry.user_id))&&entry.plan_date>=from&&entry.plan_date<=to);
     const targetAbsences=(payload.absences||[]).filter(item=>userIds.includes(Number(item.user_id))&&item.absence_date>=from&&item.absence_date<=to);
     const targetComments=(payload.comments||[]).filter(item=>userIds.includes(Number(item.user_id))&&item.plan_date>=from&&item.plan_date<=to);
+    const targetTime=(payload.time_adjustments||[]).filter(item=>userIds.includes(Number(item.user_id))&&item.plan_date>=from&&item.plan_date<=to);
     const dates=[]; for(let date=from;date<=to;date=new Date(`${date}T12:00:00Z`).toISOString().slice(0,10)){ dates.push(date); const next=new Date(`${date}T12:00:00Z`); next.setUTCDate(next.getUTCDate()+1); date=next.toISOString().slice(0,10); if(date>to) break; }
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -2612,6 +2657,11 @@ function createRepository(db, defaultProjectId) {
           db.prepare('INSERT INTO system_absences(user_id,absence_date,absence_type,note,created_by) VALUES(?,?,?,?,?)').run(userId,planDate,absence.absence_type,absence.note,currentUser.id);
         }
         db.prepare('DELETE FROM planner_day_comments WHERE user_id=? AND plan_date=?').run(userId,planDate); const comment=targetComments.find(item=>Number(item.user_id)===userId&&item.plan_date===planDate); if(comment) db.prepare('INSERT INTO planner_day_comments(user_id,plan_date,comment,updated_by) VALUES(?,?,?,?)').run(userId,planDate,comment.comment,currentUser.id);
+        if(Object.hasOwn(payload,'time_adjustments')){
+          db.prepare('DELETE FROM planner_time_adjustments WHERE project_id=? AND user_id=? AND plan_date=?').run(activeProjectId(),userId,planDate);
+          const time=targetTime.find(item=>Number(item.user_id)===userId&&item.plan_date===planDate);
+          if(time)db.prepare('INSERT INTO planner_time_adjustments(project_id,user_id,plan_date,actual_hours_adjustment,overtime_raw_adjustment,overtime_weighted_adjustment,work_start_time,work_end_time,overtime_raw_balance_override,overtime_weighted_balance_override,note,updated_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)').run(activeProjectId(),userId,planDate,time.actual_hours_adjustment,time.overtime_raw_adjustment,time.overtime_weighted_adjustment,time.work_start_time,time.work_end_time,time.overtime_raw_balance_override,time.overtime_weighted_balance_override,time.note,currentUser.id);
+        }
         recordPlannerDayChange(userId,planDate,before,plannerDayState(userId,planDate),currentUser);
       }
       db.exec('COMMIT');
@@ -5928,6 +5978,8 @@ function createRepository(db, defaultProjectId) {
     plannerHistoryEntry(id, currentUser) { return plannerHistoryEntry(id, currentUser); },
     updatePlannerInformation(input, currentUser) { return updatePlannerInformation(input, currentUser); },
     plannerSnapshots() { return plannerSnapshots(); },
+    deletePlannerSnapshot(id) { return deletePlannerSnapshot(id); },
+    comparePlannerSnapshot(id) { return comparePlannerSnapshot(id); },
     createPlannerSnapshot(input, currentUser) { return createPlannerSnapshot(input, currentUser); },
     restorePlannerSnapshot(id, input, currentUser) { return restorePlannerSnapshot(id, input, currentUser); },
     plannerRawPlans(currentUser) { return plannerRawPlans(currentUser); },
