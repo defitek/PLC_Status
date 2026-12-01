@@ -328,6 +328,8 @@ test('Planner synchronizuje zakres z kalendarzem, kopiuje elastyczny dzień i po
   await expect(page.locator('.planner-controls-manager #planner-show-hours')).toBeVisible();
   const rangeBoxes=()=>page.locator('.shared-plan-range').evaluate(element=>[...element.querySelectorAll('button,input')].map(control=>{const box=control.getBoundingClientRect();return [Math.round(box.x),Math.round(box.y),Math.round(box.width),Math.round(box.height)];}));
   const plannerBoxes=await rangeBoxes();
+  await expect(page.locator('.workspace-tabs .shared-plan-range')).toHaveCount(1);
+  await expect(page.getByRole('group',{name:'Wybór widoku modułu'})).toContainText('Planner');
   await page.locator('[data-workspace-tab="1"]').click();
   await expect(page.locator('#calendar-from')).toHaveValue('2033-01-03');
   await expect(page.locator('#calendar-to')).toHaveValue('2033-01-09');

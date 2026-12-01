@@ -1258,12 +1258,21 @@ function decorateUnifiedWorkspace() {
   const tabs = unifiedWorkspaceTabs();
   const content = $('#content');
   if (!content) return;
+  const planRange=content.querySelector('.shared-plan-range');
+  state.planHeaderObserver?.disconnect();
+  content.classList.toggle('has-plan-header',Boolean(planRange));
+  planRange?.remove();
   content.querySelector(':scope > .workspace-tabs')?.remove();
   if (tabs.length) {
     const active = item => item.view === state.view
       && (!item.section || item.section === state.pointSection)
       && (!item.tab || item.tab === state.announcementTab);
-    content.insertAdjacentHTML('afterbegin', `<nav class="announcement-tabs workspace-tabs" aria-label="Widoki modułu">${tabs.map((item, index) => `<button type="button" data-workspace-tab="${index}" class="${active(item) ? 'active' : ''}">${escapeHtml(item.label)}${item.count ? `<b>${item.count}</b>` : ''}</button>`).join('')}</nav>`);
+    content.insertAdjacentHTML('afterbegin', `<nav class="announcement-tabs workspace-tabs" aria-label="Widoki modułu"><div class="workspace-view-switch" role="group" aria-label="Wybór widoku modułu">${tabs.map((item, index) => `<button type="button" data-workspace-tab="${index}" aria-pressed="${active(item)}" class="${active(item) ? 'active' : ''}">${escapeHtml(item.label)}${item.count ? `<b>${item.count}</b>` : ''}</button>`).join('')}</div></nav>`);
+    if(planRange){
+      const header=content.querySelector(':scope > .workspace-tabs');header.append(planRange);
+      const measure=()=>content.style.setProperty('--plan-header-height',`${header.offsetHeight}px`);
+      measure();state.planHeaderObserver=new ResizeObserver(measure);state.planHeaderObserver.observe(header);
+    }
     $$('[data-workspace-tab]').forEach(button => button.addEventListener('click', async () => {
       const item = tabs[Number(button.dataset.workspaceTab)];
       if (item.section) state.pointSection = item.section;
