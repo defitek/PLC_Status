@@ -66,6 +66,16 @@ test.beforeEach(async ({ page }) => {
   const pageErrors = [];
   page.on('pageerror', error => pageErrors.push(error.message));
   await login(page);
+  // Every scenario starts without project locks left by an earlier viewport/scenario.
+  await page.evaluate(async () => {
+    const request=async(path,body,method='POST')=>{
+      const response=await fetch(path,{method,headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});
+      if(!response.ok)throw new Error((await response.json()).error);return response.json();
+    };
+    const me=await request('/api/me',null,'GET');
+    for(const project of me.projects){await request('/api/select-project',{project_id:project.id});await request('/api/planner/checkin',{force:1});}
+    await request('/api/select-project',{project_id:me.current_project.id});
+  });
   page.__pageErrors = pageErrors;
 });
 
@@ -208,6 +218,85 @@ test('zakładki Priorytetów są spójne, a samotna akcja mieści się w belce z
   expect(Math.abs(operationsStyle.height - workspaceStyle.height)).toBeLessThanOrEqual(2);
 });
 
+test('Planner zapisuje ręczną kolejność, ignoruje upuszczenie w to samo miejsce i ma kompaktowe formularze', async ({ page }) => {
+  test.setTimeout(60_000);
+  const setup=await page.evaluate(async () => {
+    const request=async(path,body,method='POST')=>{const response=await fetch(path,{method,headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});const result=await response.json();if(!response.ok)throw new Error(result.error);return result;};
+    const me=await request('/api/me',null,'GET');const other=me.projects.find(project=>project.id!==me.current_project.id);
+    const worker=await request('/api/users',{username:`planner-order-${Date.now()}`,display_name:'Kolejność aktywności',password:'test-password',project_role:'user',planner_enabled:1,project_active:1});
+    await request('/api/select-project',{project_id:other.id});
+    await request(`/api/users/${worker.id}`,{project_active:1,project_role:'user',planner_enabled:1},'PATCH');
+    await request('/api/select-project',{project_id:me.current_project.id});
+    return {userId:worker.id,projectId:me.current_project.id,projectCode:me.current_project.planner_short_code,otherId:other.id,otherCode:other.planner_short_code};
+  });
+  await openView(page,'planner');
+  const firstDay=page.locator(`.planner-cell[data-user-id="${setup.userId}"]`).first();
+  const date=await firstDay.getAttribute('data-date');
+  await page.evaluate(async ({setup,date})=>{
+    const work={activity_type:'work',allow_without_area:1,work_mode:'online',shift:'Dzień',allocated_hours:4};
+    for(const [path,body,method] of [
+      ['/api/planner/day',{user_id:setup.userId,plan_date:date,entries:[{...work,activity_order:0},{activity_type:'transport',duration_hours:1,activity_order:2}]},'PUT'],
+      ['/api/planner/cross-project-requests',{target_project_id:setup.otherId,items:[{user_id:setup.userId,plan_date:date,entries:[{...work,activity_order:1}],replace_all:1}]},'POST']
+    ]){const response=await fetch(path,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});if(!response.ok)throw new Error((await response.json()).error);}
+  },{setup,date});
+  await openView(page,'planner');
+  const segments=firstDay.locator('.combined-plan-segment');
+  await expect(segments).toHaveText([setup.projectCode,setup.otherCode,'T']);
+  await firstDay.dblclick();
+  const rows=page.locator('#planner-entry-list .planner-entry-row');
+  expect(await rows.evaluateAll(items=>items.map(row=>row.dataset.planActivity))).toEqual(['work','work','transport']);
+  await rows.last().locator('[data-plan-move="-1"]').click();
+  await rows.nth(1).locator('[data-plan-move="-1"]').click();
+  await expect(rows.first()).toHaveAttribute('data-plan-activity','transport');
+  await expect(rows.first().locator('[data-plan-move="-1"]')).toBeDisabled();
+  if(page.viewportSize().width>=1024){
+    const layout=await page.evaluate(()=>{
+      const dialog=document.querySelector('#planner-dialog').getBoundingClientRect();
+      const kinds=[...document.querySelectorAll('.planner-day-kind input,.planner-day-kind select')].map(input=>Math.round(input.getBoundingClientRect().bottom));
+      const balances=[...document.querySelectorAll('.planner-adjustments input')].map(input=>Math.round(input.getBoundingClientRect().bottom));
+      const area=document.querySelector('.planner-area-picker').getBoundingClientRect();
+      const comment=document.querySelector('.work-entry [data-plan-note]').getBoundingClientRect();
+      return {width:dialog.width,kinds,balances,area:area.width,comment:comment.width};
+    });
+    expect(layout.width).toBeLessThanOrEqual(1040);expect(new Set(layout.kinds).size).toBe(1);expect(new Set(layout.balances).size).toBe(1);
+    expect(layout.area).toBeLessThanOrEqual(145);expect(layout.comment).toBeGreaterThanOrEqual(160);
+  }
+  await expectViewportContained(page);
+  await page.locator('#planner-form footer .primary').click();
+  await expect(page.locator('#planner-dialog')).not.toBeVisible();
+  await expect(segments).toHaveText(['T',setup.projectCode,setup.otherCode]);
+  await firstDay.dblclick();
+  expect(await rows.evaluateAll(items=>items.map(row=>row.dataset.planActivity))).toEqual(['transport','work','work']);
+  await page.locator('#planner-dialog-cancel').click();
+  await page.locator('#planner-checkout').click();
+  await expect(page.locator('#planner-checkout')).toHaveText('Wyewidencjonuj');
+  const mutations=[];const track=request=>{if(request.url().includes('/api/planner')&&['POST','PUT','PATCH','DELETE'].includes(request.method()))mutations.push(request.url());};
+  page.on('request',track);
+  const undo=await page.locator('#planner-undo').textContent();
+  await firstDay.evaluate((cell,{userId,date})=>{
+    const chip=cell.querySelector('.plan-chip');
+    for(const copy of [false,true])for(const kind of ['entry','day']){
+      const transfer=new DataTransfer();transfer.setData(`text/planner-${kind}`,kind==='day'?JSON.stringify({userId,date}):chip.dataset.entryId);
+      cell.dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:transfer,ctrlKey:copy}));
+    }
+  },{userId:setup.userId,date});
+  await expect(page.locator('#planner-checkout')).toHaveText('Wyewidencjonuj');
+  await expect(page.locator('#planner-undo')).toHaveText(undo);expect(mutations).toEqual([]);page.off('request',track);
+  await page.locator('#planner-filters-toggle').click();
+  const filters=await page.locator('.planner-filter-bar').evaluate(panel=>{
+    const box=panel.getBoundingClientRect();const header=panel.querySelector('header').getBoundingClientRect();const clear=panel.querySelector('#planner-filter-clear').getBoundingClientRect();
+    return {overflow:panel.scrollWidth-panel.clientWidth,clearInside:clear.left>=box.left&&clear.right<=box.right&&clear.top>=header.top&&clear.bottom<=header.bottom};
+  });
+  expect(filters.overflow).toBeLessThanOrEqual(1);expect(filters.clearInside).toBe(true);
+  await openView(page,'settings');
+  await expect(page.locator('.settings-scope.global [data-config-panel="planner"]')).toContainText('Auta transportowe');
+  await page.locator('[data-config-panel="planner"]').click();
+  await expect(page.locator('#config-full-title')).toContainText('Auta transportowe');
+  await expect(page.locator('#config-full-title')).not.toContainText('Planner');
+  expect(await page.locator('#config-full-dialog').evaluate(dialog=>dialog.getBoundingClientRect().width)).toBeLessThanOrEqual(580);
+  await expectViewportContained(page);
+});
+
 test('Planner synchronizuje zakres z kalendarzem, kopiuje elastyczny dzień i potwierdza drugi transport', async ({ page }) => {
   test.setTimeout(90_000);
   const setup=await page.evaluate(async () => {
@@ -234,7 +323,7 @@ test('Planner synchronizuje zakres z kalendarzem, kopiuje elastyczny dzień i po
   const cell=date=>page.locator(`.planner-cell[data-user-id="${setup.userId}"][data-date="${date}"]`);
   await expect(cell('2033-01-04')).toBeVisible();
   await expect(cell('2033-01-04').locator('.combined-plan-segment').last()).toHaveClass(/transport/);
-  await expect(cell('2033-01-06').locator('.combined-plan-segment').first()).toHaveClass(/transport/);
+  await expect(cell('2033-01-06').locator('.combined-plan-segment').first()).toHaveClass(/project/);
   await expect(page.locator('#planner-detail-toggle')).toHaveCount(0);
   await expect(page.locator('.planner-controls-manager #planner-show-hours')).toBeVisible();
   const rangeBoxes=()=>page.locator('.shared-plan-range').evaluate(element=>[...element.querySelectorAll('button,input')].map(control=>{const box=control.getBoundingClientRect();return [Math.round(box.x),Math.round(box.y),Math.round(box.width),Math.round(box.height)];}));
@@ -685,7 +774,7 @@ test('Planner przekazuje zmiany i RAW w jednej formie oraz czyści zaznaczone dn
   expect(dates).toHaveLength(2);
   await page.evaluate(async worker=>{
     const request=async(path,body,method='POST')=>{const response=await fetch(path,{method,headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});const result=await response.json();if(!response.ok)throw new Error(result.error);return result;};
-    const me=await request('/api/me',null,'GET');const foreign=await request('/api/projects',{code:`UNDO${Date.now()}`,planner_short_code:'UNDO',name:'Projekt cofania',active:1});
+    const me=await request('/api/me',null,'GET');const foreign=me.projects.find(project=>project.planner_short_code==='UNDO')||await request('/api/projects',{code:`UNDO${Date.now()}`,planner_short_code:'UNDO',name:'Projekt cofania',active:1});
     await request('/api/select-project',{project_id:foreign.id});await request(`/api/users/${worker.id}`,{project_active:1,project_role:'user',planner_enabled:1},'PATCH');await request('/api/select-project',{project_id:me.current_project.id});
   },worker);
   await page.evaluate(async ({worker,dates})=>{
@@ -1379,13 +1468,13 @@ test('Planner sortuje kafelki i scala obszary jednego projektu', async ({ page }
   await expect(page.locator('#planner-show-areas')).toHaveAttribute('aria-pressed', 'true');
   await expect(savedCell.locator('.plan-chip:visible')).toHaveCount(2);
   expect(await savedCell.evaluate(element => element.getBoundingClientRect().height)).toBeGreaterThanOrEqual(simplifiedHeight);
-  await expect(savedCell.locator('.plan-chip').nth(0)).toHaveClass(/transport-only/);
-  await expect(savedCell.locator('.plan-chip').nth(1)).toHaveClass(/online-work/);
-  await expect(savedCell.locator('.plan-chip').nth(1)).not.toContainText('OFF');
-  await expect(savedCell.locator('.plan-chip').nth(1)).not.toContainText('Bez obszaru');
-  await expect(savedCell.locator('.plan-chip').nth(1)).toContainText(areas[0].name);
-  await expect(savedCell.locator('.plan-chip').nth(1)).toContainText(areas[1].name);
-  await expect(savedCell.locator('.plan-chip').nth(1)).toHaveAttribute('data-entry-ids', /\d+,\d+/);
+  await expect(savedCell.locator('.plan-chip').nth(1)).toHaveClass(/transport-only/);
+  await expect(savedCell.locator('.plan-chip').nth(0)).toHaveClass(/online-work/);
+  await expect(savedCell.locator('.plan-chip').nth(0)).not.toContainText('OFF');
+  await expect(savedCell.locator('.plan-chip').nth(0)).not.toContainText('Bez obszaru');
+  await expect(savedCell.locator('.plan-chip').nth(0)).toContainText(areas[0].name);
+  await expect(savedCell.locator('.plan-chip').nth(0)).toContainText(areas[1].name);
+  await expect(savedCell.locator('.plan-chip').nth(0)).toHaveAttribute('data-entry-ids', /\d+,\d+/);
   await expect(savedCell.locator('.planner-cell-expand')).toHaveCount(0);
   await expectViewportContained(page);
   await page.evaluate(async ({ userId, date, previousDateValue }) => {
@@ -1396,15 +1485,12 @@ test('Planner sortuje kafelki i scala obszary jednego projektu', async ({ page }
 });
 
 test('Planner RAW porównuje prywatny wariant i publikuje go dopiero na żądanie', async ({ page }) => {
-  await page.evaluate(async () => {
-    const users = await fetch('/api/users').then(response => response.json());
-    const participant = users.find(user => user.system_role !== 'system_admin') || users[0];
-    if (!participant) throw new Error('Brak użytkownika do testu RAW Plannera');
-    const response = await fetch(`/api/users/${participant.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ project_active: 1, planner_enabled: 1 }) });
-    if (!response.ok) throw new Error((await response.json()).error || 'Nie udało się włączyć uczestnika Plannera');
+  const worker=await page.evaluate(async () => {
+    const response=await fetch('/api/users',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:`raw-worker-${Date.now()}`,display_name:'Pracownik wariantu RAW',password:'test-password',project_role:'user',project_active:1,planner_enabled:1})});
+    if(!response.ok)throw new Error((await response.json()).error);return response.json();
   });
   await openView(page, 'planner');
-  const cell = page.locator('.planner-cell[data-editable="1"]:not(.planned):not(.absent)').first();
+  const cell = page.locator(`.planner-cell[data-user-id="${worker.id}"][data-editable="1"]`).first();
   const userId = Number(await cell.getAttribute('data-user-id'));
   const date = await cell.getAttribute('data-date');
   const name = `RAW E2E ${Date.now()}-${Math.floor(Math.random() * 10000)}`;
@@ -1567,7 +1653,7 @@ test('Planner zachowuje scroll, zaznacza prostokąty i zatwierdza plan międzypr
   await expect(page.locator('#content')).toBeVisible();
   await openView(page, 'planner');
   await expect(page.locator('.planner-shared-lock-banner')).toContainText(setup.sourceProjectCode);
-  await expect(page.locator('.planner-shared-lock-banner')).toContainText(setup.workerName);
+  await expect(page.locator(`.planner-cell[data-user-id="${setup.workerId}"][data-date="${planDate}"]`)).toHaveAttribute('data-editable','0');
   await expect(page.locator('#planner-checkout')).toBeEnabled();
   const approvedChip = page.locator(`.planner-cell[data-user-id="${setup.workerId}"][data-date="${planDate}"] .plan-chip.night-shift`);
   await expect(approvedChip).toContainText(setup.targetProjectShortCode);

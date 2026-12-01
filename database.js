@@ -1682,7 +1682,7 @@ function createRepository(db, defaultProjectId) {
         seenAssignments.add(key);
         hierarchyGroups[activityType].push(groupId);
       }
-      normalized.push({ groupId, shift, workMode, transportMode, activityType, durationHours, allocatedHours, countInManpower, vehicleId, note: clean(source.note) });
+      normalized.push({ groupId, shift, workMode, transportMode, activityType, durationHours, allocatedHours, activityOrder: Number.isSafeInteger(Number(source.activity_order)) && Number(source.activity_order)>=0 ? Number(source.activity_order) : normalized.length, countInManpower, vehicleId, note: clean(source.note) });
     }
     if (hasHierarchyOverlap(hierarchyGroups.work, projectId) || hasHierarchyOverlap(hierarchyGroups.transport, projectId)) throw appError('Nie można przypisać jednocześnie obszaru nadrzędnego i jego podobszaru dla tego samego rodzaju aktywności');
     if (new Set(normalized.filter(entry => entry.activityType === 'work').map(entry => entry.workMode)).size > 1) throw appError('Pracownik może pracować danego dnia wyłącznie ON albo wyłącznie OFF');
@@ -1693,8 +1693,8 @@ function createRepository(db, defaultProjectId) {
   function replacePlannerDay(userId, planDate, normalized, currentUser) {
     db.prepare("DELETE FROM planner_entries WHERE project_id=? AND user_id=? AND plan_date=? AND transport_mode!='transport_only'").run(activeProjectId(), userId, planDate);
     db.prepare("DELETE FROM planner_entries WHERE user_id=? AND plan_date=? AND transport_mode='transport_only'").run(userId, planDate);
-    const insert = db.prepare(`INSERT INTO planner_entries(project_id,user_id,plan_date,shift,controller_group_id,work_mode,transport_mode,duration_hours,allocated_hours,count_in_manpower,vehicle_id,note,created_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`);
-    normalized.forEach(entry => insert.run(activeProjectId(), userId, planDate, entry.shift, entry.groupId, entry.workMode, entry.transportMode, entry.durationHours, entry.allocatedHours, entry.countInManpower, entry.vehicleId, entry.note, currentUser.id));
+    const insert = db.prepare(`INSERT INTO planner_entries(project_id,user_id,plan_date,shift,controller_group_id,work_mode,transport_mode,duration_hours,allocated_hours,activity_order,count_in_manpower,vehicle_id,note,created_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+    normalized.forEach(entry => insert.run(activeProjectId(), userId, planDate, entry.shift, entry.groupId, entry.workMode, entry.transportMode, entry.durationHours, entry.allocatedHours, entry.activityOrder, entry.countInManpower, entry.vehicleId, entry.note, currentUser.id));
     syncPlannerOverlapReview(userId, planDate, currentUser);
   }
 
@@ -1868,7 +1868,7 @@ function createRepository(db, defaultProjectId) {
         project_id: Number(row.project_id),project_code:row.project_code,activity_type: row.transport_mode === 'transport_only' ? 'transport' : 'work',
         area_id: row.controller_group_id ? Number(row.controller_group_id) : null,area: row.area_name || '',work_mode: row.work_mode,
         shift: row.shift,vehicle_id: row.vehicle_id ? Number(row.vehicle_id) : null,vehicle: row.vehicle_code || 'T',note: row.note || '',
-        duration_hours:Number(row.duration_hours||0),allocated_hours:row.allocated_hours??null,count_in_manpower:Number(row.count_in_manpower)
+        duration_hours:Number(row.duration_hours||0),allocated_hours:row.allocated_hours??null,activity_order:Number(row.activity_order||0),count_in_manpower:Number(row.count_in_manpower)
       }));
     const absence = one('SELECT absence_type,note FROM system_absences WHERE user_id=? AND absence_date=?', userId, planDate) || null;
     const dayComment = one('SELECT comment FROM planner_day_comments WHERE user_id=? AND plan_date=?', userId, planDate)?.comment || '';
@@ -2242,11 +2242,6 @@ function createRepository(db, defaultProjectId) {
       shifts: all("SELECT value FROM options WHERE project_id=? AND kind='shift' AND active=1 ORDER BY sort_order,id", project.id).map(row => row.value),
       vehicles: vehicles.map(({ id,code,registration_number }) => ({ id,code,registration_number }))
     })) : [];
-    const previousDateValue = new Date(`${range.from}T12:00:00Z`); previousDateValue.setUTCDate(previousDateValue.getUTCDate() - 1);
-    const previousProjectUserIds = all(`SELECT DISTINCT pe.user_id FROM planner_entries pe
-      JOIN projects p ON p.id=pe.project_id AND p.active=1
-      WHERE pe.plan_date=? AND pe.transport_mode!='transport_only' ORDER BY pe.user_id`, previousDateValue.toISOString().slice(0, 10)).map(row => Number(row.user_id));
-    const previousActivity=currentUserIds.length?all(`SELECT user_id,plan_date,work_mode,transport_mode FROM planner_entries entry WHERE user_id IN (${currentUserIds.map(()=>'?').join(',')}) AND plan_date=(SELECT MAX(prior.plan_date) FROM planner_entries prior WHERE prior.user_id=entry.user_id AND prior.plan_date<?)`,...currentUserIds,range.from):[];
     const dayComments = all(`SELECT comment.* FROM planner_day_comments comment JOIN project_memberships pm ON pm.user_id=comment.user_id
       WHERE pm.project_id=? AND pm.active=1 AND pm.planner_enabled=1 AND comment.plan_date BETWEEN ? AND ?`, activeProjectId(), range.from, range.to);
     const historyVisibility = canManageRequirements ? { sql:'',params:[] } : { sql:'AND user_id=?',params:[Number(currentUser?.id||0)] };
@@ -2260,7 +2255,7 @@ function createRepository(db, defaultProjectId) {
       online: Number(one("SELECT value FROM system_settings WHERE key='planner_online_hours'")?.value || 10.5),
       offline: Number(one("SELECT value FROM system_settings WHERE key='planner_offline_hours'")?.value || 8)
     };
-    return { ...range, users, entries, cross_project_entries: crossProjectEntries, proposed_entries: proposedEntries, previous_project_user_ids: previousProjectUserIds,previous_activity:previousActivity, incoming_cross_project_requests: incomingCrossProjectRequests, outgoing_cross_project_requests: outgoingCrossProjectRequests, assignment_projects: assignmentProjects, requirement_projects: requirementProjects, absences, day_comments: dayComments, history_counts: historyCounts, information_queue: informationQueue, planner_lock: currentPlannerLock, shared_user_locks: sharedUserLocks, holidays, annotations, overlap_reviews: overlapReviews, time_adjustments: canManageRequirements ? timeAdjustments : [], work, summary, area_summary, area_day_summary, shift_summary, mode_summary, areas: hierarchy.groups, vehicles, requirements, project_requirements: projectRequirements, time_details: timeDetails, default_work_hours: defaultWorkHours, can_manage_requirements: canManageRequirements, can_manage_time: canManageRequirements };
+    return { ...range, users, entries, cross_project_entries: crossProjectEntries, proposed_entries: proposedEntries, incoming_cross_project_requests: incomingCrossProjectRequests, outgoing_cross_project_requests: outgoingCrossProjectRequests, assignment_projects: assignmentProjects, requirement_projects: requirementProjects, absences, day_comments: dayComments, history_counts: historyCounts, information_queue: informationQueue, planner_lock: currentPlannerLock, shared_user_locks: sharedUserLocks, holidays, annotations, overlap_reviews: overlapReviews, time_adjustments: canManageRequirements ? timeAdjustments : [], work, summary, area_summary, area_day_summary, shift_summary, mode_summary, areas: hierarchy.groups, vehicles, requirements, project_requirements: projectRequirements, time_details: timeDetails, default_work_hours: defaultWorkHours, can_manage_requirements: canManageRequirements, can_manage_time: canManageRequirements };
   }
 
   function plannerTimeCalculation(range, users, entries, absences, holidays, adjustments = [], visibleRange = range) {
@@ -2492,8 +2487,8 @@ function createRepository(db, defaultProjectId) {
     try{
       for(const id of changedProjects){db.prepare("DELETE FROM planner_entries WHERE project_id=? AND user_id=? AND plan_date=? AND transport_mode!='transport_only'").run(id,userId,date);db.prepare('DELETE FROM planner_time_adjustments WHERE project_id=? AND user_id=? AND plan_date=?').run(id,userId,date);}
       db.prepare("DELETE FROM planner_entries WHERE user_id=? AND plan_date=? AND transport_mode='transport_only'").run(userId,date);
-      const insert=db.prepare('INSERT INTO planner_entries(project_id,user_id,plan_date,shift,controller_group_id,work_mode,transport_mode,duration_hours,allocated_hours,count_in_manpower,vehicle_id,note,created_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)');
-      for(const [id,entries] of normalized)for(const entry of entries)if(changedProjects.includes(id)||entry.activityType==='transport')insert.run(id,userId,date,entry.shift,entry.groupId,entry.workMode,entry.transportMode,entry.durationHours,entry.allocatedHours,entry.countInManpower,entry.vehicleId,entry.note,currentUser.id);
+      const insert=db.prepare('INSERT INTO planner_entries(project_id,user_id,plan_date,shift,controller_group_id,work_mode,transport_mode,duration_hours,allocated_hours,activity_order,count_in_manpower,vehicle_id,note,created_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
+      for(const [id,entries] of normalized)for(const entry of entries)if(changedProjects.includes(id)||entry.activityType==='transport')insert.run(id,userId,date,entry.shift,entry.groupId,entry.workMode,entry.transportMode,entry.durationHours,entry.allocatedHours, entry.activityOrder,entry.countInManpower,entry.vehicleId,entry.note,currentUser.id);
       for(const row of desired.time_adjustments||[])if(changedProjects.includes(row.project_id))db.prepare('INSERT INTO planner_time_adjustments(project_id,user_id,plan_date,actual_hours_adjustment,overtime_raw_adjustment,overtime_weighted_adjustment,work_start_time,work_end_time,overtime_raw_balance_override,overtime_weighted_balance_override,note,updated_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)').run(row.project_id,userId,date,row.actual_hours_adjustment,row.overtime_raw_adjustment,row.overtime_weighted_adjustment,row.work_start_time,row.work_end_time,row.overtime_raw_balance_override,row.overtime_weighted_balance_override,row.note,currentUser.id);
       db.prepare('DELETE FROM system_absences WHERE user_id=? AND absence_date=?').run(userId,date);
       if(desired.absence)db.prepare('INSERT INTO system_absences(user_id,absence_date,absence_type,note,created_by) VALUES(?,?,?,?,?)').run(userId,date,desired.absence.absence_type,desired.absence.note,currentUser.id);
@@ -2607,8 +2602,8 @@ function createRepository(db, defaultProjectId) {
         db.prepare("DELETE FROM planner_entries WHERE project_id=? AND user_id=? AND plan_date=? AND transport_mode!='transport_only'").run(activeProjectId(),userId,planDate);
         db.prepare("DELETE FROM planner_entries WHERE user_id=? AND plan_date=? AND transport_mode='transport_only'").run(userId,planDate);
         const rows=targetEntries.filter(entry=>Number(entry.user_id)===userId&&entry.plan_date===planDate&&(Number(entry.project_id)===activeProjectId()||entry.transport_mode==='transport_only'));
-        const insert=db.prepare(`INSERT INTO planner_entries(project_id,user_id,plan_date,shift,controller_group_id,work_mode,transport_mode,duration_hours,allocated_hours,count_in_manpower,vehicle_id,note,created_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`);
-        rows.forEach(entry=>insert.run(entry.transport_mode==='transport_only'?activeProjectId():entry.project_id,userId,planDate,entry.shift,entry.controller_group_id,entry.work_mode,entry.transport_mode,entry.duration_hours,entry.allocated_hours??null,entry.count_in_manpower,entry.vehicle_id,entry.note,currentUser.id));
+        const insert=db.prepare(`INSERT INTO planner_entries(project_id,user_id,plan_date,shift,controller_group_id,work_mode,transport_mode,duration_hours,allocated_hours,activity_order,count_in_manpower,vehicle_id,note,created_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+        rows.forEach(entry=>insert.run(entry.transport_mode==='transport_only'?activeProjectId():entry.project_id,userId,planDate,entry.shift,entry.controller_group_id,entry.work_mode,entry.transport_mode,entry.duration_hours,entry.allocated_hours??null,entry.activity_order??0,entry.count_in_manpower,entry.vehicle_id,entry.note,currentUser.id));
         db.prepare('DELETE FROM system_absences WHERE user_id=? AND absence_date=?').run(userId,planDate);
         const absence=targetAbsences.find(item=>Number(item.user_id)===userId&&item.absence_date===planDate);
         if(absence) {
@@ -2631,9 +2626,9 @@ function createRepository(db, defaultProjectId) {
         if(targetAbsences.some(item=>Number(item.user_id)===userId&&item.absence_date===planDate)) continue;
         const desired=targetEntries.filter(entry=>Number(entry.project_id)===projectId&&Number(entry.user_id)===userId&&entry.plan_date===planDate&&entry.transport_mode!=='transport_only');
         const existing=all("SELECT * FROM planner_entries WHERE project_id=? AND user_id=? AND plan_date=? AND transport_mode!='transport_only' ORDER BY id",projectId,userId,planDate);
-        const shape=rows=>JSON.stringify(rows.map(entry=>({controller_group_id:entry.controller_group_id||null,work_mode:entry.work_mode,shift:entry.shift,allocated_hours:entry.allocated_hours??null,count_in_manpower:Number(entry.count_in_manpower),note:clean(entry.note)})).sort((left,right)=>JSON.stringify(left).localeCompare(JSON.stringify(right))));
+        const shape=rows=>JSON.stringify(rows.map(entry=>({controller_group_id:entry.controller_group_id||null,work_mode:entry.work_mode,shift:entry.shift,allocated_hours:entry.allocated_hours??null,activity_order:Number(entry.activity_order||0),count_in_manpower:Number(entry.count_in_manpower),note:clean(entry.note)})).sort((left,right)=>JSON.stringify(left).localeCompare(JSON.stringify(right))));
         if(shape(existing)===shape(desired)) continue;
-        items.push({user_id:userId,plan_date:planDate,replace_all:1,note:`Przywrócenie snapshotu · ${row.name}`,entries:desired.map(entry=>({activity_type:'work',controller_group_id:entry.controller_group_id,allow_without_area:entry.controller_group_id?0:1,work_mode:entry.work_mode,shift:entry.shift,allocated_hours:entry.allocated_hours??null,count_in_manpower:entry.count_in_manpower,note:entry.note}))});
+        items.push({user_id:userId,plan_date:planDate,replace_all:1,note:`Przywrócenie snapshotu · ${row.name}`,entries:desired.map(entry=>({activity_type:'work',controller_group_id:entry.controller_group_id,allow_without_area:entry.controller_group_id?0:1,work_mode:entry.work_mode,shift:entry.shift,allocated_hours:entry.allocated_hours??null,activity_order:Number(entry.activity_order||0),count_in_manpower:entry.count_in_manpower,note:entry.note}))});
       }
       for(let index=0;index<items.length;index+=200){const result=createPlannerCrossProjectRequests({target_project_id:projectId,items:items.slice(index,index+200)},currentUser);awaitingApproval+=result.awaiting_approval;directlySaved+=result.directly_saved;}
     }
@@ -2651,7 +2646,7 @@ function createRepository(db, defaultProjectId) {
       project_id: Number(entry.project_id), user_id: Number(entry.user_id), plan_date: entry.plan_date, shift: entry.shift,
       controller_group_id: entry.controller_group_id ? Number(entry.controller_group_id) : null,
       work_mode: entry.work_mode, transport_mode: entry.transport_mode,
-      duration_hours: Number(entry.duration_hours || 0), allocated_hours: entry.allocated_hours === null || entry.allocated_hours === undefined ? null : Number(entry.allocated_hours), count_in_manpower: Number(entry.count_in_manpower) === 0 ? 0 : 1,
+      duration_hours: Number(entry.duration_hours || 0), allocated_hours: entry.allocated_hours === null || entry.allocated_hours === undefined ? null : Number(entry.allocated_hours), activity_order:Number(entry.activity_order||0), count_in_manpower: Number(entry.count_in_manpower) === 0 ? 0 : 1,
       vehicle_id: entry.vehicle_id ? Number(entry.vehicle_id) : null, note: clean(entry.note)
     };
   }
@@ -2683,9 +2678,9 @@ function createRepository(db, defaultProjectId) {
       const after = raw.filter(entry => Number(entry.project_id) === projectId && Number(entry.user_id) === userId && entry.plan_date === planDate);
       if (signature(before) === signature(after)) return [];
       const user = one('SELECT display_name FROM users WHERE id=?', userId);
-      const summarize = rows => rows.length ? rows.map(entry => entry.transport_mode === 'transport_only'
+      const summarize = rows => rows.length ? [...rows].sort((a,b)=>a.activity_order-b.activity_order).map(entry => `#${Number(entry.activity_order||0)+1} · ` + ( entry.transport_mode === 'transport_only'
         ? `${vehicleCodes.get(`${projectId}:${Number(entry.vehicle_id)}`) || 'T'} · transport${entry.duration_hours ? ` · ${formatTransportDuration(entry.duration_hours)}` : ''}${entry.note ? ` · ${entry.note}` : ''}`
-        : `${entry.work_mode === 'offline' ? 'OFF' : 'ON'} · ${entry.shift}${entry.controller_group_id ? ` · ${areaLabels.get(`${projectId}:${Number(entry.controller_group_id)}`) || 'obszar'}` : ''}${entry.note ? ` · ${entry.note}` : ''}`).join('; ') : 'brak planu';
+        : `${entry.work_mode === 'offline' ? 'OFF' : 'ON'} · ${entry.shift}${entry.controller_group_id ? ` · ${areaLabels.get(`${projectId}:${Number(entry.controller_group_id)}`) || 'obszar'}` : ''}${entry.note ? ` · ${entry.note}` : ''}`)).join('; ') : 'brak planu';
       const project = projects.get(projectId);
       return [{ kind: 'entries', project_id: projectId, project_label: project?.code || project?.name || `#${projectId}`, user_id: userId, display_name: user?.display_name || `#${userId}`, plan_date: planDate, before: summarize(before), after: summarize(after) }];
     });
@@ -2745,8 +2740,8 @@ function createRepository(db, defaultProjectId) {
         JOIN planner_raw_users scope ON scope.raw_plan_id=? AND scope.user_id=membership.user_id
         WHERE membership.active=1 AND membership.planner_enabled=1`).run(planId, planId);
       db.prepare('INSERT OR IGNORE INTO planner_raw_projects(raw_plan_id,project_id) VALUES(?,?)').run(planId, activeProjectId());
-      db.prepare(`INSERT INTO planner_raw_entries(raw_plan_id,project_id,user_id,plan_date,shift,controller_group_id,work_mode,transport_mode,duration_hours,allocated_hours,count_in_manpower,vehicle_id,note)
-        SELECT ?,project_id,user_id,plan_date,shift,controller_group_id,work_mode,transport_mode,duration_hours,allocated_hours,count_in_manpower,vehicle_id,note
+      db.prepare(`INSERT INTO planner_raw_entries(raw_plan_id,project_id,user_id,plan_date,shift,controller_group_id,work_mode,transport_mode,duration_hours,allocated_hours,activity_order,count_in_manpower,vehicle_id,note)
+        SELECT ?,project_id,user_id,plan_date,shift,controller_group_id,work_mode,transport_mode,duration_hours,allocated_hours,activity_order,count_in_manpower,vehicle_id,note
         FROM planner_entries entry WHERE entry.plan_date BETWEEN ? AND ?
           AND EXISTS(SELECT 1 FROM planner_raw_users scope WHERE scope.raw_plan_id=? AND scope.user_id=entry.user_id)
           AND EXISTS(SELECT 1 FROM planner_raw_projects project_scope WHERE project_scope.raw_plan_id=? AND project_scope.project_id=entry.project_id)`).run(planId, fromDate, toDate, planId, planId);
@@ -2778,8 +2773,8 @@ function createRepository(db, defaultProjectId) {
       const addedRanges = [];
       if (fromDate < plan.from_date) addedRanges.push([fromDate, shiftDate(plan.from_date, -1)]);
       if (toDate > plan.to_date) addedRanges.push([shiftDate(plan.to_date, 1), toDate]);
-      const copyEntries = db.prepare(`INSERT INTO planner_raw_entries(raw_plan_id,project_id,user_id,plan_date,shift,controller_group_id,work_mode,transport_mode,duration_hours,allocated_hours,count_in_manpower,vehicle_id,note)
-        SELECT ?,entry.project_id,entry.user_id,entry.plan_date,entry.shift,entry.controller_group_id,entry.work_mode,entry.transport_mode,entry.duration_hours,entry.allocated_hours,entry.count_in_manpower,entry.vehicle_id,entry.note
+      const copyEntries = db.prepare(`INSERT INTO planner_raw_entries(raw_plan_id,project_id,user_id,plan_date,shift,controller_group_id,work_mode,transport_mode,duration_hours,allocated_hours,activity_order,count_in_manpower,vehicle_id,note)
+        SELECT ?,entry.project_id,entry.user_id,entry.plan_date,entry.shift,entry.controller_group_id,entry.work_mode,entry.transport_mode,entry.duration_hours,entry.allocated_hours,entry.activity_order,entry.count_in_manpower,entry.vehicle_id,entry.note
         FROM planner_entries entry WHERE entry.plan_date BETWEEN ? AND ?
           AND EXISTS(SELECT 1 FROM planner_raw_users scope WHERE scope.raw_plan_id=? AND scope.user_id=entry.user_id)
           AND EXISTS(SELECT 1 FROM planner_raw_projects project_scope WHERE project_scope.raw_plan_id=? AND project_scope.project_id=entry.project_id)`);
@@ -2824,12 +2819,6 @@ function createRepository(db, defaultProjectId) {
     data.entries = entries; data.cross_project_entries = crossProjectEntries;
     data.absences = all(`SELECT id,user_id,absence_date,absence_type,note FROM planner_raw_absences
       WHERE raw_plan_id=? AND absence_date BETWEEN ? AND ? ORDER BY absence_date,user_id`, plan.id, range.from, range.to).map(item => ({ ...item, id: -Number(item.id), raw_absence_id: Number(item.id) })).concat(contextAbsences);
-    const rawPreviousActivity=all(`SELECT user_id,plan_date,work_mode,transport_mode FROM planner_raw_entries entry WHERE raw_plan_id=? AND plan_date=(SELECT MAX(prior.plan_date) FROM planner_raw_entries prior WHERE prior.raw_plan_id=entry.raw_plan_id AND prior.user_id=entry.user_id AND prior.plan_date<?)`,plan.id,range.from);
-    const previousCandidates=[...(data.previous_activity||[]).filter(entry=>outside(entry.plan_date)),...rawPreviousActivity];
-    const previousDates=new Map();for(const entry of previousCandidates)if(entry.plan_date>(previousDates.get(entry.user_id)||''))previousDates.set(entry.user_id,entry.plan_date);
-    data.previous_activity=previousCandidates.filter(entry=>previousDates.get(entry.user_id)===entry.plan_date);
-    const rawPreviousDate = new Date(`${range.from}T12:00:00Z`); rawPreviousDate.setUTCDate(rawPreviousDate.getUTCDate() - 1);
-    data.previous_project_user_ids = all("SELECT DISTINCT user_id FROM planner_raw_entries WHERE raw_plan_id=? AND plan_date=? AND transport_mode!='transport_only'", plan.id, rawPreviousDate.toISOString().slice(0, 10)).map(row => Number(row.user_id));
     const byDate = new Map(); visible.filter(entry => Number(entry.count_in_manpower) !== 0).forEach(entry => { if (!byDate.has(entry.plan_date)) byDate.set(entry.plan_date, []); byDate.get(entry.plan_date).push(entry); });
     data.summary = [...byDate].map(([plan_date, rows]) => ({ plan_date, headcount: new Set(rows.map(row => row.user_id)).size, online_headcount: new Set(rows.filter(row => row.transport_mode !== 'transport_only' && row.work_mode === 'online').map(row => row.user_id)).size, offline_headcount: new Set(rows.filter(row => row.transport_mode !== 'transport_only' && row.work_mode === 'offline').map(row => row.user_id)).size }));
     const manpower = visible.filter(entry => Number(entry.count_in_manpower) !== 0 && entry.transport_mode !== 'transport_only');
@@ -2891,8 +2880,7 @@ function createRepository(db, defaultProjectId) {
     const workStart=rawStart?nullableTime(rawStart):null; const workEnd=rawEnd?nullableTime(rawEnd):null;
     if(hasTimeAdjustment&&((rawStart&&!workStart)||(rawEnd&&!workEnd)))throw appError('Godziny pracy muszą mieć format HH:MM');
     if(!Number(input.clear_all_projects))validatePlannerRawAllocatedHours(plan.id,userId,planDate,targetProjectId,normalized);
-    const insert = db.prepare(`INSERT INTO planner_raw_entries(raw_plan_id,project_id,user_id,plan_date,shift,controller_group_id,work_mode,transport_mode,duration_hours,allocated_hours,count_in_manpower,vehicle_id,note)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+    const insert = db.prepare(`INSERT INTO planner_raw_entries(raw_plan_id,project_id,user_id,plan_date,shift,controller_group_id,work_mode,transport_mode,duration_hours,allocated_hours,activity_order,count_in_manpower,vehicle_id,note) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
     db.exec('BEGIN IMMEDIATE');
     try {
       if (absenceType) {
@@ -2906,7 +2894,7 @@ function createRepository(db, defaultProjectId) {
           db.prepare('DELETE FROM planner_raw_time_adjustments WHERE raw_plan_id=? AND user_id=? AND plan_date=?').run(plan.id,userId,planDate);
         }
         else db.prepare('DELETE FROM planner_raw_entries WHERE raw_plan_id=? AND project_id=? AND user_id=? AND plan_date=?').run(plan.id, targetProjectId, userId, planDate);
-        normalized.forEach(entry => insert.run(plan.id, targetProjectId, userId, planDate, entry.shift, entry.groupId, entry.workMode, entry.transportMode, entry.durationHours, entry.allocatedHours, entry.countInManpower, entry.vehicleId, entry.note));
+        normalized.forEach(entry => insert.run(plan.id, targetProjectId, userId, planDate, entry.shift, entry.groupId, entry.workMode, entry.transportMode, entry.durationHours, entry.allocatedHours, entry.activityOrder, entry.countInManpower, entry.vehicleId, entry.note));
       }
       if(hasTimeAdjustment){
         const actualAdjustment=Number(input.actual_hours_adjustment||0); const rawAdjustment=Number(input.overtime_raw_adjustment||0); const weightedAdjustment=Number(input.overtime_weighted_adjustment||0);
@@ -2941,8 +2929,7 @@ function createRepository(db, defaultProjectId) {
     if (conflictingAbsence) throw appError(`Nie można opublikować planu: ${conflictingAbsence.plan_date} zawiera pracę i nieobecność`);
     const managedProjectIds = projectIds.filter(projectId => canManagePlannerProject(currentUser, projectId));
     const unmanagedChangedProjectIds = [...new Set(changes.filter(change => change.kind === 'entries' && change.project_id && !managedProjectIds.includes(Number(change.project_id))).map(change => Number(change.project_id)))];
-    const insert = db.prepare(`INSERT INTO planner_entries(project_id,user_id,plan_date,shift,controller_group_id,work_mode,transport_mode,duration_hours,allocated_hours,count_in_manpower,vehicle_id,note,created_by)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+    const insert = db.prepare(`INSERT INTO planner_entries(project_id,user_id,plan_date,shift,controller_group_id,work_mode,transport_mode,duration_hours,allocated_hours,activity_order,count_in_manpower,vehicle_id,note,created_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
     const userPlaceholders = userIds.map(() => '?').join(',');
     db.exec('BEGIN IMMEDIATE');
     try {
@@ -2951,7 +2938,7 @@ function createRepository(db, defaultProjectId) {
         SELECT user_id,absence_date,absence_type,note,? FROM planner_raw_absences WHERE raw_plan_id=?`).run(currentUser.id, plan.id);
       for (const projectId of managedProjectIds) {
         db.prepare(`DELETE FROM planner_entries WHERE project_id=? AND user_id IN (${userPlaceholders}) AND plan_date BETWEEN ? AND ?`).run(projectId, ...userIds, plan.from_date, plan.to_date);
-        all('SELECT * FROM planner_raw_entries WHERE raw_plan_id=? AND project_id=? ORDER BY id', plan.id, projectId).forEach(entry => insert.run(projectId, entry.user_id, entry.plan_date, entry.shift, entry.controller_group_id, entry.work_mode, entry.transport_mode, entry.duration_hours, entry.allocated_hours??null, entry.count_in_manpower, entry.vehicle_id, entry.note, currentUser.id));
+        all('SELECT * FROM planner_raw_entries WHERE raw_plan_id=? AND project_id=? ORDER BY id', plan.id, projectId).forEach(entry => insert.run(projectId, entry.user_id, entry.plan_date, entry.shift, entry.controller_group_id, entry.work_mode, entry.transport_mode, entry.duration_hours, entry.allocated_hours??null,entry.activity_order??0, entry.count_in_manpower, entry.vehicle_id, entry.note, currentUser.id));
         db.prepare(`DELETE FROM planner_time_adjustments WHERE project_id=? AND user_id IN (${userPlaceholders}) AND plan_date BETWEEN ? AND ?`).run(projectId,...userIds,plan.from_date,plan.to_date);
         db.prepare(`INSERT INTO planner_time_adjustments(project_id,user_id,plan_date,actual_hours_adjustment,overtime_raw_adjustment,overtime_weighted_adjustment,work_start_time,work_end_time,overtime_raw_balance_override,overtime_weighted_balance_override,note,updated_by)
           SELECT project_id,user_id,plan_date,actual_hours_adjustment,overtime_raw_adjustment,overtime_weighted_adjustment,work_start_time,work_end_time,overtime_raw_balance_override,overtime_weighted_balance_override,note,?
@@ -2973,7 +2960,7 @@ function createRepository(db, defaultProjectId) {
         const productionRows = all('SELECT * FROM planner_entries WHERE project_id=? AND user_id=? AND plan_date=? ORDER BY id', projectId, change.user_id, change.plan_date);
         const workShape = rows => JSON.stringify(rows.filter(row => row.transport_mode !== 'transport_only').map(plannerRawEntryShape).sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right))));
         const transportOnlyUpdate = workShape(desiredRows) === workShape(productionRows);
-        return [{ user_id: change.user_id, plan_date: change.plan_date, entries: desiredRows.map(row => ({ activity_type: row.transport_mode === 'transport_only' ? 'transport' : 'work', controller_group_id: row.controller_group_id, allow_without_area: row.controller_group_id ? 0 : 1, work_mode: row.work_mode, shift: row.shift, duration_hours: row.duration_hours, allocated_hours:row.allocated_hours??null, count_in_manpower: row.count_in_manpower, vehicle_id: row.vehicle_id, note: row.note })), replace_all: 1, transport_only_update: transportOnlyUpdate ? 1 : 0, note: `Publikacja RAW · ${plan.name}` }];
+        return [{ user_id: change.user_id, plan_date: change.plan_date, entries: desiredRows.map(row => ({ activity_type: row.transport_mode === 'transport_only' ? 'transport' : 'work', controller_group_id: row.controller_group_id, allow_without_area: row.controller_group_id ? 0 : 1, work_mode: row.work_mode, shift: row.shift, duration_hours: row.duration_hours, allocated_hours:row.allocated_hours??null,activity_order:Number(row.activity_order||0), count_in_manpower: row.count_in_manpower, vehicle_id: row.vehicle_id, note: row.note })), replace_all: 1, transport_only_update: transportOnlyUpdate ? 1 : 0, note: `Publikacja RAW · ${plan.name}` }];
       });
       if (items.length) awaitingApproval += createPlannerCrossProjectRequests({ target_project_id: projectId, items }, currentUser).awaiting_approval;
     }
@@ -3040,8 +3027,7 @@ function createRepository(db, defaultProjectId) {
       entries_json=excluded.entries_json,
       status='pending',requested_by=excluded.requested_by,decided_by=NULL,decided_at=NULL,linked_entry_id=NULL,
       updated_at=CURRENT_TIMESTAMP`);
-    const insertEntry = db.prepare(`INSERT INTO planner_entries(project_id,user_id,plan_date,shift,controller_group_id,work_mode,transport_mode,duration_hours,allocated_hours,count_in_manpower,vehicle_id,note,cross_project_request_id,created_by)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+    const insertEntry = db.prepare(`INSERT INTO planner_entries(project_id,user_id,plan_date,shift,controller_group_id,work_mode,transport_mode,duration_hours,allocated_hours,activity_order,count_in_manpower,vehicle_id,note,cross_project_request_id,created_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
     let awaitingApproval = 0; let directlySaved = 0; const undoHistoryIds=[];
     if(manageTransaction)db.exec('BEGIN IMMEDIATE');
     try {
@@ -3053,7 +3039,7 @@ function createRepository(db, defaultProjectId) {
         const transportEntries = item.normalized.filter(entry => entry.activityType === 'transport');
         if(workEntries.length)validatePlannerWorkMode(item.userId, item.planDate, targetProjectId, workEntries);
         if(!item.transportOnlyUpdate&&workEntries.length) validatePlannerAllocatedHours(item.userId,item.planDate,targetProjectId,workEntries);
-        const insert = (entry, requestId = null, storageProjectId = targetProjectId) => Number(insertEntry.run(storageProjectId, item.userId, item.planDate, entry.shift, entry.groupId, entry.workMode, entry.transportMode, entry.durationHours, entry.allocatedHours, entry.countInManpower, entry.vehicleId, entry.note, requestId, currentUser.id).lastInsertRowid);
+        const insert = (entry, requestId = null, storageProjectId = targetProjectId) => Number(insertEntry.run(storageProjectId, item.userId, item.planDate, entry.shift, entry.groupId, entry.workMode, entry.transportMode, entry.durationHours, entry.allocatedHours, entry.activityOrder, entry.countInManpower, entry.vehicleId, entry.note, requestId, currentUser.id).lastInsertRowid);
         if (item.transportOnlyUpdate) {
           touchPlannerGlobalLock(item.userId, item.planDate, currentUser);
           db.prepare("DELETE FROM planner_entries WHERE user_id=? AND plan_date=? AND transport_mode='transport_only'").run(item.userId, item.planDate);
@@ -3082,7 +3068,7 @@ function createRepository(db, defaultProjectId) {
         // Ostatnia propozycja zastępuje poprzednią, a transport jest globalny i bezpośredni.
         const proposalJson = JSON.stringify({
           operation: workEntries.length ? 'replace' : 'delete',
-          entries: workEntries.map(entry => ({ activity_type:'work',controller_group_id:entry.groupId,allow_without_area:entry.groupId?0:1,work_mode:entry.workMode,shift:entry.shift,allocated_hours:entry.allocatedHours,count_in_manpower:entry.countInManpower,note:entry.note }))
+          entries: workEntries.map(entry => ({ activity_type:'work',controller_group_id:entry.groupId,allow_without_area:entry.groupId?0:1,work_mode:entry.workMode,shift:entry.shift,allocated_hours:entry.allocatedHours,activity_order:entry.activityOrder,count_in_manpower:entry.countInManpower,note:entry.note }))
         });
         const existingRequest = one(`SELECT id,status FROM planner_cross_project_requests
           WHERE source_project_id=? AND target_project_id=? AND user_id=? AND plan_date=?`, activeProjectId(), targetProjectId, item.userId, item.planDate);
@@ -3137,9 +3123,8 @@ function createRepository(db, defaultProjectId) {
       const normalized = payload.operation === 'delete' ? [] : normalizePlannerEntries(proposal, activeProjectId()).filter(entry => entry.activityType === 'work');
       validatePlannerWorkMode(request.user_id, request.plan_date, activeProjectId(), normalized);
       db.prepare("DELETE FROM planner_entries WHERE project_id=? AND user_id=? AND plan_date=? AND transport_mode!='transport_only'").run(activeProjectId(),request.user_id,request.plan_date);
-      const insert = db.prepare(`INSERT INTO planner_entries(project_id,user_id,plan_date,shift,controller_group_id,work_mode,transport_mode,duration_hours,allocated_hours,count_in_manpower,vehicle_id,note,cross_project_request_id,created_by)
-        VALUES(?,?,?,?,?,?, 'none',0,?,?,?,?,?,?)`);
-      const entryIds = normalized.map(entry => Number(insert.run(activeProjectId(),request.user_id,request.plan_date,entry.shift,entry.groupId,entry.workMode,entry.allocatedHours,entry.countInManpower,null,entry.note,request.id,currentUser.id).lastInsertRowid));
+      const insert = db.prepare(`INSERT INTO planner_entries(project_id,user_id,plan_date,shift,controller_group_id,work_mode,transport_mode,duration_hours,allocated_hours,activity_order,count_in_manpower,vehicle_id,note,cross_project_request_id,created_by) VALUES(?,?,?,?,?,?, 'none',0,?,?,?,?,?,?,?)`);
+      const entryIds = normalized.map(entry => Number(insert.run(activeProjectId(),request.user_id,request.plan_date,entry.shift,entry.groupId,entry.workMode,entry.allocatedHours, entry.activityOrder,entry.countInManpower,null,entry.note,request.id,currentUser.id).lastInsertRowid));
       db.prepare("UPDATE planner_cross_project_requests SET status='approved',decided_by=?,linked_entry_id=?,decided_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=?")
         .run(currentUser.id, entryIds[0] || null, request.id);
       syncPlannerOverlapReview(request.user_id, request.plan_date, currentUser);
@@ -3152,26 +3137,26 @@ function createRepository(db, defaultProjectId) {
   }
 
   function movePlannerEntry(input, currentUser) {
-    touchPlannerLock(currentUser);
     const entryIds = [...new Set((Array.isArray(input.entry_ids) ? input.entry_ids : [input.entry_id]).map(asId).filter(Boolean))].slice(0, 30);
     if (!entryIds.length) throw appError('Wybierz co najmniej jedną aktywność Plannera');
     const entries = all(`SELECT * FROM planner_entries WHERE (project_id=? OR transport_mode='transport_only') AND id IN (${entryIds.map(() => '?').join(',')}) ORDER BY id`, activeProjectId(), ...entryIds);
     if (entries.length !== entryIds.length) throw appError('Nie znaleziono jednego z zaznaczonych przypisań Plannera', 404);
     const entry = entries[0];
-    assertPlannerSharedUserUnlocked(entry.user_id, currentUser);
     if (entries.some(item => Number(item.user_id) !== Number(entry.user_id) || item.plan_date !== entry.plan_date)) throw appError('Przenoszone aktywności muszą pochodzić z jednego dnia i od jednego pracownika');
     const targetUserId = asId(input.target_user_id);
     const targetDate = nullableDate(input.target_date);
     if (!targetUserId || !targetDate) throw appError('Pracownik i dzień docelowy są wymagane');
+    if (entry.user_id === targetUserId && entry.plan_date === targetDate) return plannerData(targetDate, targetDate, currentUser);
+    touchPlannerLock(currentUser);
+    assertPlannerSharedUserUnlocked(entry.user_id, currentUser);
     assertPlannerSharedUserUnlocked(targetUserId, currentUser);
     validatePlannerUserDate(targetUserId, targetDate);
     if (one('SELECT 1 FROM system_absences WHERE user_id=? AND absence_date=?', targetUserId, targetDate)) throw appError('Nie można przenieść aktywności na dzień oznaczony jako urlop lub wolne');
-    if (entry.user_id === targetUserId && entry.plan_date === targetDate) return plannerData(targetDate, targetDate, currentUser);
     const sourceBefore=plannerDayState(entry.user_id,entry.plan_date); const targetBefore=plannerDayState(targetUserId,targetDate);
     const sourceRows = all("SELECT * FROM planner_entries WHERE user_id=? AND plan_date=? AND (project_id=? OR transport_mode='transport_only') ORDER BY id", entry.user_id, entry.plan_date, activeProjectId());
     const targetRows = all("SELECT * FROM planner_entries WHERE user_id=? AND plan_date=? AND (project_id=? OR transport_mode='transport_only') ORDER BY id", targetUserId, targetDate, activeProjectId());
     const selectedIds = new Set(entries.map(item => Number(item.id)));
-    const moved = entries.map(item => ({ id: item.id, controller_group_id: item.controller_group_id, work_mode: item.work_mode, shift: item.shift, transport_mode: item.transport_mode, duration_hours: item.duration_hours, allocated_hours:item.allocated_hours, count_in_manpower: item.count_in_manpower, vehicle_id: item.vehicle_id, note: item.note }));
+    const moved = entries.map(item => ({ id: item.id, controller_group_id: item.controller_group_id, work_mode: item.work_mode, shift: item.shift, transport_mode: item.transport_mode, duration_hours: item.duration_hours, allocated_hours:item.allocated_hours,activity_order:Number(item.activity_order||0), count_in_manpower: item.count_in_manpower, vehicle_id: item.vehicle_id, note: item.note }));
     const target = normalizePlannerEntries([...targetRows, ...moved]);
     const source = normalizePlannerEntries(sourceRows.filter(row => !selectedIds.has(Number(row.id))));
     validatePlannerWorkMode(targetUserId,targetDate,activeProjectId(),target);
@@ -3202,13 +3187,13 @@ function createRepository(db, defaultProjectId) {
   }
 
   function movePlannerDay(input, currentUser) {
-    touchPlannerLock(currentUser);
     const sourceUserId = asId(input.source_user_id); const targetUserId = asId(input.target_user_id);
     const sourceDate = nullableDate(input.source_date); const targetDate = nullableDate(input.target_date);
     if (!sourceUserId || !targetUserId || !sourceDate || !targetDate) throw appError('Dzień źródłowy i docelowy są wymagane');
-    assertPlannerSharedUserUnlocked(sourceUserId, currentUser); assertPlannerSharedUserUnlocked(targetUserId, currentUser);
     validatePlannerUserDate(sourceUserId, sourceDate); validatePlannerUserDate(targetUserId, targetDate);
     if (sourceUserId === targetUserId && sourceDate === targetDate) return plannerData(sourceDate, targetDate, currentUser);
+    touchPlannerLock(currentUser);
+    assertPlannerSharedUserUnlocked(sourceUserId, currentUser); assertPlannerSharedUserUnlocked(targetUserId, currentUser);
     const sourceBefore=plannerDayState(sourceUserId,sourceDate); const targetBefore=plannerDayState(targetUserId,targetDate);
     const entries = normalizePlannerEntries(all('SELECT * FROM planner_entries WHERE project_id=? AND user_id=? AND plan_date=? ORDER BY id', activeProjectId(), sourceUserId, sourceDate));
     validatePlannerWorkMode(targetUserId,targetDate,activeProjectId(),entries);

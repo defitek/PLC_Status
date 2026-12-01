@@ -150,6 +150,14 @@ export function prepareDatabase(db, { seedDemo, demoLimit = 100 }) {
       INSERT INTO planner_vehicles_global SELECT * FROM planner_vehicles;
       DROP TABLE planner_vehicles;ALTER TABLE planner_vehicles_global RENAME TO planner_vehicles;`);db.exec('COMMIT');}catch(error){db.exec('ROLLBACK');throw error;}finally{db.exec('PRAGMA foreign_keys=ON');}
   });
+  runMigration(db, '068-planner-activity-order', () => {
+    for (const table of ['planner_entries', 'planner_raw_entries']) {
+      ensureColumn(db, table, 'activity_order', 'INTEGER NOT NULL DEFAULT 0 CHECK(activity_order >= 0)');
+      const partition = table === 'planner_raw_entries' ? 'raw_plan_id,user_id,plan_date' : 'user_id,plan_date';
+      db.exec(`WITH ordered AS (SELECT id,ROW_NUMBER() OVER (PARTITION BY ${partition} ORDER BY id)-1 position FROM ${table})
+        UPDATE ${table} SET activity_order=(SELECT position FROM ordered WHERE ordered.id=${table}.id)`);
+    }
+  });
   return defaultProjectId;
 }
 

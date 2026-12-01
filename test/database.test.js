@@ -13,6 +13,50 @@ function temporaryDatabase() {
   return { directory, path: join(directory, 'test.db') };
 }
 
+test('Planner persists explicit activity order through foreign projects, undo, RAW, snapshots and same-place drops', () => {
+  const temporary=temporaryDatabase();let repository=openDatabase(temporary.path);
+  try{
+    const admin=repository.me(repository.authenticate('admin').id);
+    const worker=repository.saveUser(null,{username:'ordered-planner',display_name:'Ordered Planner',password:'test-password',project_role:'user',planner_enabled:1});
+    const other=repository.saveProject(null,{code:'ORDER',name:'Ordered project',active:1});
+    repository.withProject(other.id,()=>repository.saveUser(worker.id,{project_active:1,project_role:'user',planner_enabled:1}));
+    const date='2033-01-04';const work={activity_type:'work',allow_without_area:1,work_mode:'online',shift:'Dzień',allocated_hours:4};
+    const transport={activity_type:'transport',duration_hours:1};
+    repository.savePlannerDay({user_id:worker.id,plan_date:date,entries:[{...work,activity_order:0},{...transport,activity_order:2}]},admin);
+    repository.createPlannerCrossProjectRequests({target_project_id:other.id,items:[{user_id:worker.id,plan_date:date,entries:[{...work,activity_order:1}],replace_all:1}]},admin);
+    const order=data=>[...data.entries,...data.cross_project_entries].filter(row=>row.user_id===worker.id).sort((a,b)=>a.activity_order-b.activity_order).map(row=>row.transport_mode==='transport_only'?'T':row.project_id);
+    assert.deepEqual(order(repository.planner(date,date,admin)),[1,other.id,'T']);
+    const saved=repository.savePlannerDay({user_id:worker.id,plan_date:date,entries:[{...transport,activity_order:0},{...work,activity_order:2}]},admin);
+    assert.deepEqual(order(repository.planner(date,date,admin)),['T',other.id,1]);
+    repository.restorePlannerDayChange(saved.undo_history_id,admin);
+    assert.deepEqual(order(repository.planner(date,date,admin)),[1,other.id,'T']);
+    const raw=repository.createPlannerRawPlan({name:'Explicit order',from_date:date,to_date:date},admin);
+    assert.deepEqual(order(repository.plannerRawData(raw.id,date,date,admin)),[1,other.id,'T']);
+    repository.savePlannerRawDay(raw.id,{user_id:worker.id,plan_date:date,entries:[{...transport,activity_order:0},{...work,activity_order:1}]},admin);
+    repository.savePlannerRawDay(raw.id,{target_project_id:other.id,user_id:worker.id,plan_date:date,entries:[{...work,activity_order:2}]},admin);
+    assert.deepEqual(order(repository.plannerRawData(raw.id,date,date,admin)),['T',1,other.id]);
+    repository.publishPlannerRawPlan(raw.id,{notify_users:0},admin);
+    assert.deepEqual(order(repository.planner(date,date,admin)),['T',1,other.id]);
+    const snapshot=repository.createPlannerSnapshot({year:2033,quarter:1,name:'Explicit order'},admin);
+    repository.savePlannerDay({user_id:worker.id,plan_date:date,entries:[{...work,activity_order:0},{...transport,activity_order:3}]},admin);
+    repository.restorePlannerSnapshot(snapshot.id,{from:date,to:date},admin);
+    assert.deepEqual(order(repository.planner(date,date,admin)),['T',1,other.id]);
+    repository.checkinPlanner(admin);
+    const before=repository.planner(date,date,admin);
+    const entry=before.entries.find(row=>row.user_id===worker.id);
+    for(const copy of [0,1]){
+      repository.movePlannerEntry({entry_id:entry.id,target_user_id:worker.id,target_date:date,copy},admin);
+      repository.movePlannerDay({source_user_id:worker.id,source_date:date,target_user_id:worker.id,target_date:date,copy},admin);
+    }
+    const after=repository.planner(date,date,admin);
+    assert.equal(Boolean(after.planner_lock),false,'same-place drops must not acquire the project lock');
+    assert.deepEqual(after.history_counts,before.history_counts);assert.deepEqual(after.information_queue,before.information_queue);
+    assert.deepEqual(after.entries,before.entries);
+    repository.close();repository=openDatabase(temporary.path);
+    assert.deepEqual(order(repository.planner(date,date,admin)),['T',1,other.id],'a restart does not reset the saved order');
+  }finally{repository.close();rmSync(temporary.directory,{recursive:true,force:true});}
+});
+
 test('Planner sums flexible project allocations in production and RAW, independently of transport and configured defaults', () => {
   const temporary=temporaryDatabase();const repository=openDatabase(temporary.path);
   try{
@@ -560,6 +604,7 @@ test('planner transport migration removes the legacy duration cap and area metad
   `);
   legacy.prepare("DELETE FROM schema_migrations WHERE id='055-planner-transport-minute-precision'").run();
   legacy.prepare("DELETE FROM schema_migrations WHERE id='056-planner-manpower-scope'").run();
+  legacy.prepare("DELETE FROM schema_migrations WHERE id='068-planner-activity-order'").run();
   legacy.close();
 
   try {

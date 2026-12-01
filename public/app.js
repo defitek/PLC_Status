@@ -281,9 +281,13 @@ function projectColorStyle(value) {
 function plannerChipEntryIds(chip) {
   return String(chip?.dataset.entryIds || chip?.dataset.entryId || '').split(',').map(Number).filter(Boolean);
 }
+function plannerActivityCompare(left, right) {
+  return Number(left.activity_order || 0)-Number(right.activity_order || 0) || Math.abs(Number(left.id || 0))-Math.abs(Number(right.id || 0));
+}
+
 function plannerDisplayEntries(entries = [], simplified = false) {
   const display = []; const workGroups = new Map();
-  for (const entry of entries) {
+  for (const entry of [...entries].sort(plannerActivityCompare)) {
     const transport = entry.activity_type === 'transport' || entry.transport_mode === 'transport_only';
     if (transport) {
       display.push({ ...entry, merged_entry_ids: [Number(entry.id)], merged_entries: [entry], display_area_label: '' });
@@ -2294,8 +2298,8 @@ function plannerChangeValue(value){
   if(value===null||value===undefined||value==='')return '—';
   if(typeof value!=='object')return String(value);
   if(Array.isArray(value))return value.map(plannerChangeValue).join(' · ');
-  const labels={work_mode:'Tryb',shift:'Zmiana',note:'Komentarz',duration_hours:'Czas transportu (h)',allocated_hours:'Godziny',absence_type:'Nieobecność',project_code:'Projekt',area_name:'Obszar',area:'Obszar',vehicle:'Auto',count_in_manpower:'Manpower',actual_hours_adjustment:'Korekta godzin pracy',overtime_raw_adjustment:'Korekta nadgodzin',overtime_weighted_adjustment:'Korekta nadgodzin z mnożnikiem',work_start_time:'Praca od',work_end_time:'Praca do',overtime_raw_balance_override:'Saldo nadgodzin',overtime_weighted_balance_override:'Saldo z mnożnikiem'};
-  return Object.entries(value).filter(([key,item])=>labels[key]&&!['duration_hours','allocated_hours','count_in_manpower'].includes(key)&&!(key==='vehicle'&&value.activity_type==='work')&&item!==null&&item!==undefined&&item!=='').map(([key,item])=>`${labels[key]}: ${item==='online'?'Online':item==='offline'?'Offline':item==='vacation'?'Urlop':item==='time_off'?'Wolne':plannerChangeValue(item)}`).join(' · ')||'Zmiana wpisu planu';
+  const labels={work_mode:'Tryb',shift:'Zmiana',note:'Komentarz',duration_hours:'Czas transportu (h)',allocated_hours:'Godziny',activity_order:'Kolejność aktywności',absence_type:'Nieobecność',project_code:'Projekt',area_name:'Obszar',area:'Obszar',vehicle:'Auto',count_in_manpower:'Manpower',actual_hours_adjustment:'Korekta godzin pracy',overtime_raw_adjustment:'Korekta nadgodzin',overtime_weighted_adjustment:'Korekta nadgodzin z mnożnikiem',work_start_time:'Praca od',work_end_time:'Praca do',overtime_raw_balance_override:'Saldo nadgodzin',overtime_weighted_balance_override:'Saldo z mnożnikiem'};
+  return Object.entries(value).filter(([key,item])=>labels[key]&&!['duration_hours','allocated_hours','count_in_manpower'].includes(key)&&!(key==='vehicle'&&value.activity_type==='work')&&item!==null&&item!==undefined&&item!=='').map(([key,item])=>`${labels[key]}: ${key==='activity_order'?Number(item)+1:item==='online'?'Online':item==='offline'?'Offline':item==='vacation'?'Urlop':item==='time_off'?'Wolne':plannerChangeValue(item)}`).join(' · ')||'Zmiana wpisu planu';
 }
 
 async function publishPlannerRawPlan() {
@@ -2428,7 +2432,7 @@ function plannerFilterBar(data) {
     const selected=new Set((state.plannerFilters[key]||[]).map(String));
     return `<details class="multi-user-select planner-filter-picker" data-planner-filter="${key}"><summary>${escapeHtml(selected.size?`${label} · ${selected.size}`:label)}</summary><div class="mentions assignee-grid">${key==='users'?'<input class="multi-choice-search" type="search" placeholder="Szukaj osoby…">':''}${options.map(option=>`<label class="mention"><input type="checkbox" data-planner-filter-option value="${escapeHtml(option.value)}" ${(!selected.size||selected.has(String(option.value)))?'checked':''}><span>${escapeHtml(option.label)}</span></label>`).join('')||'<p class="sub">Brak dostępnych opcji</p>'}<footer><button type="button" class="mini" data-planner-filter-all>Zaznacz wszystkie</button><button type="button" class="mini" data-planner-filter-reset>Odznacz wszystkie</button><button type="button" class="primary" data-planner-filter-apply>Zastosuj</button></footer></div></details>`;
   };
-  return `<section class="planner-filter-bar"><header><b>Filtry widoku</b><small>Wewnątrz kategorii działa LUB, pomiędzy kategoriami ORAZ.</small></header><div>${picker('users','Pracownicy',(data.users||[]).map(user=>({value:user.id,label:user.display_name})))}${picker('projects','Projekty',projects.map(project=>({value:project.id,label:project.planner_short_code||project.code})))}${picker('modes','Tryb',[{value:'online',label:'ON'},{value:'offline',label:'OFF'}])}${picker('shifts','Zmiana',[{value:'Dzień',label:'Dzień'},{value:'Noc',label:'Noc'}])}${picker('activities','Aktywność',[{value:'work',label:'Praca'},{value:'transport',label:'Transport'},{value:'vacation',label:'Urlop'},{value:'time_off',label:'Wolne'}])}<button type="button" class="mini planner-filter-clear-all" id="planner-filter-clear">Wyczyść wszystkie filtry</button></div></section>`;
+  return `<section class="planner-filter-bar"><header><span><b>Filtry widoku</b><small>Wewnątrz kategorii działa LUB, pomiędzy kategoriami ORAZ.</small></span><button type="button" class="mini planner-filter-clear-all" id="planner-filter-clear">Wyczyść wszystkie filtry</button></header><div>${picker('users','Pracownicy',(data.users||[]).map(user=>({value:user.id,label:user.display_name})))}${picker('projects','Projekty',projects.map(project=>({value:project.id,label:project.planner_short_code||project.code})))}${picker('modes','Tryb',[{value:'online',label:'ON'},{value:'offline',label:'OFF'}])}${picker('shifts','Zmiana',[{value:'Dzień',label:'Dzień'},{value:'Noc',label:'Noc'}])}${picker('activities','Aktywność',[{value:'work',label:'Praca'},{value:'transport',label:'Transport'},{value:'vacation',label:'Urlop'},{value:'time_off',label:'Wolne'}])}</div></section>`;
 }
 
 function planRangeControls(prefix,from,to){
@@ -2808,10 +2812,10 @@ function formatPlannerTransportDuration(value) {
   return [hours ? `${hours} h` : '', minutes ? `${minutes} min` : ''].filter(Boolean).join(' ');
 }
 
-function plannerEntryPayload(entry) {
+function plannerEntryPayload(entry, fallbackOrder = 0) {
   const activity = entry.activity_type || (entry.transport_mode === 'transport_only' ? 'transport' : 'work');
   const durationMinutes = activity === 'transport' ? plannerTransportMinutes(entry.duration_hours) || plannerDefaultTransportMinutes() : 0;
-  return { controller_group_id: activity === 'work' ? Number(entry.controller_group_id) || null : null, activity_type: activity, work_mode: activity === 'work' ? (entry.work_mode || 'online') : 'offline', shift: activity === 'work' ? entry.shift || 'Dzień' : 'Dzień', transport_mode: activity === 'transport' ? 'transport_only' : 'none', duration_hours: activity === 'transport' ? durationMinutes / 60 : 0, allocated_hours: activity === 'work' && entry.allocated_hours !== '' && entry.allocated_hours !== null && entry.allocated_hours !== undefined ? Number(entry.allocated_hours) : null, count_in_manpower: activity === 'work' && Number(entry.count_in_manpower) === 0 ? 0 : 1, vehicle_id: activity === 'transport' ? Number(entry.vehicle_id) || null : null, allow_without_area: activity === 'work' && !entry.controller_group_id ? 1 : 0, note: entry.note || '' };
+  return { activity_order: Number(entry.activity_order ?? fallbackOrder), controller_group_id: activity === 'work' ? Number(entry.controller_group_id) || null : null, activity_type: activity, work_mode: activity === 'work' ? (entry.work_mode || 'online') : 'offline', shift: activity === 'work' ? entry.shift || 'Dzień' : 'Dzień', transport_mode: activity === 'transport' ? 'transport_only' : 'none', duration_hours: activity === 'transport' ? durationMinutes / 60 : 0, allocated_hours: activity === 'work' && entry.allocated_hours !== '' && entry.allocated_hours !== null && entry.allocated_hours !== undefined ? Number(entry.allocated_hours) : null, count_in_manpower: activity === 'work' && Number(entry.count_in_manpower) === 0 ? 0 : 1, vehicle_id: activity === 'transport' ? Number(entry.vehicle_id) || null : null, allow_without_area: activity === 'work' && !entry.controller_group_id ? 1 : 0, note: entry.note || '' };
 }
 
 function uniquePlannerEntries(entries) {
@@ -2820,7 +2824,7 @@ function uniquePlannerEntries(entries) {
 }
 
 function plannerWorkSignature(entries) {
-  return JSON.stringify(uniquePlannerEntries(entries).filter(entry => entry.activity_type === 'work').map(entry => ({ controller_group_id: entry.controller_group_id || null, work_mode: entry.work_mode, shift: entry.shift, count_in_manpower: entry.count_in_manpower, note: entry.note || '' })).sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right))));
+  return JSON.stringify(uniquePlannerEntries(entries).filter(entry => entry.activity_type === 'work').map(entry => ({ controller_group_id: entry.controller_group_id || null, work_mode: entry.work_mode, shift: entry.shift, count_in_manpower: entry.count_in_manpower, allocated_hours: entry.allocated_hours ?? null, activity_order: Number(entry.activity_order || 0), note: entry.note || '' })).sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right))));
 }
 
 async function saveForeignPlannerDay(projectId, userId, date, entries, originalEntries = plannerProjectDayEntries(projectId, userId, date)) {
@@ -3221,15 +3225,12 @@ function plannerCombinedChip(user, date, entries, editable) {
   if (!entries.length) return '';
   const projects = entries.filter(entry => entry.activity_type !== 'transport' && entry.transport_mode !== 'transport_only').slice(0, 3);
   const transports = entries.filter(entry => entry.activity_type === 'transport' || entry.transport_mode === 'transport_only');
-  const earlier=allPlannerEntries().filter(entry=>Number(entry.user_id)===Number(user.id)&&entry.plan_date<date);
-  const previousDate=earlier.map(entry=>entry.plan_date).sort().at(-1);
-  const previousOnline=previousDate?earlier.some(entry=>entry.plan_date===previousDate&&entry.transport_mode!=='transport_only'&&entry.work_mode==='online'):(state.planner?.previous_activity||[]).some(entry=>Number(entry.user_id)===Number(user.id)&&entry.work_mode==='online'&&entry.transport_mode!=='transport_only');
-  const transportSegments = transports.slice(0, 1).map(entry => ({ type: 'transport', entry, label: entry.transport_code || 'T' }));
+  const transportSegments = transports.map(entry => ({ type: 'transport', entry, label: entry.transport_code || 'T' }));
   const projectSegments = projects.map(entry => {
     const grouped=entry.merged_entries?.length?entry.merged_entries:[entry];
     return { type: 'project', entry, label: entry.project_short_code || entry.project_code || state.me.current_project?.planner_short_code || state.me.current_project?.code || 'PRJ', offline:grouped.some(item=>item.work_mode==='offline'), night:grouped.some(item=>item.shift==='Noc') };
   });
-  const segments = previousOnline ? [...projectSegments, ...transportSegments] : [...transportSegments, ...projectSegments];
+  const segments = [...projectSegments, ...transportSegments].sort((left,right)=>plannerActivityCompare(left.entry,right.entry));
   const entryIds = entries.flatMap(entry => entry.merged_entry_ids || [entry.id]).map(Number).filter(Boolean);
   const selected = entryIds.length && entryIds.every(id => state.plannerEntrySelection.has(id));
   const notes = [...new Set(entries.flatMap(entry => entry.display_notes || [entry.note]).filter(Boolean))];
@@ -3267,10 +3268,7 @@ function plannerCell(user, date, entries, work, absence, timeDetail, holiday, sh
   const editable = canCoordinate() && !rawOutsideRange && (!lock||Number(lock.locked_by)===Number(state.me.id)) && !sharedLock && (Number(user.planner_enabled) || date === today());
   const cellKey = plannerSelectionKey(user.id, date);
   const expanded = state.plannerExpandedCells.has(cellKey);
-  const sortedEntries = plannerDisplayEntries(entries, !detailed).sort((left, right) => {
-    const rank = entry => entry.activity_type === 'transport' || entry.transport_mode === 'transport_only' ? 1 : entry.controller_group_id ? 3 : 2;
-    return rank(left) - rank(right) || controllerHierarchyOrder(left) - controllerHierarchyOrder(right) || String(left.area_path || left.area_name || '').localeCompare(String(right.area_path || right.area_name || ''), 'pl', { numeric: true });
-  });
+  const sortedEntries = plannerDisplayEntries(entries, !detailed).sort(plannerActivityCompare);
   const visibleEntryLimit = Math.max(0, 3 - Number(Boolean(absence)));
   let overlapPlaced = false;
   const detailedChips = sortedEntries.map((entry, entryIndex) => {
@@ -3333,6 +3331,7 @@ async function dropPlannerEntry(event, cell) {
   const rawDay = event.dataTransfer.getData('text/planner-day');
   if (rawDay || state.plannerDragDay) {
     const source = rawDay ? JSON.parse(rawDay) : state.plannerDragDay;
+    if(Number(source.userId)===Number(cell.dataset.userId)&&source.date===cell.dataset.date)return;
     try {
       const copy = event.ctrlKey || event.altKey; const targetUserId = Number(cell.dataset.userId); const targetDate = cell.dataset.date;
       if (state.plannerRawPlanId) {
@@ -3347,6 +3346,8 @@ async function dropPlannerEntry(event, cell) {
   }
   const entryId = Number(event.dataTransfer.getData('text/planner-entry') || state.plannerDragEntry);
   if (!entryId) return;
+  const draggedEntry=allPlannerEntries().find(entry=>Number(entry.id)===entryId);
+  if(draggedEntry&&Number(draggedEntry.user_id)===Number(cell.dataset.userId)&&draggedEntry.plan_date===cell.dataset.date)return;
   try {
     const copy = event.ctrlKey || event.altKey;
     const entryIds = new Set(state.plannerEntrySelection.has(entryId) ? [...state.plannerEntrySelection] : [entryId]);
@@ -3375,6 +3376,7 @@ async function dropPlannerEntry(event, cell) {
       const target = ensurePlan(group.projectId, targetUserId, targetDate);
       target.entries.push(...group.entries);
     }
+    if(!plans.size)return;
     for (const plan of plans.values()) await savePlannerProjectDay(plan.projectId, plan.userId, plan.date, plan.entries, plan.original);
     const label = entries.length === 1 ? 'aktywność' : `${entries.length} aktywności`;
     clearPlannerSelections(false);
@@ -3415,7 +3417,7 @@ function plannerAreaPicker(selectedIds = [], projectId = Number(state.me.current
 function plannerEditorEntries(entries) {
   const grouped = [];
   const workGroups = new Map();
-  (entries || []).forEach(entry => {
+  [...(entries || [])].sort(plannerActivityCompare).forEach(entry => {
     const activity = entry.activity_type || (entry.transport_mode === 'transport_only' ? 'transport' : 'work');
     if (activity === 'transport') { grouped.push({ ...entry, activity_type: 'transport' }); return; }
     const scopeKind = entry.controller_group_id ? 'areas' : 'none';
@@ -3482,6 +3484,15 @@ function updatePlannerAreaPicker(details) {
   details.querySelector('summary').textContent = names.length ? `${names.length} · ${names.join(', ')}` : details.dataset.emptyLabel;
 }
 
+function plannerEntryActions(activity) {
+  return `<span class="planner-entry-actions"><button type="button" class="mini" data-plan-move="-1" aria-label="Przesuń aktywność w górę" title="W górę">↑</button><button type="button" class="mini" data-plan-move="1" aria-label="Przesuń aktywność w dół" title="W dół">↓</button><button type="button" class="mini remove-plan-entry" aria-label="Usuń ${activity==='transport'?'transport':'pracę'}" title="Usuń">×</button></span>`;
+}
+
+function updatePlannerEntryMoves() {
+  const rows=$$('#planner-entry-list .planner-entry-row');
+  rows.forEach((row,index)=>row.querySelectorAll('[data-plan-move]').forEach(button=>button.disabled=Number(button.dataset.planMove)<0?index===0:index===rows.length-1));
+}
+
 function plannerEntryRow(entry = {}) {
   const projectId = Number(entry.project_id || state.plannerCell?.targetProjectId || state.me.current_project?.id || 0);
   const project = plannerProjectConfig(projectId);
@@ -3489,9 +3500,9 @@ function plannerEntryRow(entry = {}) {
   const transport = activity === 'transport';
   const selectedAreas = Array.isArray(entry.controller_group_ids) ? entry.controller_group_ids : entry.controller_group_id ? [entry.controller_group_id] : [];
   const areaNotes = escapeHtml(JSON.stringify(entry.area_notes || {}));
-  if(transport)return `<div class="planner-entry-row transport-entry" data-plan-activity="transport" data-plan-entry-id="${entry.id||''}"><select data-plan-vehicle aria-label="Auto lub transport">${selectOptions(plannerVehicleOptions(projectId),entry.vehicle_id||'',null)}</select><span class="planner-entry-mode">${plannerTransportDurationFields(entry.duration_hours)}</span><input data-plan-note value="${escapeHtml(entry.note||'')}" placeholder="Komentarz transportu" aria-label="Komentarz"><button type="button" class="mini remove-plan-entry" aria-label="Usuń transport">×</button></div>`;
+  if(transport)return `<div class="planner-entry-row transport-entry" data-plan-activity="transport" data-plan-entry-id="${entry.id||''}"><select data-plan-vehicle aria-label="Auto lub transport">${selectOptions(plannerVehicleOptions(projectId),entry.vehicle_id||'',null)}</select><span class="planner-entry-mode">${plannerTransportDurationFields(entry.duration_hours)}</span><input data-plan-note value="${escapeHtml(entry.note||'')}" placeholder="Komentarz transportu" aria-label="Komentarz">${plannerEntryActions('transport')}</div>`;
   const automatic=entry.allocated_hours===null||entry.allocated_hours===undefined;
-  return `<div class="planner-entry-row work-entry" data-plan-activity="work" data-plan-entry-id="${entry.id||''}" data-project-id="${projectId}" data-allocation-auto="${automatic?'1':'0'}" data-area-notes="${areaNotes}">${plannerProjectPicker(projectId,state.plannerCell?.userId)}<div class="planner-area-picker">${plannerAreaPicker(selectedAreas,projectId)}</div><select data-plan-shift aria-label="Zmiana">${selectOptions(project?.shifts?.length?project.shifts:options('shift'),entry.shift||'Dzień',null)}</select><select data-plan-mode aria-label="Tryb pracy">${selectOptions([{value:'online',label:'Online'},{value:'offline',label:'Offline'}],entry.work_mode||'online',null)}</select>${plannerAllocationFields(entry.allocated_hours,automatic)}<label class="planner-manpower-toggle" title="Zaznaczenie pola oznacza, że pracownik będzie wliczany do manpoweru danego dnia"><input type="checkbox" data-plan-manpower aria-label="Uwzględnij w manpowerze" ${Number(entry.count_in_manpower)===0?'':'checked'}></label><input data-plan-note value="${escapeHtml(entry.note||'')}" placeholder="${selectedAreas.length?'Komentarz wspólny':'Komentarz'}" aria-label="Komentarz"><button type="button" class="mini remove-plan-entry" aria-label="Usuń pracę">×</button><div class="planner-area-comments" ${selectedAreas.length?'':'hidden'}></div></div>`;
+  return `<div class="planner-entry-row work-entry" data-plan-activity="work" data-plan-entry-id="${entry.id||''}" data-project-id="${projectId}" data-allocation-auto="${automatic?'1':'0'}" data-area-notes="${areaNotes}">${plannerProjectPicker(projectId,state.plannerCell?.userId)}<div class="planner-area-picker">${plannerAreaPicker(selectedAreas,projectId)}</div><select data-plan-shift aria-label="Zmiana">${selectOptions(project?.shifts?.length?project.shifts:options('shift'),entry.shift||'Dzień',null)}</select><select data-plan-mode aria-label="Tryb pracy">${selectOptions([{value:'online',label:'Online'},{value:'offline',label:'Offline'}],entry.work_mode||'online',null)}</select>${plannerAllocationFields(entry.allocated_hours,automatic)}<label class="planner-manpower-toggle" title="Zaznaczenie pola oznacza, że pracownik będzie wliczany do manpoweru danego dnia"><input type="checkbox" data-plan-manpower aria-label="Uwzględnij w manpowerze" ${Number(entry.count_in_manpower)===0?'':'checked'}></label><input data-plan-note value="${escapeHtml(entry.note||'')}" placeholder="${selectedAreas.length?'Komentarz wspólny':'Komentarz'}" aria-label="Komentarz">${plannerEntryActions('work')}<div class="planner-area-comments" ${selectedAreas.length?'':'hidden'}></div></div>`;
 }
 
 function syncPlannerAreaComments(row) {
@@ -3510,7 +3521,14 @@ function plannerTransportDurationFields(durationHours = null) {
 }
 
 function bindPlannerEntryRows() {
-  $$('.remove-plan-entry').forEach(button => button.onclick = () => {button.closest('.planner-entry-row').remove();rebalancePlannerAutoAllocations();});
+  $$('[data-plan-move]').forEach(button=>button.onclick=()=>{
+    const row=button.closest('.planner-entry-row');const previous=Number(button.dataset.planMove)<0;
+    const sibling=previous?row.previousElementSibling:row.nextElementSibling;
+    if(sibling)previous?sibling.before(row):sibling.after(row);
+    updatePlannerEntryMoves();
+  });
+  updatePlannerEntryMoves();
+  $$('.remove-plan-entry').forEach(button => button.onclick = () => {button.closest('.planner-entry-row').remove();rebalancePlannerAutoAllocations();updatePlannerEntryMoves();});
   $$('[data-plan-project]').forEach(select=>select.onchange=()=>{const row=select.closest('.planner-entry-row');const projectId=Number(select.value);row.dataset.projectId=String(projectId);row.querySelector('.planner-area-picker').innerHTML=plannerAreaPicker([],projectId);const project=plannerProjectConfig(projectId);row.querySelector('[data-plan-shift]').innerHTML=selectOptions(project?.shifts?.length?project.shifts:options('shift'),'Dzień',null);row.dataset.areaNotes='{}';bindPlannerEntryRows();});
   $$('[data-plan-mode]').forEach(select=>select.onchange=()=>rebalancePlannerAutoAllocations());
   $$('[data-plan-allocated-hours],[data-plan-allocated-minutes]').forEach(input=>input.oninput=()=>{input.closest('.planner-entry-row').dataset.allocationAuto='0';});
@@ -3571,6 +3589,7 @@ function updatePlannerDayKind() {
   $('#planner-entry-add-work').disabled = !work;
   $('#planner-entry-add-transport').disabled = !work;
   $('#planner-absence-note').disabled = work;
+  if(work)updatePlannerEntryMoves();
 }
 
 function validatePlannerAllocatedHours() {
@@ -3585,11 +3604,11 @@ async function savePlannerCell(event) {
   event.preventDefault(); if (!state.plannerCell) return;
   const absenceType = $('#planner-day-kind').value === 'work' ? '' : $('#planner-day-kind').value;
   if (!absenceType&&!validatePlannerAllocatedHours()) return;
-  const entries = absenceType ? [] : $$('#planner-entry-list .planner-entry-row').flatMap(row => {
+  const entries = absenceType ? [] : $$('#planner-entry-list .planner-entry-row').flatMap((row, activityOrder) => {
     const activity = row.dataset.planActivity; const transport = activity === 'transport';
     const projectId=transport?Number(state.me.current_project?.id||0):Number(row.querySelector('[data-plan-project]').value);
     const allocatedHours=transport?null:plannerAllocationMinutes(row)/60;
-    const common = { id: Number(row.dataset.planEntryId) || null, project_id:projectId, activity_type: activity, work_mode: transport ? 'offline' : row.querySelector('[data-plan-mode]').value, shift: transport ? 'Dzień' : row.querySelector('[data-plan-shift]').value, transport_mode: transport ? 'transport_only' : 'none', duration_hours: transport ? plannerTransportHoursFromParts(row.querySelector('[data-plan-duration-hours]').value, row.querySelector('[data-plan-duration-minutes]').value) : 0, allocated_hours:allocatedHours, count_in_manpower: !transport && row.querySelector('[data-plan-manpower]').checked ? 1 : 0, vehicle_id: transport ? Number(row.querySelector('[data-plan-vehicle]').value) || null : null, note: row.querySelector('[data-plan-note]').value };
+    const common = { activity_order: activityOrder, id: Number(row.dataset.planEntryId) || null, project_id:projectId, activity_type: activity, work_mode: transport ? 'offline' : row.querySelector('[data-plan-mode]').value, shift: transport ? 'Dzień' : row.querySelector('[data-plan-shift]').value, transport_mode: transport ? 'transport_only' : 'none', duration_hours: transport ? plannerTransportHoursFromParts(row.querySelector('[data-plan-duration-hours]').value, row.querySelector('[data-plan-duration-minutes]').value) : 0, allocated_hours:allocatedHours, count_in_manpower: !transport && row.querySelector('[data-plan-manpower]').checked ? 1 : 0, vehicle_id: transport ? Number(row.querySelector('[data-plan-vehicle]').value) || null : null, note: row.querySelector('[data-plan-note]').value };
     if (transport) return [{ ...common, controller_group_id: null }];
     const selectedAreaIds = [...row.querySelectorAll('[data-plan-area]:checked')].map(input => Number(input.value)).filter(Boolean);
     return (selectedAreaIds.length ? selectedAreaIds : [null]).map(controllerGroupId => ({ ...common, id: null, controller_group_id: controllerGroupId, allow_without_area: controllerGroupId ? 0 : 1, note: controllerGroupId ? (row.querySelector(`[data-plan-area-note="${controllerGroupId}"]`)?.value || common.note) : common.note }));
@@ -6171,7 +6190,7 @@ function configPanelDefinition(key) {
     users: ['Użytkownicy projektu', `<section class="config-panel-body">${users}</section>`],
     global_users: ['Konta użytkowników', globalUsers],
     announcements: ['Informator · etykiety i ważność', announcementConfig],
-    planner: ['Planner · konfiguracja', plannerConfig],
+    planner: ['Auta transportowe', plannerConfig],
     planner_global: ['Globalne ustawienia czasu pracy', plannerGlobalConfig],
     dictionaries: ['Słowniki projektu', `<section class="config-panel-body config-dictionaries">${dictionaries}</section>`],
     completion_requirements: ['Zapotrzebowanie', `<section class="config-panel-body"><p class="sub">Ta lista jest dostępna jako wielokrotny wybór w Statusie, Zadaniach i Otwartych punktach.</p>${(state.config.requirements || []).map((item, index, items) => `<div class="settings-row">${canEdit ? orderControls('completion_requirements', items, index) : ''}<span><b>${escapeHtml(item.name)}</b><small class="sub">${escapeHtml(item.description || 'Bez opisu')}</small></span>${canEdit ? `<button class="mini edit-requirement-config" data-id="${item.id}">Edytuj</button>` : ''}${admin ? `<button class="mini delete-requirement-config" data-id="${item.id}">Usuń</button>` : ''}</div>`).join('') || '<div class="empty compact-empty">Nie zdefiniowano jeszcze zapotrzebowania.</div>'}${canEdit ? '<button class="secondary" id="new-requirement-config">+ Dodaj pozycję</button>' : ''}</section>`],
@@ -6211,6 +6230,7 @@ function refreshConfigPanel() {
   const dialog = $('#config-full-dialog'); const [title, html] = configPanelDefinition(state.configPanel);
   const globalPanels = new Set(['projects', 'global_users', 'planner_global', 'planner', 'security']);
   const scope = globalPanels.has(state.configPanel) ? 'global' : 'project';
+  dialog.dataset.panel = state.configPanel;
   dialog.dataset.refreshing = '1';
   $('#config-full-title').innerHTML = `<span class="config-scope-badge ${scope}">${scope === 'global' ? 'GLOBALNE' : 'PROJEKT'}</span>${escapeHtml(title)}`;
   $('#config-full-content').innerHTML = html;
