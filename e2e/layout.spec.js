@@ -83,6 +83,33 @@ test.afterEach(async ({ page }) => {
   expect(page.__pageErrors || []).toEqual([]);
 });
 
+test('konfigurator pokazuje kalendarz świąt z natychmiastową podpowiedzią i uporządkowaną listę aut', async ({ page }) => {
+  await page.evaluate(async()=>{
+    const response=await fetch('/api/planner/holidays',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({holiday_date:'2034-12-25',name:'Święto testowe kalendarza'})});
+    if(!response.ok)throw new Error((await response.json()).error);
+  });
+  await page.reload();await openView(page,'settings');
+  await page.locator('[data-config-panel="planner_global"]').click();
+  await page.locator('.holiday-calendar>summary').click();
+  await page.locator('.holiday-calendar input[type="month"]').fill('2034-12');
+  const holiday=page.locator('[data-holiday-date="2034-12-25"]');
+  await expect(holiday).toHaveClass(/is-holiday/);
+  await holiday.focus();
+  await expect(page.locator('.holiday-calendar-tooltip')).toBeVisible();
+  await expect(page.locator('.holiday-calendar-tooltip')).toContainText('Święto testowe kalendarza');
+  await page.locator('[data-holiday-date="2034-12-26"]').focus();
+  await expect(page.locator('.holiday-calendar-tooltip')).toBeHidden();
+  await page.locator('[data-holiday-shift="1"]').click();
+  await expect(page.locator('.holiday-calendar input[type="month"]')).toHaveValue('2035-01');
+  await expectViewportContained(page);
+  await page.locator('#config-full-close').click();
+  await page.locator('[data-config-panel="planner"]').click();
+  await expect(page.locator('.vehicle-config-toolbar #new-planner-vehicle')).toBeVisible();
+  await expect(page.locator('.vehicle-config-columns')).toContainText('Rejestracja');
+  expect(await page.locator('#config-full-dialog').evaluate(dialog=>dialog.getBoundingClientRect().width)).toBeLessThanOrEqual(480);
+  await expectViewportContained(page);
+});
+
 test('uproszczona nawigacja łączy pracę, plan i komunikację', async ({ page }) => {
   const navigation = page.locator('#nav button[data-view]');
   await expect(navigation).toHaveCount(7);

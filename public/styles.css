@@ -2139,7 +2139,16 @@ input:is([type=checkbox],[type=radio]) { accent-color:var(--blue); cursor:pointe
   .planner-filter-bar>header small { display:none; }
 }
 
-#config-full-dialog[data-panel="planner"] { width:min(580px,calc(100% - 24px)); }
+#config-full-dialog[data-panel="planner"] { width:min(480px,calc(100% - 24px)); }
+.vehicle-config-toolbar { display:flex; gap:8px; align-items:center; justify-content:space-between; margin-bottom:10px; }
+.vehicle-config-toolbar>button { flex:0 0 auto; margin:0; }
+.vehicle-config-columns,.vehicle-config-row { display:grid; grid-template-columns:55px minmax(0,1fr) auto; gap:8px; align-items:center; padding:7px 4px; }
+.vehicle-config-columns { color:var(--muted); font-size:9px; border-bottom:1px solid var(--line); }
+.vehicle-config-row { border-bottom:1px solid var(--line); font-size:11px; }
+.vehicle-config-row>b,.vehicle-config-row>span { min-width:0; overflow-wrap:anywhere; }
+.vehicle-config-row>div { display:flex; gap:4px; }
+.vehicle-config-columns>span:last-child { min-width:105px; text-align:right; }
+.vehicle-config-note { margin:10px 0 0; }
 #config-full-dialog[data-panel="planner"] .config-full-content { min-height:0; padding:6px; }
 #config-full-dialog[data-panel="planner"] .planner-config-grid { display:block; padding:0; }
 #config-full-dialog[data-panel="planner"] .config-subsection { padding:6px; border:0; }
@@ -2176,6 +2185,18 @@ input:is([type=checkbox],[type=radio]) { accent-color:var(--blue); cursor:pointe
 .shared-plan-range input { width:125px; min-height:30px; padding:6px; }
 @media(max-width:760px) { .workspace-view-switch { flex-wrap:wrap; max-width:100%; }.workspace-tabs .shared-plan-range { flex-basis:100%; padding:6px 0 0; border-left:0; border-top:1px solid var(--line); } }
 .shared-plan-range button { min-height:30px; }
+.holiday-calendar { margin:8px 0; border:1px solid var(--line); border-radius:7px; background:var(--surface); }
+.holiday-calendar>summary { padding:8px; cursor:pointer; font-size:11px; }
+.holiday-calendar-content { padding:8px; }
+.holiday-calendar-nav { display:flex; align-items:center; justify-content:space-between; gap:6px; margin-bottom:8px; }
+.holiday-calendar-nav input { min-width:0; max-width:180px; }
+.holiday-calendar-grid { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:3px; }
+.holiday-calendar-grid>b { text-align:center; font-size:9px; color:var(--muted); padding:4px 0; }
+.holiday-calendar-day { display:grid; place-items:center; min-width:0; min-height:30px; padding:3px; color:var(--text); background:var(--panel-alt); border:1px solid transparent; border-radius:4px; font-size:10px; }
+.holiday-calendar-day.is-holiday { color:var(--red); background:var(--red-soft); border-color:var(--red); font-weight:650; }
+.holiday-calendar-legend { display:flex; gap:5px; align-items:center; margin-top:8px; color:var(--muted); }
+.holiday-calendar-legend i { width:10px; height:10px; border:1px solid var(--red); background:var(--red-soft); border-radius:2px; }
+.holiday-calendar-tooltip { white-space:normal; max-width:min(320px,calc(100vw - 16px)); }
 .calendar-command,.planner-controls-primary { gap:6px; padding:8px; align-items:center; }
 .planner-hours-chart-toolbar .hours-chart-user-filter label { display:flex; align-items:center; gap:5px; padding:4px 2px; color:var(--text); font-size:9px; }
 .hours-chart-user-filter>div { min-width:230px; width:max-content; max-width:min(360px,calc(100vw - 40px)); }
