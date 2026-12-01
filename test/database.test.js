@@ -13,6 +13,39 @@ function temporaryDatabase() {
   return { directory, path: join(directory, 'test.db') };
 }
 
+test('Planner cell paste replaces complete days, rolls back a failed set, supports undo and keeps RAW private', () => {
+  const temporary = temporaryDatabase(); const repository = openDatabase(temporary.path);
+  try {
+    const admin = repository.me(repository.authenticate('admin').id);
+    const worker = repository.saveUser(null, { username: 'paste-worker', display_name: 'Paste Worker', password: 'test-password', project_role: 'user', planner_enabled: 1 });
+    const other = repository.saveProject(null, { code: 'PASTE', name: 'Paste project', active: 1 });
+    repository.withProject(other.id, () => repository.saveUser(worker.id, { project_active: 1, project_role: 'user', planner_enabled: 1 }));
+    const work = { activity_type: 'work', allow_without_area: 1, work_mode: 'online', shift: 'Dzień', allocated_hours: 6.5 };
+    const day = date => ({ user_id: worker.id, plan_date: date, entries: [work] });
+    repository.savePlannerDay({ ...day('2034-01-03'), entries: [work, { activity_type: 'transport', duration_hours: 1.5 }] }, admin);
+    repository.createPlannerCrossProjectRequests({ target_project_id: other.id, items: [{ ...day('2034-01-04'), replace_all: 1 }] }, admin);
+    const before = repository.planner('2034-01-03', '2034-01-05', admin);
+    assert.throws(() => repository.pastePlannerCells({ items: [day('2034-01-03'), { ...day('2034-01-04'), copied_project_days: [{ project_id: 999999, entries: [work] }] }] }, admin), /nie istnieje/);
+    assert.deepEqual(repository.planner('2034-01-03', '2034-01-05', admin).entries, before.entries, 'a failed set preserves the first day and transport');
+    assert.deepEqual(repository.planner('2034-01-03', '2034-01-05', admin).cross_project_entries, before.cross_project_entries);
+    const saved = repository.pastePlannerCells({ items: [day('2034-01-03'), day('2034-01-04')] }, admin);
+    assert.equal(saved.updated, 2);
+    const after = repository.planner('2034-01-03', '2034-01-05', admin);
+    assert.equal(after.entries.filter(entry => entry.user_id === worker.id).length, 2);
+    assert.equal(after.cross_project_entries.filter(entry => entry.user_id === worker.id).length, 0, 'full-cell paste replaces foreign projects too');
+    for (const id of [...saved.undo_history_ids].reverse()) repository.restorePlannerDayChange(id, admin);
+    const restored = repository.planner('2034-01-03', '2034-01-05', admin);
+    const shape = data => [...data.entries, ...data.cross_project_entries].filter(entry => entry.user_id === worker.id).map(entry => [entry.project_id, entry.plan_date, entry.transport_mode, entry.allocated_hours, entry.duration_hours]).sort();
+    assert.deepEqual(shape(restored), shape(before));
+    const raw = repository.createPlannerRawPlan({ name: 'Paste RAW', from_date: '2034-01-03', to_date: '2034-01-04' }, admin);
+    repository.pastePlannerCells({ items: [{ ...day('2034-01-04'), entries: [], absence_type: 'vacation' }] }, admin, raw.id);
+    assert.ok(repository.plannerRawData(raw.id, '2034-01-04', '2034-01-04', admin).absences.some(item => item.user_id === worker.id));
+    assert.deepEqual(shape(repository.planner('2034-01-03', '2034-01-05', admin)), shape(before));
+    assert.throws(() => repository.pastePlannerCells({ items: [day('2034-01-03'), day('2034-01-05')] }, admin, raw.id), /zakresu planu RAW/);
+    assert.equal(repository.plannerRawData(raw.id, '2034-01-03', '2034-01-03', admin).entries.filter(entry => entry.user_id === worker.id).length, 2, 'RAW also rolls back the complete set');
+  } finally { repository.close(); rmSync(temporary.directory, { recursive: true, force: true }); }
+});
+
 test('Planner snapshots compare production without writes, restore a selected range and are scoped when deleted', () => {
   const temporary=temporaryDatabase();const repository=openDatabase(temporary.path);
   try{

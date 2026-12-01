@@ -2587,25 +2587,29 @@ function renderPlanner() {
     state.plannerSelectionAbort?.abort(); state.plannerSelectionAbort = new AbortController();
     const selectionSignal = state.plannerSelectionAbort.signal;
     document.addEventListener('pointerdown',event=>{const cell=event.target.closest?.('.planner-cell[data-editable="1"]');if(event.button===0&&cell&&!event.target.closest('input,textarea,select,button,a,[contenteditable="true"]')){cell.tabIndex=-1;cell.focus({preventScroll:true});}},{capture:true,signal:selectionSignal});
-    let rectangleStart = null; let rectangleBaseSelection = null; let selectingRectangle = false;
+    let rectangleStart = null; let rectangleBaseSelection = null; let rectangleSubtract = false; let selectingRectangle = false;
     $$('.planner-cell').forEach(cell => {
       cell.addEventListener('pointerdown', event => {
-        if (event.button !== 0 || cell.dataset.editable !== '1' || event.target.closest('.plan-chip,.absence-chip,.planner-cell-expand,[data-overlap-action]')) return;
+        if (event.button !== 0 || cell.dataset.editable !== '1' || event.target.closest('button,a,input,select,.planner-cell-expand,[data-overlap-action]')) return;
+        if (event.target.closest('.plan-chip,.absence-chip') && !event.ctrlKey && !event.metaKey && !event.shiftKey) return;
         event.preventDefault();
         const position = plannerCellGridPosition(cell);
         if ((event.ctrlKey || event.metaKey) && event.shiftKey) {
           rectangleStart = state.plannerSelectionAnchor || position; selectPlannerRectangle(rectangleStart, position); state.plannerSelectionAnchor = rectangleStart; return;
         }
         if (event.ctrlKey || event.metaKey) {
-          if (state.plannerEntrySelection.size||document.querySelector('.absence-chip.entry-selected'))clearPlannerSelections(false);
-          rectangleBaseSelection = new Set(state.plannerSelection); rectangleStart = position; state.plannerSelectionAnchor = position; selectingRectangle = true; selectPlannerRectangle(rectangleStart, position, rectangleBaseSelection); return;
+          promotePlannerTileSelection();
+          rectangleBaseSelection = new Set(state.plannerSelection); rectangleStart = position;
+          rectangleSubtract = state.plannerSelection.has(plannerSelectionKey(cell.dataset.userId, cell.dataset.date));
+          state.plannerSelectionAnchor ||= position; selectingRectangle = true;
+          selectPlannerRectangle(rectangleStart, position, rectangleBaseSelection, rectangleSubtract); return;
         }
         if (event.shiftKey) {
           rectangleStart = state.plannerSelectionAnchor || position; selectingRectangle = true; selectPlannerRectangle(rectangleStart, position); state.plannerSelectionAnchor = rectangleStart; return;
         }
         clearPlannerSelections(false); setPlannerCellSelected(cell, true); state.plannerSelectionAnchor = position;
       });
-      cell.addEventListener('pointerenter', event => { if (selectingRectangle && (event.buttons & 1) && cell.dataset.editable === '1') selectPlannerRectangle(rectangleStart, plannerCellGridPosition(cell), rectangleBaseSelection); });
+      cell.addEventListener('pointerenter', event => { if (selectingRectangle && (event.buttons & 1) && cell.dataset.editable === '1') selectPlannerRectangle(rectangleStart, plannerCellGridPosition(cell), rectangleBaseSelection, rectangleSubtract); });
       cell.addEventListener('click', event => { if (cell.dataset.editable === '1' && !event.target.closest('[data-overlap-action]')) event.preventDefault(); });
       cell.addEventListener('dblclick', event => {
         if (cell.dataset.editable !== '1' || event.target.closest('[data-overlap-action]')) return;
@@ -2623,12 +2627,12 @@ function renderPlanner() {
     document.addEventListener('pointermove', event => {
       if (!selectingRectangle || !(event.buttons & 1)) return;
       const cell = document.elementFromPoint(event.clientX, event.clientY)?.closest('.planner-cell');
-      if (cell?.dataset.editable === '1') selectPlannerRectangle(rectangleStart, plannerCellGridPosition(cell), rectangleBaseSelection);
+      if (cell?.dataset.editable === '1') selectPlannerRectangle(rectangleStart, plannerCellGridPosition(cell), rectangleBaseSelection, rectangleSubtract);
       event.preventDefault();
     }, { signal: selectionSignal });
     document.addEventListener('pointerup', () => {
       $$('[data-shift-drag-disabled]').forEach(item => { item.draggable = true; delete item.dataset.shiftDragDisabled; });
-      selectingRectangle = false; rectangleStart = null; rectangleBaseSelection = null; updatePlannerBulkCount();
+      selectingRectangle = false; rectangleStart = null; rectangleBaseSelection = null; rectangleSubtract = false; updatePlannerBulkCount();
     }, { signal: selectionSignal });
     bindPlannerBulkToolbar();
     $$('.plan-chip[draggable="true"]').forEach(chip => {
@@ -2700,7 +2704,7 @@ function plannerCellGridPosition(cell) {
   return { row: Math.floor(index / columns), column: index % columns };
 }
 
-function selectPlannerRectangle(anchor, focus, baseSelection = null) {
+function selectPlannerRectangle(anchor, focus, baseSelection = null, subtract = false) {
   if (!anchor || !focus) return;
   const top = Math.min(anchor.row, focus.row); const bottom = Math.max(anchor.row, focus.row); const left = Math.min(anchor.column, focus.column); const right = Math.max(anchor.column, focus.column);
   state.plannerSelection = new Set(baseSelection || []); state.plannerEntrySelection.clear();
@@ -2708,9 +2712,10 @@ function selectPlannerRectangle(anchor, focus, baseSelection = null) {
   $$('.planner-table tbody tr .planner-cell').forEach(cell => {
     const position = plannerCellGridPosition(cell);
     const key = plannerSelectionKey(cell.dataset.userId, cell.dataset.date);
-    const selected = cell.dataset.editable === '1' && (state.plannerSelection.has(key) || position.row >= top && position.row <= bottom && position.column >= left && position.column <= right);
+    const inside = position.row >= top && position.row <= bottom && position.column >= left && position.column <= right;
+    const selected = cell.dataset.editable === '1' && (subtract ? state.plannerSelection.has(key) && !inside : state.plannerSelection.has(key) || inside);
     cell.classList.toggle('multi-selected', selected);
-    if (selected) state.plannerSelection.add(key);
+    if (selected) state.plannerSelection.add(key); else state.plannerSelection.delete(key);
   });
   $$('.plan-chip.entry-selected,.absence-chip.entry-selected').forEach(chip => chip.classList.remove('entry-selected'));
   updatePlannerBulkCount();
@@ -2718,10 +2723,9 @@ function selectPlannerRectangle(anchor, focus, baseSelection = null) {
 
 function plannerClipboardLabel() {
   if (!state.plannerClipboard) return 'zawartość';
-  if (state.plannerClipboard.kind === 'day') return 'skopiowany dzień';
-  if (state.plannerClipboard.kind === 'days') return `${state.plannerClipboard.days?.length || 0} skopiowanych dni`;
-  if (state.plannerClipboard.kind === 'tile_days') return 'skopiowane kafelki';
-  return state.plannerClipboard.entries?.length === 1 ? 'skopiowaną aktywność' : `${state.plannerClipboard.entries?.length || 0} skopiowanych aktywności`;
+  if (state.plannerClipboard.kind === 'day') return 'skopiowaną komórkę';
+  if (state.plannerClipboard.kind === 'days') return `${state.plannerClipboard.days?.length || 0} skopiowanych komórek`;
+  return 'skopiowany kafelek';
 }
 
 function plannerBulkToolbar() {
@@ -2758,30 +2762,22 @@ function setPlannerCellSelected(cell, selected) {
 
 function selectPlannerTile(chip, event) {
   if (event.button !== 0) return;
-  event.stopPropagation();
-  const cell = chip.closest('.planner-cell'); const position = plannerCellGridPosition(cell);
-  if (event.shiftKey) {
+  if (event.ctrlKey || event.metaKey || event.shiftKey) {
     event.preventDefault(); chip.draggable = false; chip.dataset.shiftDragDisabled = '1';
-    const anchor = state.plannerChipAnchor || position;
-    clearPlannerSelections(false); state.plannerChipAnchor = anchor;
-    $$('.planner-cell[data-editable="1"]').forEach(candidate => {
-      const point = plannerCellGridPosition(candidate);
-      if (point.row >= Math.min(anchor.row, position.row) && point.row <= Math.max(anchor.row, position.row)
-        && point.column >= Math.min(anchor.column, position.column) && point.column <= Math.max(anchor.column, position.column)) {
-        candidate.querySelectorAll('.plan-chip[draggable="true"],.absence-chip[draggable="true"]').forEach(tile => setPlannerEntrySelected(tile, true));
-      }
-    });
     return;
   }
-  const additive = event.ctrlKey || event.metaKey;
-  const selected = chip.classList.contains('entry-selected');
-  if (!additive && !selected) clearPlannerSelections(false);
-  else {
-    for (const key of state.plannerSelection) if (!state.plannerAbsenceSelection?.has(key)) state.plannerSelection.delete(key);
-    $$('.planner-cell.multi-selected').forEach(item => item.classList.remove('multi-selected'));
-  }
-  setPlannerEntrySelected(chip, additive ? !selected : true);
-  if (!additive || !state.plannerChipAnchor) state.plannerChipAnchor = position;
+  event.stopPropagation();
+  clearPlannerSelections(false);
+  setPlannerEntrySelected(chip, true);
+  state.plannerSelectionAnchor = plannerCellGridPosition(chip.closest('.planner-cell'));
+}
+
+function promotePlannerTileSelection() {
+  const tile = document.querySelector('.plan-chip.entry-selected,.absence-chip.entry-selected');
+  if (!tile) return;
+  const cell = tile.closest('.planner-cell'); const anchor = state.plannerSelectionAnchor;
+  clearPlannerSelections(false); setPlannerCellSelected(cell, true);
+  state.plannerSelectionAnchor = anchor || plannerCellGridPosition(cell);
 }
 
 function setPlannerEntrySelected(chip, selected) {
@@ -2841,13 +2837,13 @@ function plannerSelectionOverlapReviews() {
 
 function updatePlannerBulkCount() {
   const absenceCount = [...(state.plannerAbsenceSelection || [])].filter(key => state.plannerSelection.has(key)).length;
-  const dayCount = state.plannerSelection.size - absenceCount; const entryCount = state.plannerEntrySelection.size + absenceCount;
+  const dayCount = state.plannerSelection.size - absenceCount; const entryCount = Number(Boolean(state.plannerEntrySelection.size || absenceCount));
   if ($('#planner-selection-count')) $('#planner-selection-count').textContent = String(dayCount);
   if ($('#planner-entry-selection-count')) $('#planner-entry-selection-count').textContent = String(entryCount);
   ['#planner-bulk-add', '#planner-bulk-transport', '#planner-bulk-time-off', '#planner-bulk-vacation'].forEach(selector => { const button = $(selector); if (button) button.disabled = !dayCount; });
   if ($('#planner-bulk-approve')) $('#planner-bulk-approve').classList.toggle('hidden', !plannerSelectionOverlapReviews().length);
   if ($('#planner-bulk-copy')) $('#planner-bulk-copy').disabled = !dayCount && !entryCount;
-  if ($('#planner-bulk-paste')) { $('#planner-bulk-paste').disabled = !dayCount || !state.plannerClipboard; $('#planner-bulk-paste').textContent = `Wklej ${plannerClipboardLabel()}`; }
+  if ($('#planner-bulk-paste')) { $('#planner-bulk-paste').disabled = (!dayCount && !entryCount) || !state.plannerClipboard; $('#planner-bulk-paste').textContent = `Wklej ${plannerClipboardLabel()}`; }
 }
 
 function plannerDefaultTransportMinutes() {
@@ -3145,63 +3141,79 @@ function editSelectedPlannerDay() {
 
 function copyPlannerSelection() {
   const entries = selectedPlannerEntries();
-  if(document.querySelector('.absence-chip.entry-selected')){
-    const targets=selectedPlannerDayTargets().sort((a,b)=>(state.planner.users||[]).findIndex(user=>Number(user.id)===a.userId)-(state.planner.users||[]).findIndex(user=>Number(user.id)===b.userId)||a.date.localeCompare(b.date));
-    state.plannerClipboard={kind:'tile_days',days:targets.map(target=>{
-      const day=plannerDaySnapshot(target.userId,target.date);
-      return day.absence_type?day:{...day,entries:day.entries.filter(entry=>state.plannerEntrySelection.has(Number(entry.id))),foreign_entries:(day.foreign_entries||[]).filter(entry=>state.plannerEntrySelection.has(Number(entry.id)))};
-    })};toast(`Skopiowano aktywności z ${targets.length} dni`);updatePlannerBulkCount();return true;
-  }
-  if (entries.length) {
+  const absenceTile = document.querySelector('.absence-chip.entry-selected');
+  if (absenceTile) {
+    const cell = absenceTile.closest('.planner-cell');
+    const day = plannerDaySnapshot(Number(cell.dataset.userId), cell.dataset.date);
+    state.plannerClipboard = { kind: 'absence', absence_type: day.absence_type, absence_note: day.absence_note };
+  } else if (entries.length) {
     state.plannerClipboard = { kind: 'entry', entries: entries.map(entry => ({ ...plannerEntryPayload(entry), source_project_id: plannerEntryProjectId(entry) })) };
-    toast(`Skopiowano ${entries.length} ${entries.length === 1 ? 'aktywność' : entries.length < 5 ? 'aktywności' : 'aktywności'}`);
-    updatePlannerBulkCount();
-    return true;
-  }
-  const targets = selectedPlannerTargets();
-  if (!targets.length) { toast('Najpierw zaznacz dni lub aktywności.', true); return false; }
-  if (targets.length === 1) {
-    state.plannerClipboard = { kind: 'day', ...plannerDaySnapshot(targets[0].userId, targets[0].date) };
   } else {
-    state.plannerClipboard = { kind: 'days', days: targets.map(target => ({ ...plannerDaySnapshot(target.userId, target.date) })) };
+    const targets = selectedPlannerTargets();
+    if (!targets.length) { toast('Najpierw zaznacz komórkę lub kafelek.', true); return false; }
+    if (targets.length === 1) state.plannerClipboard = { kind: 'day', ...structuredClone(plannerDaySnapshot(targets[0].userId, targets[0].date)) };
+    else {
+      const selectedCells = $$('.planner-table tbody tr .planner-cell.multi-selected');
+      const positions = selectedCells.map(plannerCellGridPosition);
+      const top = Math.min(...positions.map(position => position.row)); const left = Math.min(...positions.map(position => position.column));
+      state.plannerClipboard = { kind: 'days', days: selectedCells.map((cell, index) => ({
+        rowOffset: positions[index].row - top, columnOffset: positions[index].column - left,
+        ...structuredClone(plannerDaySnapshot(Number(cell.dataset.userId), cell.dataset.date))
+      })) };
+    }
   }
-  toast(targets.length === 1 ? 'Skopiowano cały dzień' : `Skopiowano ${targets.length} dni`);
-  updatePlannerBulkCount();
-  return true;
+  toast(state.plannerClipboard.kind === 'days' ? `Skopiowano ${state.plannerClipboard.days.length} komórek z zachowaniem układu` : state.plannerClipboard.kind === 'day' ? 'Skopiowano całą komórkę' : 'Skopiowano kafelek');
+  updatePlannerBulkCount(); return true;
+}
+
+function plannerClipboardCellTargets(clipboard, targets) {
+  if (clipboard.kind === 'day') return targets.map(target => ({ target, source: clipboard }));
+  const cells = $$('.planner-table tbody tr .planner-cell');
+  const firstKey = [...state.plannerSelection].find(key => targets.some(target => plannerSelectionKey(target.userId, target.date) === key));
+  const anchorTarget = targets.find(target => plannerSelectionKey(target.userId, target.date) === firstKey) || targets[0];
+  const anchorCell = cells.find(cell => Number(cell.dataset.userId) === anchorTarget.userId && cell.dataset.date === anchorTarget.date);
+  const anchor = plannerCellGridPosition(anchorCell);
+  const columns = dateRange(state.plannerFrom, addDays(state.plannerFrom, state.plannerDays - 1)).length;
+  return clipboard.days.map(source => {
+    const row = anchor.row + source.rowOffset; const column = anchor.column + source.columnOffset;
+    const cell = column < columns ? cells[row * columns + column] : null;
+    if (!cell) throw new Error('Zestaw nie mieści się w widocznym planie. Wybierz inną komórkę początkową lub rozszerz zakres widoku.');
+    if (cell.dataset.editable !== '1') throw new Error('Zestaw obejmuje zablokowane komórki lub dni poza zakresem edycji RAW. Nie wklejono żadnych zmian.');
+    return { target: { userId: Number(cell.dataset.userId), date: cell.dataset.date }, source };
+  });
 }
 
 async function pastePlannerSelection() {
-  const targets = selectedPlannerTargets(); const clipboard = state.plannerClipboard;
+  const targets = selectedPlannerDayTargets(); const clipboard = state.plannerClipboard;
   if (!targets.length || !clipboard) return;
-  if(clipboard.kind==='tile_days'){
-    try{
-      const absences=[];
-      for(let index=0;index<targets.length;index++){
-        const target=targets[index];const source=clipboard.days[index%clipboard.days.length];const day=plannerDaySnapshot(target.userId,target.date);
-        if(source.absence_type){absences.push(plannerDayRequest(target,[],{...day,absence_type:source.absence_type,absence_note:source.absence_note}));continue;}
-        if(day.absence_type)continue;
-        const groups=new Map();for(const entry of [...source.entries,...(source.foreign_entries||[])]){const projectId=Number(entry.project_id||state.me.current_project.id);if(!groups.has(projectId))groups.set(projectId,[]);groups.get(projectId).push(entry);}
-        for(const [projectId,entries] of groups){const original=plannerProjectDayEntries(projectId,target.userId,target.date);await savePlannerProjectDay(projectId,target.userId,target.date,[...original,...entries],original);}
-      }
-      if(absences.length)await savePlannerBulkRequests(absences,'Wklejono nieobecności');
-      clearPlannerSelections(false);await reloadPlanner();toast('Wklejono wybrane kafelki');
-    }catch(error){await reloadPlanner();toast(error.message,true);}return;
-  }
-  if (clipboard.kind === 'day') return savePlannerBulkRequests(targets.map(target => plannerDayRequest(target, clipboard.entries || [], clipboard,true)), 'Wklejono skopiowany dzień');
-  if (clipboard.kind === 'days') return savePlannerBulkRequests(targets.map((target, index) => { const source = clipboard.days[index % clipboard.days.length]; return plannerDayRequest(target, source.entries || [], source,true); }), 'Wklejono skopiowany zakres dni');
-  const usable = targets.filter(target => !plannerDaySnapshot(target.userId, target.date).absence_type);
-  const byProject = new Map();
-  (clipboard.entries || []).forEach(entry => {
-    const projectId = Number(entry.source_project_id || state.me.current_project?.id || 0);
-    if (!byProject.has(projectId)) byProject.set(projectId, []);
-    byProject.get(projectId).push(entry);
-  });
   try {
+    if (clipboard.kind === 'day' || clipboard.kind === 'days') {
+      const mapped = plannerClipboardCellTargets(clipboard, targets);
+      const requests = mapped.map(({target, source}) => plannerDayRequest(target, source.entries || [], source, true));
+      if (!await confirmAdditionalPlannerTransports(requests)) return;
+      const endpoint = state.plannerRawPlanId ? `/api/planner/raw-plans/${state.plannerRawPlanId}/paste` : '/api/planner/paste';
+      const saved = await api(endpoint, { method: 'POST', body: JSON.stringify({ items: requests }) });
+      rememberPlannerHistoryAction(saved.undo_history_ids);
+      clearPlannerSelections(false); await reloadPlanner();
+      toast(`Wklejono ${saved.updated} ${saved.updated === 1 ? 'komórkę' : 'komórek'}${saved.awaiting_approval ? ` · ${saved.awaiting_approval} zmian oczekuje na akceptację` : ''}`);
+      return;
+    }
+    if (clipboard.kind === 'absence') {
+      return savePlannerBulkRequests(targets.map(target => plannerDayRequest(target, [], { ...plannerDaySnapshot(target.userId, target.date), ...clipboard })), 'Wklejono kafelek nieobecności');
+    }
+    const usable = targets.filter(target => !plannerDaySnapshot(target.userId, target.date).absence_type);
+    const byProject = new Map();
+    (clipboard.entries || []).forEach(entry => {
+      const projectId = Number(entry.source_project_id || state.me.current_project?.id || 0);
+      if (!byProject.has(projectId)) byProject.set(projectId, []);
+      byProject.get(projectId).push(entry);
+    });
     for (const target of usable) for (const [projectId, copied] of byProject) {
       const original = plannerProjectDayEntries(projectId, target.userId, target.date);
-      await savePlannerProjectDay(projectId, target.userId, target.date, [...original, ...copied], original);
+      const entries = [...original, ...copied];
+      await savePlannerProjectDay(projectId, target.userId, target.date, entries, original);
     }
-    clearPlannerSelections(false); toast(`Wklejono skopiowaną aktywność · ${usable.length} ${usable.length === 1 ? 'dzień' : 'dni'}`); await reloadPlanner();
+    clearPlannerSelections(false); toast(`Wklejono kafelek · ${usable.length} ${usable.length === 1 ? 'dzień' : 'dni'}`); await reloadPlanner();
   } catch (error) { toast(error.message, true); }
 }
 
@@ -3210,7 +3222,7 @@ function handlePlannerClipboardShortcut(event) {
   if (event.target.closest('input,textarea,select,[contenteditable="true"]')) return;
   const key = event.key.toLowerCase();
   if ((event.ctrlKey || event.metaKey) && key === 'c' && (state.plannerSelection.size || state.plannerEntrySelection.size)) { event.preventDefault(); copyPlannerSelection(); }
-  if ((event.ctrlKey || event.metaKey) && key === 'v' && state.plannerSelection.size && state.plannerClipboard) { event.preventDefault(); pastePlannerSelection(); }
+  if ((event.ctrlKey || event.metaKey) && key === 'v' && (state.plannerSelection.size || state.plannerEntrySelection.size) && state.plannerClipboard) { event.preventDefault(); pastePlannerSelection(); }
   if (!event.ctrlKey && !event.metaKey && state.plannerSelection.size && ['p', 't', 'u', 'w'].includes(key)) {
     event.preventDefault();
     if (key === 'p') addWorkToPlannerSelection();
@@ -4469,26 +4481,32 @@ function showPlannerContext(event, userId, date, entryIds = [], targetProjectId 
   const entryId = normalizedEntryIds[0] || null;
   const entry = entryId ? allPlannerEntries().find(item => Number(item.id) === entryId && plannerEntryProjectId(item) === Number(targetProjectId)) : null;
   const foreignProject = Number(targetProjectId) !== Number(state.me.current_project?.id || 0);
-  if (entry) {
+  const key = plannerSelectionKey(userId, date);
+  const wholeCellSelected = state.plannerSelection.has(key) && !state.plannerAbsenceSelection?.has(key);
+  const absenceTile = event.target.closest('.absence-chip');
+  if (wholeCellSelected) {
+    // Keep a full-cell selection when its context menu is opened over a tile.
+  } else if (absenceTile) {
+    clearPlannerSelections(false); setPlannerEntrySelected(absenceTile, true);
+  } else if (entry) {
     if (!normalizedEntryIds.every(id => state.plannerEntrySelection.has(id))) {
       clearPlannerSelections(false);
       normalizedEntryIds.forEach(id => state.plannerEntrySelection.add(id));
       event.target.closest('.plan-chip')?.classList.add('entry-selected');
     }
   } else {
-    const key = plannerSelectionKey(userId, date);
     if (!state.plannerSelection.has(key)) { clearPlannerSelections(false); state.plannerSelection.add(key); event.target.closest('.planner-cell')?.classList.add('multi-selected'); }
   }
   updatePlannerBulkCount();
-  const tileCount = state.plannerEntrySelection.size + (state.plannerAbsenceSelection?.size || 0);
+  const tileCount = Number(Boolean(state.plannerEntrySelection.size || state.plannerAbsenceSelection?.size));
   const selectedLabel = tileCount ? `${tileCount} aktywności` : `${state.plannerSelection.size} dni`;
   const approveCollision = plannerSelectionOverlapReviews().length ? '<button data-action="approve-selection">Zatwierdź kolizje</button>' : '';
   const addTransport = state.plannerSelection.size ? '<button data-action="add-transport">+Transport <small>T</small></button>' : '';
   const addAbsences = state.plannerSelection.size ? '<button data-action="add-time-off">+ Wolne <small>W</small></button><button data-action="add-vacation">+ Urlop <small>U</small></button>' : '';
   const addWork = state.plannerSelection.size ? '<button data-action="add-work">+ Praca <small>P</small></button>' : '';
-  const currentProjectActions = foreignProject ? '' : `<button data-action="assign">Przypisz zadania, status lub punkty</button>${entry ? '<button data-action="repeat-entry">Powiel aktywność na wiele dni…</button>' : ''}<button data-action="repeat-day">Powiel cały dzień na wiele dni…</button>${state.plannerClipboard && !['days','tile_days'].includes(state.plannerClipboard.kind) ? '<button data-action="paste-range">Wklej na zakres dni…</button>' : ''}`;
+  const currentProjectActions = foreignProject ? '' : `<button data-action="assign">Przypisz zadania, status lub punkty</button>${entry ? '<button data-action="repeat-entry">Powiel aktywność na wiele dni…</button>' : ''}<button data-action="repeat-day">Powiel cały dzień na wiele dni…</button>${state.plannerClipboard && !['days','absence'].includes(state.plannerClipboard.kind) ? '<button data-action="paste-range">Wklej na zakres dni…</button>' : ''}`;
   const deleteLabel = tileCount ? 'Usuń zaznaczone kafelki' : 'Wyczyść cały dzień';
-  menu.innerHTML = `<section><b>Zaznaczenie · ${selectedLabel}</b>${addWork}${addTransport}${addAbsences}<button data-action="copy-selection">Kopiuj zaznaczenie <small>Ctrl+C</small></button>${state.plannerClipboard && state.plannerSelection.size ? `<button data-action="paste-selection">Wklej ${plannerClipboardLabel()} <small>Ctrl+V</small></button>` : ''}${approveCollision}<button data-action="clear-selection">Wyczyść zaznaczenie</button></section><section><b>Edycja</b><button data-action="edit">Edytuj plan dnia <small>E</small></button>${currentProjectActions}</section><section class="context-danger"><b>${tileCount ? 'Aktywności' : 'Dzień'}</b><button class="danger-text" data-action="clear">${deleteLabel} <small>Delete</small></button></section>`;
+  menu.innerHTML = `<section><b>Zaznaczenie · ${selectedLabel}</b>${addWork}${addTransport}${addAbsences}<button data-action="copy-selection">Kopiuj zaznaczenie <small>Ctrl+C</small></button>${state.plannerClipboard && (state.plannerSelection.size || tileCount) ? `<button data-action="paste-selection">Wklej ${plannerClipboardLabel()} <small>Ctrl+V</small></button>` : ''}${approveCollision}<button data-action="clear-selection">Wyczyść zaznaczenie</button></section><section><b>Edycja</b><button data-action="edit">Edytuj plan dnia <small>E</small></button>${currentProjectActions}</section><section class="context-danger"><b>${tileCount ? 'Aktywności' : 'Dzień'}</b><button class="danger-text" data-action="clear">${deleteLabel} <small>Delete</small></button></section>`;
   menu.style.left = `${Math.min(event.clientX, innerWidth - 300)}px`; menu.style.top = `${Math.max(8, Math.min(event.clientY, innerHeight - 430))}px`; menu.classList.remove('hidden');
   menu.querySelectorAll('button').forEach(button => button.addEventListener('click', async () => {
     menu.classList.add('hidden');

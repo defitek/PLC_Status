@@ -2401,7 +2401,7 @@ function createRepository(db, defaultProjectId) {
     return { details, users: userSummary, projects: [...projectHours.values()].map(item => ({ ...item,hours:Math.round(item.hours*100)/100 })) };
   }
 
-  function savePlannerDay(input, currentUser) {
+  function savePlannerDay(input, currentUser, manageTransaction = true) {
     const userId = asId(input.user_id);
     const planDate = nullableDate(input.plan_date);
     if (!userId || !planDate) throw appError('Użytkownik i dzień planu są wymagane');
@@ -2419,7 +2419,7 @@ function createRepository(db, defaultProjectId) {
     let awaitingApproval=0;
     const before = plannerDayState(userId, planDate);
     if(clearAll)before.pending_requests=all('SELECT * FROM planner_cross_project_requests WHERE user_id=? AND plan_date=? ORDER BY id',userId,planDate);
-    db.exec('BEGIN IMMEDIATE');
+    if (manageTransaction) db.exec('BEGIN IMMEDIATE');
     try {
       if(clearAll){
         const foreignProjects=all("SELECT DISTINCT project_id FROM planner_entries WHERE user_id=? AND plan_date=? AND project_id!=? AND transport_mode!='transport_only'",userId,planDate,activeProjectId());
@@ -2464,8 +2464,51 @@ function createRepository(db, defaultProjectId) {
       const after = plannerDayState(userId, planDate);
       if(clearAll)after.pending_requests=all('SELECT * FROM planner_cross_project_requests WHERE user_id=? AND plan_date=? ORDER BY id',userId,planDate);
       const historyId=recordPlannerDayChange(userId, planDate, before, after, currentUser)|| (clearAll?Number(db.prepare("INSERT INTO planner_day_history(project_id,user_id,plan_date,action,before_json,after_json,changes_json,changed_by) VALUES(?,?,?,'update',?,?,'[]',?)").run(activeProjectId(),userId,planDate,JSON.stringify(before),JSON.stringify(after),currentUser.id).lastInsertRowid):null);
+      if (manageTransaction) db.exec('COMMIT');
+      return {...(manageTransaction ? plannerData(planDate, planDate, currentUser) : {}),awaiting_approval:awaitingApproval,undo_history_id:historyId};
+    } catch (error) { if (manageTransaction) db.exec('ROLLBACK'); throw error; }
+  }
+
+  function pastePlannerCells(input, currentUser, rawPlanId = null) {
+    const items = input.items;
+    if (!Array.isArray(items) || !items.length || items.length > 5000) throw appError('Wklej od 1 do 5000 komórek jednocześnie');
+    const keys = new Set();
+    for (const item of items) {
+      if (!item || typeof item !== 'object') throw appError('Nieprawidłowa komórka do wklejenia');
+      const key = `${asId(item.user_id)}:${nullableDate(item.plan_date)}`;
+      if (keys.has(key)) throw appError('Komórki docelowe nie mogą się powtarzać');
+      keys.add(key);
+      if (item.copied_project_days != null && !Array.isArray(item.copied_project_days)) throw appError('Nieprawidłowy zestaw projektów w komórce');
+      const projects = new Set([activeProjectId()]);
+      for (const project of item.copied_project_days || []) {
+        if (!project || !asId(project.project_id) || !Array.isArray(project.entries) || projects.has(asId(project.project_id))) throw appError('Nieprawidłowy projekt skopiowanej aktywności');
+        projects.add(asId(project.project_id));
+      }
+    }
+    let awaitingApproval = 0; const undoIds = [];
+    const remember = result => { if (result.undo_history_id) undoIds.push(result.undo_history_id); undoIds.push(...(result.undo_history_ids || [])); awaitingApproval += Number(result.awaiting_approval || 0); };
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      for (const item of items) {
+        const clear = { user_id: item.user_id, plan_date: item.plan_date, entries: [], absence_type: '', clear_all_projects: 1 };
+        const day = { ...item, clear_all_projects: 0, target_project_id: activeProjectId() };
+        if (rawPlanId) {
+          savePlannerRawDay(rawPlanId, clear, currentUser, false);
+          savePlannerRawDay(rawPlanId, day, currentUser, false);
+        } else {
+          remember(savePlannerDay(clear, currentUser, false));
+          remember(savePlannerDay(day, currentUser, false));
+        }
+        for (const project of item.copied_project_days || []) {
+          const projectId = asId(project.project_id);
+          if (!projectId || projectId === activeProjectId()) throw appError('Nieprawidłowy projekt skopiowanej aktywności');
+          if (rawPlanId) savePlannerRawDay(rawPlanId, { target_project_id: projectId, user_id: item.user_id, plan_date: item.plan_date, entries: project.entries }, currentUser, false);
+          else remember(createPlannerCrossProjectRequests({ target_project_id: projectId, items: [{ user_id: item.user_id, plan_date: item.plan_date, entries: project.entries, replace_all: 1 }] }, currentUser, false));
+        }
+      }
+      if (!rawPlanId) awaitingApproval = items.reduce((sum, item) => sum + Number(one("SELECT COUNT(*) count FROM planner_cross_project_requests WHERE source_project_id=? AND user_id=? AND plan_date=? AND status='pending'", activeProjectId(), asId(item.user_id), nullableDate(item.plan_date)).count), 0);
       db.exec('COMMIT');
-      return {...plannerData(planDate, planDate, currentUser),awaiting_approval:awaitingApproval,undo_history_id:historyId};
+      return { updated: items.length, awaiting_approval: awaitingApproval, undo_history_ids: undoIds };
     } catch (error) { db.exec('ROLLBACK'); throw error; }
   }
 
@@ -2907,7 +2950,7 @@ function createRepository(db, defaultProjectId) {
     return data;
   }
 
-  function savePlannerRawDay(id, input, currentUser) {
+  function savePlannerRawDay(id, input, currentUser, manageTransaction = true) {
     const plan = plannerRawPlanRow(id, currentUser); const userId = asId(input.user_id); const planDate = nullableDate(input.plan_date); const targetProjectId = asId(input.target_project_id) || activeProjectId();
     if (!userId || !planDate || planDate < plan.from_date || planDate > plan.to_date) throw appError('Dzień nie należy do zakresu planu RAW');
     if (!one('SELECT 1 FROM planner_raw_users WHERE raw_plan_id=? AND user_id=?', plan.id, userId)) throw appError('Użytkownik nie należy do snapshotu RAW');
@@ -2931,7 +2974,7 @@ function createRepository(db, defaultProjectId) {
     if(hasTimeAdjustment&&((rawStart&&!workStart)||(rawEnd&&!workEnd)))throw appError('Godziny pracy muszą mieć format HH:MM');
     if(!Number(input.clear_all_projects))validatePlannerRawAllocatedHours(plan.id,userId,planDate,targetProjectId,normalized);
     const insert = db.prepare(`INSERT INTO planner_raw_entries(raw_plan_id,project_id,user_id,plan_date,shift,controller_group_id,work_mode,transport_mode,duration_hours,allocated_hours,activity_order,count_in_manpower,vehicle_id,note) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
-    db.exec('BEGIN IMMEDIATE');
+    if (manageTransaction) db.exec('BEGIN IMMEDIATE');
     try {
       if (absenceType) {
         db.prepare('DELETE FROM planner_raw_entries WHERE raw_plan_id=? AND user_id=? AND plan_date=?').run(plan.id, userId, planDate);
@@ -2958,9 +3001,9 @@ function createRepository(db, defaultProjectId) {
         }
       }
       db.prepare('UPDATE planner_raw_plans SET updated_at=CURRENT_TIMESTAMP WHERE id=?').run(plan.id);
-      db.exec('COMMIT');
-    } catch (error) { db.exec('ROLLBACK'); throw error; }
-    return { ok: true, changes: plannerRawChanges(plan) };
+      if (manageTransaction) db.exec('COMMIT');
+    } catch (error) { if (manageTransaction) db.exec('ROLLBACK'); throw error; }
+    return { ok: true, ...(manageTransaction ? { changes: plannerRawChanges(plan) } : {}) };
   }
 
   function publishPlannerRawPlan(id, input, currentUser) {
@@ -5990,6 +6033,7 @@ function createRepository(db, defaultProjectId) {
     publishPlannerRawPlan(id, input, currentUser) { return publishPlannerRawPlan(id, input, currentUser); },
     deletePlannerRawPlan(id, currentUser) { return deletePlannerRawPlan(id, currentUser); },
     savePlannerDay(input, currentUser) { return savePlannerDay(input, currentUser); },
+    pastePlannerCells(input, currentUser, rawPlanId = null) { return pastePlannerCells(input, currentUser, rawPlanId); },
     restorePlannerDayChange(id,currentUser){return restorePlannerDayChange(id,currentUser);},
     createPlannerCrossProjectRequests(input, currentUser) { return createPlannerCrossProjectRequests(input, currentUser); },
     reviewPlannerCrossProjectRequest(id, input, currentUser) { return reviewPlannerCrossProjectRequest(id, input, currentUser); },

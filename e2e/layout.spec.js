@@ -122,7 +122,7 @@ test('konfigurator pokazuje kalendarz świąt z natychmiastową podpowiedzią i 
   await expectViewportContained(page);
 });
 
-test('Planner zaznacza kafelki Ctrl i Shift oraz porównuje i przywraca snapshoty', async ({ page }) => {
+test('Planner zaznacza komórki Ctrl i Shift oraz porównuje i przywraca snapshoty', async ({ page }) => {
   test.setTimeout(90_000);
   const workers=await page.evaluate(async()=>{
     const result=[];for(let index=0;index<2;index++){const response=await fetch('/api/users',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:`snapshot-ui-${Date.now()}-${index}`,display_name:`Snapshot Worker ${index}`,password:'test-password',project_role:'user',planner_enabled:1,project_active:1})});if(!response.ok)throw new Error((await response.json()).error);result.push(await response.json());}return result;
@@ -134,23 +134,23 @@ test('Planner zaznacza kafelki Ctrl i Shift oraz porównuje i przywraca snapshot
   const cell=(index,date)=>page.locator(`.planner-cell[data-user-id="${workers[index].id}"][data-date="${date}"]`);
   const clickTile=async(index,date,modifiers={})=>{await cell(index,date).locator('.plan-chip,.absence-chip').dispatchEvent('pointerdown',{button:0,buttons:1,...modifiers});await page.locator('body').dispatchEvent('pointerup',{button:0});};
   await clickTile(0,dates[0]);await clickTile(1,dates[2],{ctrlKey:true});
-  await expect(page.locator('.plan-chip.entry-selected')).toHaveCount(2);
+  await expect(page.locator('.plan-chip.entry-selected')).toHaveCount(0);await expect(page.locator('.planner-cell.multi-selected')).toHaveCount(2);
   await clickTile(0,dates[0]);await clickTile(1,dates[2],{shiftKey:true});
-  await expect(page.locator('.plan-chip.entry-selected')).toHaveCount(6);
-  await expect(page.locator('.planner-cell.multi-selected')).toHaveCount(0);
+  await expect(page.locator('.plan-chip.entry-selected')).toHaveCount(0);
+  await expect(page.locator('.planner-cell.multi-selected')).toHaveCount(6);
   await cell(0,dates[3]).dispatchEvent('pointerdown',{button:0,buttons:1});await page.locator('body').dispatchEvent('pointerup',{button:0});
   await expect(page.locator('.planner-cell.multi-selected')).toHaveCount(1);await expect(page.locator('.plan-chip.entry-selected')).toHaveCount(0);
   await page.evaluate(async({userId,date})=>{const response=await fetch('/api/planner/day',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({user_id:userId,plan_date:date,entries:[],absence_type:'vacation'})});if(!response.ok)throw new Error((await response.json()).error);},{userId:workers[0].id,date:dates[3]});
   await openView(page,'planner');
   await clickTile(0,dates[0]);await clickTile(0,dates[3],{shiftKey:true});
-  await expect(page.locator('.plan-chip.entry-selected')).toHaveCount(3);await expect(page.locator('.absence-chip.entry-selected')).toHaveCount(1);
-  await expect(page.locator('.planner-cell.multi-selected')).toHaveCount(0);
+  await expect(page.locator('.plan-chip.entry-selected,.absence-chip.entry-selected')).toHaveCount(0);
+  await expect(page.locator('.planner-cell.multi-selected')).toHaveCount(4);
   await page.locator('#planner-tools-toggle').click();
-  await expect(page.locator('#planner-selection-count')).toHaveText('0');
-  await expect(page.locator('#planner-entry-selection-count')).toHaveText('4');
-  await expect(page.locator('.absence-chip.entry-selected')).toHaveCount(1);
-  await expect(page.locator('.planner-cell.multi-selected')).toHaveCount(0);
-  await clickTile(0,dates[3],{ctrlKey:true});await expect(page.locator('.absence-chip.entry-selected')).toHaveCount(0);await expect(page.locator('.plan-chip.entry-selected')).toHaveCount(3);
+  await expect(page.locator('#planner-selection-count')).toHaveText('4');
+  await expect(page.locator('#planner-entry-selection-count')).toHaveText('0');
+  await expect(page.locator('.absence-chip.entry-selected')).toHaveCount(0);
+  await expect(page.locator('.planner-cell.multi-selected')).toHaveCount(4);
+  await clickTile(0,dates[3],{ctrlKey:true});await expect(page.locator('.absence-chip.entry-selected')).toHaveCount(0);await expect(page.locator('.planner-cell.multi-selected')).toHaveCount(3);
   await cell(1,dates[3]).dispatchEvent('pointerdown',{button:0,buttons:1});await page.locator('body').dispatchEvent('pointerup',{button:0});
   await page.locator('#planner-snapshots').click();
   await expect(page.locator('[data-snap-create]')).toBeVisible();await expect(page.locator('[data-snap-scope]')).toHaveCount(0);
@@ -185,13 +185,83 @@ test('Planner zaznacza kafelki Ctrl i Shift oraz porównuje i przywraca snapshot
   await page.locator('[data-snap-close]').click();
   await clickTile(0,dates[2]);await clickTile(0,dates[3],{ctrlKey:true});await page.keyboard.press('Control+C');
   await cell(1,dates[4]).dispatchEvent('pointerdown',{button:0,buttons:1});await page.locator('body').dispatchEvent('pointerup',{button:0});
-  await cell(1,dates[5]).dispatchEvent('pointerdown',{button:0,buttons:1,ctrlKey:true});await page.locator('body').dispatchEvent('pointerup',{button:0});
   await page.keyboard.press('Control+V');
   await expect(cell(1,dates[4]).locator('.plan-chip')).toHaveCount(1);await expect(cell(1,dates[5]).locator('.absence-chip.vacation')).toHaveCount(1);
   await clickTile(0,dates[0]);await clickTile(0,dates[3],{shiftKey:true});
   await page.keyboard.press('Delete');await page.locator('#action-submit').click();
   await expect(cell(0,dates[0]).locator('.plan-chip')).toHaveCount(0);await expect(cell(0,dates[3]).locator('.absence-chip')).toHaveCount(0);
   await expect(cell(1,dates[0]).locator('.plan-chip')).toHaveCount(1);
+});
+
+test('Planner wkleja prostokąt i wybiórcze komórki od jednej komórki początkowej', async ({ page }) => {
+  test.setTimeout(120_000);
+  const workers = await page.evaluate(async () => {
+    const result = [];
+    for (let index = 0; index < 3; index++) {
+      const response = await fetch('/api/users', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: `clipboard-${Date.now()}-${index}`, display_name: `Clipboard ${Date.now()} ${index}`, password: 'test-password', project_role: 'user', planner_enabled: 1, project_active: 1 }) });
+      if (!response.ok) throw new Error((await response.json()).error); result.push(await response.json());
+    }
+    return result;
+  });
+  try {
+  await openView(page, 'planner');
+  const dates = await page.locator(`.planner-cell[data-user-id="${workers[0].id}"]`).evaluateAll(cells => cells.map(cell => cell.dataset.date));
+  await page.evaluate(async ({workers, dates}) => {
+    const work = note => ({ activity_type: 'work', allow_without_area: 1, work_mode: 'online', shift: 'Dzień', allocated_hours: 6.5, note });
+    const seeds = [[0,0,{entries:[work('Źródło A'),{activity_type:'transport',duration_hours:1.5,note:'Pojedynczy transport'}]}],[0,1,{entries:[work('Źródło B')]}],[0,2,{absence_type:'vacation'}],[1,0,{absence_type:'time_off'}],[1,1,{entries:[work('Źródło C')]}],[1,9,{entries:[work('Nie zmieniaj luki 1')]}],[2,8,{entries:[work('Nie zmieniaj luki 2')]}],[2,10,{entries:[work('Nie zmieniaj luki 3')]}],[1,12,{entries:[work('Zachowaj pracę')]}]];
+    for (const [worker,day,values] of seeds) {
+      const response = await fetch('/api/planner/day', { method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify({user_id:workers[worker].id,plan_date:dates[day],entries:[],...values}) });
+      if (!response.ok) throw new Error((await response.json()).error);
+    }
+  }, {workers,dates});
+  await openView(page, 'planner');
+  const cell = (worker,day) => page.locator(`.planner-cell[data-user-id="${workers[worker].id}"][data-date="${dates[day]}"]`);
+  const select = async (target, modifiers = {}) => { await target.dispatchEvent('pointerdown',{button:0,buttons:1,...modifiers});await page.locator('body').dispatchEvent('pointerup',{button:0}); };
+  await select(cell(0,0).locator('.plan-chip'));await select(cell(1,1).locator('.plan-chip'),{shiftKey:true});
+  await expect(page.locator('.planner-cell.multi-selected')).toHaveCount(4);
+  await expect(page.locator('.plan-chip.entry-selected,.absence-chip.entry-selected')).toHaveCount(0);
+  await cell(0,0).locator('.plan-chip').dispatchEvent('contextmenu');
+  await expect(page.locator('#context-menu')).toContainText('4 dni');
+  await page.locator('#context-menu [data-action="copy-selection"]').click();
+  await select(cell(1,5));await page.keyboard.press('Control+V');
+  await expect(cell(1,5).locator('.plan-chip')).toHaveAttribute('title',/Źródło A/);
+  await expect(cell(1,6).locator('.plan-chip')).toHaveAttribute('title',/Źródło B/);
+  await expect(cell(2,5).locator('.absence-chip.time_off')).toHaveCount(1);
+  await expect(cell(2,6).locator('.plan-chip')).toHaveAttribute('title',/Źródło C/);
+  await page.locator('#planner-undo').click();
+  await expect(cell(1,5).locator('.plan-chip')).toHaveCount(0);await expect(cell(2,5).locator('.absence-chip')).toHaveCount(0);
+  await page.locator('#planner-redo').click();await expect(cell(2,5).locator('.absence-chip.time_off')).toHaveCount(1);
+  await select(cell(0,0));await select(cell(0,2).locator('.absence-chip'),{ctrlKey:true});await select(cell(1,1).locator('.plan-chip'),{ctrlKey:true});
+  await expect(page.locator('.planner-cell.multi-selected')).toHaveCount(3);
+  await page.keyboard.press('Control+C');await select(cell(1,8));await page.keyboard.press('Control+V');
+  await expect(cell(1,8).locator('.plan-chip')).toHaveAttribute('title',/Źródło A/);
+  await expect(cell(1,10).locator('.absence-chip.vacation')).toHaveCount(1);
+  await expect(cell(2,9).locator('.plan-chip')).toHaveAttribute('title',/Źródło C/);
+  await expect(cell(1,9).locator('.plan-chip')).toHaveAttribute('title',/Nie zmieniaj luki 1/);
+  await expect(cell(2,8).locator('.plan-chip')).toHaveAttribute('title',/Nie zmieniaj luki 2/);
+  await expect(cell(2,10).locator('.plan-chip')).toHaveAttribute('title',/Nie zmieniaj luki 3/);
+  await select(cell(0,0));await select(cell(1,1),{shiftKey:true});await page.keyboard.press('Control+C');
+  await select(cell(1,dates.length-1));await page.keyboard.press('Control+V');
+  await expect(page.locator('#toast')).toContainText('nie mieści się');
+  await expect(cell(1,dates.length-1).locator('.plan-chip')).toHaveCount(0);
+  await page.locator('#planner-show-areas').click();
+  await select(cell(0,0).locator('.plan-chip.transport-only'));await page.keyboard.press('Control+C');
+  await select(cell(1,12));await page.keyboard.press('Control+V');
+  await expect(cell(1,12).locator('.plan-chip.transport-only')).toHaveAttribute('title',/1 h 30 min/);
+  await expect(cell(1,12).locator('.plan-chip.project-work')).toHaveCount(1);
+  await expect(cell(1,12).locator('.planner-cell-note')).toHaveAttribute('title',/Pojedynczy transport/);
+  await expect(cell(1,12).locator('.planner-cell-note')).toHaveAttribute('title',/Zachowaj pracę/);
+  await select(cell(0,2).locator('.absence-chip'));await page.keyboard.press('Control+C');
+  await select(cell(1,12).locator('.plan-chip.project-work'));await page.keyboard.press('Control+V');
+  await expect(cell(1,12).locator('.absence-chip.vacation')).toHaveCount(1);
+  await expect(cell(1,12).locator('.plan-chip')).toHaveCount(0);
+  await select(cell(0,3));await page.keyboard.press('Control+C');
+  await select(cell(2,10));await page.keyboard.press('Control+V');
+  await expect(cell(2,10).locator('.plan-chip')).toHaveCount(0);
+  await expectViewportContained(page);
+  } finally {
+    for (const worker of workers) await page.request.delete(`/api/users/${worker.id}`);
+  }
 });
 
 test('uproszczona nawigacja łączy pracę, plan i komunikację', async ({ page }) => {
@@ -772,7 +842,7 @@ test('Planner udostępnia transport, wolne i urlop w narzędziach oraz menu kont
   await expect(mergedWorkChip).toHaveAttribute('style', /--project-color:#[0-9a-f]{6}/);
   await mergedWorkChip.dispatchEvent('pointerdown', { button: 0, buttons: 1 });
   await page.locator('body').dispatchEvent('pointerup', { button: 0 });
-  await expect(page.locator('#planner-entry-selection-count')).toHaveText('2');
+  await expect(page.locator('#planner-entry-selection-count')).toHaveText('1');
   await page.locator('#planner-selection-clear').click();
   const tileHeights = await Promise.all([transportChip, freeCell.locator('.absence-chip.time_off'), vacationCell.locator('.absence-chip.vacation'), mergedWorkChip].map(locator => locator.evaluate(element => Math.round(element.getBoundingClientRect().height))));
   expect(new Set(tileHeights).size).toBe(1);
