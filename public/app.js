@@ -2344,14 +2344,31 @@ async function togglePlannerCheckout() {
 
 async function openPlannerSnapshots() {
   let dialog=$('#planner-snapshots-dialog');
-  if(!dialog){dialog=document.createElement('dialog');dialog.id='planner-snapshots-dialog';dialog.className='wide-dialog';document.body.append(dialog);}
+  if(!dialog){dialog=document.createElement('dialog');dialog.id='planner-snapshots-dialog';dialog.className='planner-snapshots-dialog';dialog.setAttribute('aria-labelledby','planner-snapshots-title');document.body.append(dialog);}
   let tab='manage';
   const render=async()=>{
     try{state.plannerSnapshots=await api('/api/planner/snapshots');}catch(error){toast(error.message,true);return;}
     const snapshots=state.plannerSnapshots;
     // The global toast may have been elevated into this modal; preserve it on refresh.
     const activeToast=$('#toast');if(activeToast&&dialog.contains(activeToast))document.body.append(activeToast);
-    dialog.innerHTML=`<header class="dialog-head"><div><h2>Snapshoty Plannera</h2><p>Niezmienny zapis planu kwartalnego · maksymalnie 3 na kwartał.</p></div><button type="button" class="x" data-snap-close aria-label="Zamknij">×</button></header><nav class="snapshot-tabs">${[['manage','Zarządzanie'],['restore','Przywracanie'],['compare','Porównanie']].map(([key,label])=>`<button type="button" class="mini ${tab===key?'active-toggle':''}" data-snap-tab="${key}" aria-pressed="${tab===key}">${label}</button>`).join('')}</nav><section class="snapshot-body">${tab==='manage'?`<button type="button" class="secondary" data-snap-create>+ Utwórz snapshot</button><div class="snapshot-list">${snapshots.map(item=>`<article><span><b>${escapeHtml(item.name)}</b><small>Q${item.quarter} ${item.year} · ${escapeHtml(item.created_by_name||'')} · ${displayDateTime(item.created_at)}</small></span><button type="button" class="mini danger-outline" data-snap-delete="${item.id}">Usuń</button></article>`).join('')||'<p class="sub">Brak snapshotów.</p>'}</div>`:`<label class="field"><span>Snapshot</span><select data-snap-id>${snapshots.map(item=>`<option value="${item.id}">Q${item.quarter} ${item.year} · ${escapeHtml(item.name)}</option>`).join('')}</select></label>${tab==='restore'?'<label class="field"><span>Zakres przywracania</span><select data-snap-scope><option value="full">Cały kwartał</option><option value="range">Wybrany zakres dat</option></select></label><div class="snapshot-dates" hidden><label class="field"><span>Od</span><input type="date" data-snap-from></label><label class="field"><span>Do</span><input type="date" data-snap-to></label></div><p class="sub">Przywrócenie zmieni plan produkcyjny. Zmiany innych projektów wymagające akceptacji trafią do ich managerów.</p>':'<p class="sub">Różnice zobaczysz bezpośrednio w siatce planu produkcyjnego. Podpowiedź pokaże stan ze snapshotu i aktualny plan. Porównanie nie zmienia danych.</p>'}<button type="button" class="primary" data-snap-run ${snapshots.length?'':'disabled'}>${tab==='restore'?'Przywróć plan':'Porównaj w Plannerze'}</button>`}</section>`;
+    const tabs = [['manage','Zarządzanie'],['restore','Przywracanie'],['compare','Porównanie']];
+    const savedList = snapshots.map(item => `<article>
+      <span class="snapshot-quarter"><b>Q${item.quarter}</b><small>${item.year}</small></span>
+      <span class="snapshot-info"><b>${escapeHtml(item.name)}</b><small>${escapeHtml(item.created_by_name || 'System')} · ${displayDateTime(item.created_at)}</small></span>
+      <button type="button" class="mini danger-outline" data-snap-delete="${item.id}" aria-label="Usuń snapshot ${escapeHtml(item.name)}">Usuń</button>
+    </article>`).join('');
+    const content = tab === 'manage'
+      ? `<div class="snapshot-toolbar"><h3>Zapisane snapshoty <span>${snapshots.length}</span></h3><button type="button" class="secondary" data-snap-create>+ Utwórz snapshot</button></div>
+         <div class="snapshot-list">${savedList || '<div class="snapshot-empty"><b>Brak zapisanych snapshotów</b><p>Utwórz snapshot, aby zachować bieżący plan.</p></div>'}</div>`
+      : `<label class="field"><span>Snapshot</span><select data-snap-id ${snapshots.length ? '' : 'disabled'}>${snapshots.map(item => `<option value="${item.id}">Q${item.quarter} ${item.year} · ${escapeHtml(item.name)}</option>`).join('')}</select></label>
+         ${tab === 'restore' ? `<label class="field"><span>Zakres przywracania</span><select data-snap-scope><option value="full">Cały kwartał</option><option value="range">Wybrany zakres dat</option></select></label>
+           <div class="snapshot-dates" hidden><label class="field"><span>Od</span><input type="date" data-snap-from></label><label class="field"><span>Do</span><input type="date" data-snap-to></label></div>
+           <p class="snapshot-notice">Przywrócenie zmieni plan produkcyjny. Zmiany innych projektów wymagające akceptacji trafią do ich managerów.</p>`
+           : '<p class="snapshot-notice">Różnice zobaczysz bezpośrednio w siatce planu produkcyjnego. Podpowiedź pokaże stan ze snapshotu i aktualny plan. Porównanie nie zmienia danych.</p>'}
+         <div class="snapshot-actions"><button type="button" class="primary" data-snap-run ${snapshots.length ? '' : 'disabled'}>${tab === 'restore' ? 'Przywróć plan' : 'Porównaj w Plannerze'}</button></div>`;
+    dialog.innerHTML = `<header class="dialog-head"><div><h2 id="planner-snapshots-title">Snapshoty Plannera</h2><p>Zapis planu kwartalnego · maksymalnie 3 na kwartał</p></div><button type="button" class="x" data-snap-close aria-label="Zamknij">×</button></header>
+      <nav class="snapshot-tabs" aria-label="Widoki snapshotów">${tabs.map(([key,label]) => `<button type="button" class="mini" data-snap-tab="${key}" aria-pressed="${tab === key}">${label}</button>`).join('')}</nav>
+      <section class="snapshot-body" aria-label="${tabs.find(([key]) => key === tab)[1]}">${content}</section>`;
     dialog.querySelector('[data-snap-close]').onclick=()=>dialog.close();
     dialog.querySelectorAll('[data-snap-tab]').forEach(button=>button.onclick=()=>{tab=button.dataset.snapTab;render();});
     dialog.querySelector('[data-snap-create]')?.addEventListener('click',async()=>{

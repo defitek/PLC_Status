@@ -133,6 +133,23 @@ test('Planner zaznacza komórki Ctrl i Shift oraz porównuje i przywraca snapsho
   await openView(page,'planner');
   const cell=(index,date)=>page.locator(`.planner-cell[data-user-id="${workers[index].id}"][data-date="${date}"]`);
   const clickTile=async(index,date,modifiers={})=>{await cell(index,date).locator('.plan-chip,.absence-chip').dispatchEvent('pointerdown',{button:0,buttons:1,...modifiers});await page.locator('body').dispatchEvent('pointerup',{button:0});};
+  const expectSnapshotLayout = async () => {
+    const dialog = page.locator('#planner-snapshots-dialog');
+    await expect(dialog.locator('[data-snap-tab][aria-pressed="true"]')).toHaveCount(1);
+    const layout = await dialog.evaluate(element => ({
+      width: element.getBoundingClientRect().width,
+      overflow: element.scrollWidth - element.clientWidth,
+      tabs: [...element.querySelectorAll('[data-snap-tab]')].map(button => {
+        const range = document.createRange(); range.selectNodeContents(button);
+        const text = range.getBoundingClientRect(); const box = button.getBoundingClientRect();
+        return { left: text.left - box.left, right: box.right - text.right, top: text.top - box.top, bottom: box.bottom - text.bottom };
+      })
+    }));
+    expect(layout.width).toBeLessThanOrEqual(600);
+    expect(layout.overflow).toBeLessThanOrEqual(1);
+    for (const tab of layout.tabs) { expect(Math.min(tab.left,tab.right,tab.top,tab.bottom)).toBeGreaterThanOrEqual(2); expect(Math.abs(tab.left-tab.right)).toBeLessThanOrEqual(2); }
+    await expectViewportContained(page);
+  };
   await clickTile(0,dates[0]);await clickTile(1,dates[2],{ctrlKey:true});
   await expect(page.locator('.plan-chip.entry-selected')).toHaveCount(0);await expect(page.locator('.planner-cell.multi-selected')).toHaveCount(2);
   await clickTile(0,dates[0]);await clickTile(1,dates[2],{shiftKey:true});
@@ -154,18 +171,21 @@ test('Planner zaznacza komórki Ctrl i Shift oraz porównuje i przywraca snapsho
   await cell(1,dates[3]).dispatchEvent('pointerdown',{button:0,buttons:1});await page.locator('body').dispatchEvent('pointerup',{button:0});
   await page.locator('#planner-snapshots').click();
   await expect(page.locator('[data-snap-create]')).toBeVisible();await expect(page.locator('[data-snap-scope]')).toHaveCount(0);
+  await expectSnapshotLayout();
   await page.locator('[data-snap-create]').click();
-  const name=`Snapshot UI ${Date.now()}`;
+  const name=`Snapshot UI ${Date.now()} · Plan uruchomienia linii montażowej i transportu`;
   await page.locator('#action-fields [name="year"]').fill(dates[0].slice(0,4));
   await page.locator('#action-fields [name="quarter"]').fill(String(Math.floor((Number(dates[0].slice(5,7))-1)/3)+1));
   await page.locator('#action-fields [name="name"]').fill(name);await page.locator('#action-submit').click();
   const row=page.locator('.snapshot-list article',{hasText:name});await expect(row).toBeVisible();
+  await expectSnapshotLayout();
+  await page.locator('#planner-snapshots-dialog').screenshot({path:test.info().outputPath('snapshots-manage.png')});
   await expect(page.locator('#toast')).toHaveCount(1);
   const id=await row.locator('[data-snap-delete]').getAttribute('data-snap-delete');
   await page.locator('[data-snap-close]').click();
   await page.evaluate(async({worker,date})=>{const response=await fetch('/api/planner/day',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({user_id:worker.id,plan_date:date,entries:[{activity_type:'work',allow_without_area:1,work_mode:'online',shift:'Dzień',note:'Po snapshocie'}]})});if(!response.ok)throw new Error((await response.json()).error);},{worker:workers[0],date:dates[0]});
   await page.locator('#planner-snapshots').click();await page.locator('[data-snap-tab="compare"]').click();
-  await page.locator('[data-snap-id]').selectOption(id);await page.locator('[data-snap-run]').click();
+  await page.locator('[data-snap-id]').selectOption(id);await expectSnapshotLayout();await page.locator('[data-snap-run]').click();
   await expect(page.locator('.snapshot-comparison')).toContainText(name);
   await expect(cell(0,dates[0])).toHaveClass(/raw-changed/);
   await expect(cell(0,dates[0])).toHaveAttribute('title',/Przed snapshotem[\s\S]*Po snapshocie/);
@@ -177,6 +197,8 @@ test('Planner zaznacza komórki Ctrl i Shift oraz porównuje i przywraca snapsho
   await page.locator('#planner-snapshots').click();await page.locator('[data-snap-tab="restore"]').click();
   await page.locator('[data-snap-id]').selectOption(id);await page.locator('[data-snap-scope]').selectOption('range');
   await page.locator('[data-snap-from]').fill(dates[0]);await page.locator('[data-snap-to]').fill(dates[0]);
+  await expectSnapshotLayout();
+  await page.locator('#planner-snapshots-dialog').screenshot({path:test.info().outputPath('snapshots-restore.png')});
   await page.locator('[data-snap-run]').click();await page.locator('#action-submit').click();
   await expect(cell(0,dates[0])).not.toHaveClass(/raw-changed/);
   await page.locator('#snapshot-diff-close').click();

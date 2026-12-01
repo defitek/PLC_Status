@@ -5,5 +5,6 @@
 - `modules/meetings.css` zawiera cały wygląd odpraw: listę, edytor planu, podsumowanie i plan opublikowany w Informatorze.
 - `modules/open-points.css` zawiera przełącznik Otwartych punktów, konfigurację „Oczekiwanie na” oraz widoki i historię zależności zewnętrznych.
 - `modules/communication.css` zawiera globalne wyszukiwanie, wzmianki, preferencje powiadomień, digest i wspólną oś czasu rekordów.
+- `modules/planner-snapshots.css` zawiera kompaktowe okno zarządzania, przywracania i porównywania snapshotów Plannera.
 
 Reguła modułowa powinna mieć jedną definicję bazową. Zmiany dla szerokości ekranu pozostają na końcu tego samego pliku. Selektor modułu nie powinien być ponownie definiowany w `styles.css`.
