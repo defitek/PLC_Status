@@ -2188,6 +2188,14 @@ input:is([type=checkbox],[type=radio]) { accent-color:var(--blue); cursor:pointe
 .holiday-calendar { margin:8px 0; border:1px solid var(--line); border-radius:7px; background:var(--surface); }
 .holiday-calendar>summary { padding:8px; cursor:pointer; font-size:11px; }
 .holiday-calendar-content { padding:8px; }
+.holiday-list-toolbar { display:flex; justify-content:space-between; align-items:center; gap:8px; margin:6px 0; }
+.holiday-list-toolbar small { color:var(--muted); }
+.holiday-list-config { max-height:196px; border:1px solid var(--line); border-radius:5px; background:var(--surface); }
+.holiday-compact-row { display:grid; grid-template-columns:78px minmax(0,1fr) 25px 25px; align-items:center; gap:5px; min-height:28px; padding:2px 5px; border-bottom:1px solid var(--line); font-size:10px; }
+.holiday-compact-row:last-child { border-bottom:0; }
+.holiday-compact-row time { color:var(--muted); font-variant-numeric:tabular-nums; }
+.holiday-compact-row>span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.holiday-compact-row>button { display:grid; place-items:center; width:25px; min-width:25px; height:23px!important; min-height:23px!important; padding:0!important; line-height:1; }
 .holiday-calendar-selection { display:flex; flex-wrap:wrap; gap:5px; align-items:center; padding:6px 8px; border-top:1px solid var(--line); font-size:10px; }
 .holiday-calendar-selection>span { flex:1 1 160px; }
 .holiday-calendar-add { margin:6px 8px; }

@@ -6303,9 +6303,11 @@ function bindProjectUsersEditor() {
 function bindHolidayCalendar() {
   const list=$('.holiday-list-config');if(!list)return;
   if(list.parentElement.querySelector('.holiday-calendar'))return;
-  list.insertAdjacentHTML('beforebegin','<details class="holiday-calendar" open><summary>Kalendarz świąt</summary><div class="holiday-calendar-content"></div><div class="holiday-calendar-selection"><span>Wybierz dzień, aby zarządzać świętem.</span></div><button type="button" class="mini holiday-calendar-add">+ Dodaj święto</button></details>');
-  list.remove();
-  $('.holiday-calendar-add').onclick=addPlannerHoliday;
+  const items=[...(state.config.planner_holidays||[])].sort((a,b)=>a.holiday_date.localeCompare(b.holiday_date));
+  list.insertAdjacentHTML('beforebegin',`<div class="holiday-list-toolbar"><small>Święta: ${items.length}</small><button type="button" class="mini holiday-list-add">+ Dodaj święto</button></div>`);
+  list.innerHTML=items.map(item=>`<div class="holiday-compact-row"><time datetime="${item.holiday_date}">${displayDate(item.holiday_date)}</time><span title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</span><button type="button" class="mini edit-planner-holiday" data-id="${item.id}" aria-label="Edytuj święto ${escapeHtml(item.name)}" title="Edytuj">✎</button><button type="button" class="mini danger-outline delete-planner-holiday" data-id="${item.id}" aria-label="Usuń święto ${escapeHtml(item.name)}" title="Usuń">×</button></div>`).join('')||'<p class="sub">Brak zdefiniowanych świąt.</p>';
+  list.insertAdjacentHTML('afterend','<details class="holiday-calendar"><summary>Podgląd kalendarza świąt</summary><div class="holiday-calendar-content"></div><div class="holiday-calendar-selection"><span>Wybierz dzień, aby zarządzać świętem.</span></div></details>');
+  $('.holiday-list-add').onclick=addPlannerHoliday;
   const root=$('.holiday-calendar-content');
   let month=state.holidayCalendarMonth||today().slice(0,7);
   const renderMonth=()=>{
@@ -6508,7 +6510,7 @@ async function savePlannerHolidaysBulk() {
 async function editPlannerHoliday(id) {
   const existing = (state.config.planner_holidays || []).find(item => item.id === id);
   if (!existing) return;
-  const result = await uiForm({ title: 'Edytuj święto projektu', fields: [
+  const result = await uiForm({ title: 'Edytuj święto', fields: [
     { name: 'holiday_date', label: 'Data', type: 'date', value: existing.holiday_date, required: true },
     { name: 'name', label: 'Nazwa', value: existing.name, required: true }
   ], submitLabel: 'Zapisz święto' });

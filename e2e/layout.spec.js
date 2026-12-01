@@ -90,8 +90,15 @@ test('konfigurator pokazuje kalendarz świąt z natychmiastową podpowiedzią i 
   });
   await page.reload();await openView(page,'settings');
   await page.locator('[data-config-panel="planner_global"]').click();
-  await expect(page.locator('.holiday-calendar')).toHaveAttribute('open','');
-  await expect(page.locator('.holiday-list-config .settings-row')).toHaveCount(0);
+  await expect(page.locator('.holiday-calendar')).not.toHaveAttribute('open','');
+  const holidayRow=page.locator('.holiday-compact-row',{hasText:'Święto testowe kalendarza'});
+  await expect(holidayRow.locator('.edit-planner-holiday')).toBeVisible();
+  await expect(holidayRow.locator('.delete-planner-holiday')).toBeVisible();
+  expect(await holidayRow.evaluate(row=>row.getBoundingClientRect().height)).toBeLessThanOrEqual(32);
+  await holidayRow.locator('.edit-planner-holiday').click();
+  await expect(page.locator('#action-fields [name="name"]')).toHaveValue('Święto testowe kalendarza');
+  await page.locator('#action-cancel').click();
+  await page.locator('.holiday-calendar>summary').click();
   await page.locator('.holiday-calendar input[type="month"]').fill('2034-12');
   const holiday=page.locator('[data-holiday-date="2034-12-25"]');
   await expect(holiday).toHaveClass(/is-holiday/);
