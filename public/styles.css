@@ -2079,6 +2079,14 @@ input:is([type=checkbox],[type=radio]) { accent-color:var(--blue); cursor:pointe
 .planner-entry-row>.remove-plan-entry { grid-column:9; }
 .planner-entry-row>.planner-entry-actions { grid-column:9; display:flex; gap:2px; align-items:center; justify-content:flex-end; }
 .planner-entry-actions>button { flex:0 0 24px; width:24px; min-width:24px; min-height:28px; padding:2px; }
+.planner-entry-actions>button { display:grid; place-items:center; line-height:1; text-align:center; }
+#planner-entry-list .planner-entry-row { position:relative; padding-left:62px; }
+.planner-entry-head { padding-left:62px; }
+.planner-entry-actions>[data-plan-move] { position:absolute; top:50%; transform:translateY(-50%); left:4px; }
+.planner-entry-actions>[data-plan-move="1"] { left:32px; }
+.planner-entry-row input[type="number"] { appearance:textfield; -moz-appearance:textfield; padding:3px!important; color:var(--text); text-align:center; }
+.planner-entry-row input[type="number"]::-webkit-inner-spin-button,.planner-entry-row input[type="number"]::-webkit-outer-spin-button { -webkit-appearance:none; margin:0; }
+.planner-controls-manager #planner-show-hours { margin-left:auto; }
 .planner-entry-row.transport-entry>[data-plan-vehicle] { grid-column:1/5; }
 .planner-entry-row.transport-entry>.planner-entry-mode { grid-column:6/8; width:100%; justify-self:stretch; }
 .planner-entry-row.transport-entry>[data-plan-note] { grid-column:8; }

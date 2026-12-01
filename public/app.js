@@ -2477,6 +2477,13 @@ function renderPlanner() {
   ${canCoordinate() ? plannerCrossProjectRequestsHtml(data.incoming_cross_project_requests || [], data.outgoing_cross_project_requests || []) : ''}
   ${plannerUnifiedSection(filtered.users, days, entryMap, workMap, summaryMap, data.area_day_summary || [], data.can_manage_requirements, absenceMap, timeMap, holidayMap, detailed && state.plannerShowHours && data.can_manage_time, overlapMap, detailed ? data.annotations || [] : [], detailed && state.plannerShowAreas, filtered.matchingEntries || [])}
   <p class="planner-legend"><span class="mode-dot online"></span> praca online <span class="offline-texture-key"></span> praca offline <span class="night-shift-key"></span> praca nocna <span class="transport-color-key"></span> T · transport <span class="vacation-color-key"></span> urlop <span class="time-off-color-key"></span> wolne ${data.raw_plan?'<span class="raw-change-key">Δ</span> zmiana względem produkcyjnego':''} ${plannerProjectLegend(data)}${data.can_manage_requirements ? '<span class="requirement-shortage-key"></span> niedobór obsady' : ''}</p>`;
+  const primary=$('.planner-controls-primary');const manager=$('.planner-controls-manager');
+  for(const selector of ['#planner-tools-toggle','#planner-filters-toggle','#planner-show-areas','.planner-detail-toggle']){const control=primary.querySelector(selector);if(control)primary.append(control);}
+  primary.append(primary.querySelector('.planner-range-label'));
+  if(manager){
+    const requirement=$('#planner-requirements-open');if(requirement)manager.append(requirement);
+    for(const selector of ['.planner-raw-controls','#planner-undo','#planner-redo','#planner-snapshots','#planner-checkout','#planner-information','#planner-show-hours','#planner-hours-open','#planner-requirements-open']){const control=manager.querySelector(selector);if(control)manager.append(control);}
+  }
   resizePlannerColumns();
   if(data.raw_plan)$$('.planner-cell').forEach(cell=>cell.classList.toggle('raw-outside-range',cell.dataset.date<data.raw_plan.from_date||cell.dataset.date>data.raw_plan.to_date));
   state.plannerColumnResizeObserver?.disconnect();
@@ -6234,6 +6241,10 @@ function refreshConfigPanel() {
   dialog.dataset.refreshing = '1';
   $('#config-full-title').innerHTML = `<span class="config-scope-badge ${scope}">${scope === 'global' ? 'GLOBALNE' : 'PROJEKT'}</span>${escapeHtml(title)}`;
   $('#config-full-content').innerHTML = html;
+  if(scope==='global'){
+    $$('#config-full-content .config-scope-badge').forEach(badge=>badge.remove());
+    $$('#config-full-content h3').forEach(heading=>{if(heading.textContent.trim()===title||(state.configPanel==='global_users'&&heading.textContent.trim()==='Konta użytkowników systemu'))heading.remove();});
+  }
   bindSettings();
   requestAnimationFrame(() => { $('#config-full-content').scrollTop = state.configScroll || 0; dialog.dataset.dirty = ''; dialog.dataset.refreshing = ''; });
 }
