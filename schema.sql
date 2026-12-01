@@ -519,7 +519,8 @@ CREATE TABLE IF NOT EXISTS project_sequences (
 
 CREATE TABLE IF NOT EXISTS planner_vehicles (
   id INTEGER PRIMARY KEY,
-  project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  -- Creation context only; the global vehicle must survive deletion of this project.
+  project_id INTEGER NOT NULL,
   code TEXT NOT NULL,
   registration_number TEXT NOT NULL,
   sort_order INTEGER NOT NULL DEFAULT 0,

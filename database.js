@@ -1668,7 +1668,7 @@ function createRepository(db, defaultProjectId) {
       if (activityType === 'transport' && durationMinutes < 1) throw appError('Czas transportu musi wynosić co najmniej 1 minutę');
       const durationHours = activityType === 'transport' ? durationMinutes / 60 : 0;
       const requestedAllocation = source.allocated_hours === '' || source.allocated_hours === null || source.allocated_hours === undefined ? null : Number(source.allocated_hours);
-      const allocatedHours = activityType === 'work' && Number.isFinite(requestedAllocation) && requestedAllocation >= 0 ? Math.round(requestedAllocation * 100) / 100 : null;
+      const allocatedHours = activityType === 'work' && Number.isFinite(requestedAllocation) && requestedAllocation >= 0 ? Math.round(requestedAllocation * 60) / 60 : null;
       const shift = activityType === 'transport' ? 'Dzień' : clean(source.shift) || 'Dzień';
       const countInManpower = activityType === 'work' && Number(source.count_in_manpower) === 0 ? 0 : 1;
       const vehicleId = activityType === 'transport' ? asId(source.vehicle_id) : null;
@@ -1839,16 +1839,7 @@ function createRepository(db, defaultProjectId) {
     if (modes.size > 1) throw appError('Nie można łączyć pracy ON i OFF u jednego pracownika tego samego dnia, również pomiędzy projektami');
   }
 
-  function plannerTimeRangeHours(startValue, endValue) {
-    const start = nullableTime(startValue); const end = nullableTime(endValue);
-    if (!start || !end) return null;
-    const [startHour, startMinute] = start.split(':').map(Number); const [endHour, endMinute] = end.split(':').map(Number);
-    let minutes = (endHour * 60 + endMinute) - (startHour * 60 + startMinute);
-    if (minutes <= 0) minutes += 24 * 60;
-    return minutes / 60;
-  }
-
-  function validatePlannerAllocatedHours(userId, planDate, projectId, normalized, dailyHoursOverride = null) {
+  function validatePlannerAllocatedHours(userId, planDate, projectId, normalized) {
     const targetWork=normalized.filter(entry=>entry.activityType==='work');
     const rows=all("SELECT project_id,work_mode,allocated_hours FROM planner_entries WHERE user_id=? AND plan_date=? AND project_id!=? AND transport_mode!='transport_only' ORDER BY project_id,id",userId,planDate,projectId);
     const projects=new Map();
@@ -1856,17 +1847,9 @@ function createRepository(db, defaultProjectId) {
     if(targetWork.length){const values=new Set(targetWork.filter(entry=>entry.allocatedHours!==null).map(entry=>entry.allocatedHours));projects.set(Number(projectId),{mode:targetWork[0].workMode,values});}
     if(![...projects.values()].some(item=>item.values.size)) return;
     if([...projects.values()].some(item=>item.values.size>1)) throw appError('Projekt może mieć tylko jedną wartość przydzielonych godzin na osobę i dzień');
-    const mode=[...projects.values()][0]?.mode||'offline';
-    const savedTime=one('SELECT work_start_time,work_end_time FROM planner_time_adjustments WHERE project_id=? AND user_id=? AND plan_date=?',activeProjectId(),userId,planDate);
-    const customHours=Number.isFinite(Number(dailyHoursOverride))&&Number(dailyHoursOverride)>0?Number(dailyHoursOverride):plannerTimeRangeHours(savedTime?.work_start_time,savedTime?.work_end_time);
-    const dailyHours=customHours||Number(one('SELECT value FROM system_settings WHERE key=?',mode==='online'?'planner_online_hours':'planner_offline_hours')?.value||8);
-    const explicit=[...projects.values()].filter(item=>item.values.size).map(item=>[...item.values][0]);
-    const missing=projects.size-explicit.length; const total=explicit.reduce((sum,value)=>sum+value,0);
-    if(total>dailyHours+0.01) throw appError(`Przydział godzin do projektów przekracza dzienny czas pracy (${dailyHours} h)`);
-    if(!missing&&Math.abs(total-dailyHours)>0.01) throw appError(`Przydział godzin do projektów musi sumować się do dziennego czasu pracy (${dailyHours} h)`);
   }
 
-  function validatePlannerRawAllocatedHours(rawPlanId,userId,planDate,projectId,normalized,dailyHoursOverride=null){
+  function validatePlannerRawAllocatedHours(rawPlanId,userId,planDate,projectId,normalized){
     const targetWork=normalized.filter(entry=>entry.activityType==='work');
     const rows=all("SELECT project_id,work_mode,allocated_hours FROM planner_raw_entries WHERE raw_plan_id=? AND user_id=? AND plan_date=? AND project_id!=? AND transport_mode!='transport_only' ORDER BY project_id,id",rawPlanId,userId,planDate,projectId);
     const projects=new Map();
@@ -1874,13 +1857,6 @@ function createRepository(db, defaultProjectId) {
     if(targetWork.length)projects.set(Number(projectId),{mode:targetWork[0].workMode,values:new Set(targetWork.filter(entry=>entry.allocatedHours!==null).map(entry=>entry.allocatedHours))});
     if(![...projects.values()].some(item=>item.values.size))return;
     if([...projects.values()].some(item=>item.values.size>1))throw appError('Projekt może mieć tylko jedną wartość przydzielonych godzin na osobę i dzień');
-    const mode=[...projects.values()][0]?.mode||'offline';
-    const savedTime=one('SELECT work_start_time,work_end_time FROM planner_raw_time_adjustments WHERE raw_plan_id=? AND project_id=? AND user_id=? AND plan_date=?',rawPlanId,projectId,userId,planDate);
-    const customHours=Number.isFinite(Number(dailyHoursOverride))&&Number(dailyHoursOverride)>0?Number(dailyHoursOverride):plannerTimeRangeHours(savedTime?.work_start_time,savedTime?.work_end_time);
-    const dailyHours=customHours||Number(one('SELECT value FROM system_settings WHERE key=?',mode==='online'?'planner_online_hours':'planner_offline_hours')?.value||8);
-    const explicit=[...projects.values()].filter(item=>item.values.size).map(item=>[...item.values][0]);const missing=projects.size-explicit.length;const total=explicit.reduce((sum,value)=>sum+value,0);
-    if(total>dailyHours+0.01)throw appError(`Przydział godzin do projektów przekracza dzienny czas pracy (${dailyHours} h)`);
-    if(!missing&&Math.abs(total-dailyHours)>0.01)throw appError(`Przydział godzin do projektów musi sumować się do dziennego czasu pracy (${dailyHours} h)`);
   }
 
   // A person's day is global; edits made from another project must share one comparison baseline.
@@ -2270,6 +2246,7 @@ function createRepository(db, defaultProjectId) {
     const previousProjectUserIds = all(`SELECT DISTINCT pe.user_id FROM planner_entries pe
       JOIN projects p ON p.id=pe.project_id AND p.active=1
       WHERE pe.plan_date=? AND pe.transport_mode!='transport_only' ORDER BY pe.user_id`, previousDateValue.toISOString().slice(0, 10)).map(row => Number(row.user_id));
+    const previousActivity=currentUserIds.length?all(`SELECT user_id,plan_date,work_mode,transport_mode FROM planner_entries entry WHERE user_id IN (${currentUserIds.map(()=>'?').join(',')}) AND plan_date=(SELECT MAX(prior.plan_date) FROM planner_entries prior WHERE prior.user_id=entry.user_id AND prior.plan_date<?)`,...currentUserIds,range.from):[];
     const dayComments = all(`SELECT comment.* FROM planner_day_comments comment JOIN project_memberships pm ON pm.user_id=comment.user_id
       WHERE pm.project_id=? AND pm.active=1 AND pm.planner_enabled=1 AND comment.plan_date BETWEEN ? AND ?`, activeProjectId(), range.from, range.to);
     const historyVisibility = canManageRequirements ? { sql:'',params:[] } : { sql:'AND user_id=?',params:[Number(currentUser?.id||0)] };
@@ -2283,7 +2260,7 @@ function createRepository(db, defaultProjectId) {
       online: Number(one("SELECT value FROM system_settings WHERE key='planner_online_hours'")?.value || 10.5),
       offline: Number(one("SELECT value FROM system_settings WHERE key='planner_offline_hours'")?.value || 8)
     };
-    return { ...range, users, entries, cross_project_entries: crossProjectEntries, proposed_entries: proposedEntries, previous_project_user_ids: previousProjectUserIds, incoming_cross_project_requests: incomingCrossProjectRequests, outgoing_cross_project_requests: outgoingCrossProjectRequests, assignment_projects: assignmentProjects, requirement_projects: requirementProjects, absences, day_comments: dayComments, history_counts: historyCounts, information_queue: informationQueue, planner_lock: currentPlannerLock, shared_user_locks: sharedUserLocks, holidays, annotations, overlap_reviews: overlapReviews, time_adjustments: canManageRequirements ? timeAdjustments : [], work, summary, area_summary, area_day_summary, shift_summary, mode_summary, areas: hierarchy.groups, vehicles, requirements, project_requirements: projectRequirements, time_details: timeDetails, default_work_hours: defaultWorkHours, can_manage_requirements: canManageRequirements, can_manage_time: canManageRequirements };
+    return { ...range, users, entries, cross_project_entries: crossProjectEntries, proposed_entries: proposedEntries, previous_project_user_ids: previousProjectUserIds,previous_activity:previousActivity, incoming_cross_project_requests: incomingCrossProjectRequests, outgoing_cross_project_requests: outgoingCrossProjectRequests, assignment_projects: assignmentProjects, requirement_projects: requirementProjects, absences, day_comments: dayComments, history_counts: historyCounts, information_queue: informationQueue, planner_lock: currentPlannerLock, shared_user_locks: sharedUserLocks, holidays, annotations, overlap_reviews: overlapReviews, time_adjustments: canManageRequirements ? timeAdjustments : [], work, summary, area_summary, area_day_summary, shift_summary, mode_summary, areas: hierarchy.groups, vehicles, requirements, project_requirements: projectRequirements, time_details: timeDetails, default_work_hours: defaultWorkHours, can_manage_requirements: canManageRequirements, can_manage_time: canManageRequirements };
   }
 
   function plannerTimeCalculation(range, users, entries, absences, holidays, adjustments = [], visibleRange = range) {
@@ -2321,6 +2298,10 @@ function createRepository(db, defaultProjectId) {
       const isSunday = weekday === 0;
       const isWorkingDay = !isSaturday && !isSunday && !holiday;
       const workEntries = dayEntries.filter(item => item.transport_mode !== 'transport_only');
+      const projectAllocations=new Map();
+      for(const entry of workEntries)if(!projectAllocations.has(Number(entry.project_id)))projectAllocations.set(Number(entry.project_id),entry.allocated_hours==null?null:Number(entry.allocated_hours));
+      const explicitHours=[...projectAllocations.values()].filter(value=>value!==null).reduce((sum,value)=>sum+value,0);
+      const fullyAllocated=workEntries.length>0&&[...projectAllocations.values()].every(value=>value!==null);
       const travelHours = dayEntries.filter(item => item.transport_mode === 'transport_only')
         .reduce((sum, item) => sum + Math.max(0, Number(item.duration_hours || 0)), 0);
       let actual = 0; let credited = 0; let overtimeRaw = 0; let overtimeWeighted = 0; let label = '';
@@ -2333,7 +2314,7 @@ function createRepository(db, defaultProjectId) {
         if (!workEntries.length) {
           label = `T · Podróż służbowa${travelHours ? ` · ${formatTransportDuration(travelHours)}` : ''}`;
         } else {
-          actual = workEntries.some(item => item.work_mode === 'online') ? onlineHours : offlineHours;
+          actual = fullyAllocated?explicitHours:Math.max(explicitHours,workEntries.some(item => item.work_mode === 'online') ? onlineHours : offlineHours);
           label = workEntries.some(item => item.work_mode === 'online') ? 'ON' : 'OFF';
           if (travelHours) {
             label += ` + T ${formatTransportDuration(travelHours)}`;
@@ -2343,7 +2324,7 @@ function createRepository(db, defaultProjectId) {
       const actualAdjustment = Number(adjustment.actual_hours_adjustment || 0);
       const manualStart = nullableTime(adjustment.work_start_time);
       const manualEnd = nullableTime(adjustment.work_end_time);
-      if (!absence && manualStart && manualEnd) {
+      if (!absence && !fullyAllocated && manualStart && manualEnd) {
         const [startHour, startMinute] = manualStart.split(':').map(Number);
         const [endHour, endMinute] = manualEnd.split(':').map(Number);
         let workedMinutes = (endHour * 60 + endMinute) - (startHour * 60 + startMinute);
@@ -2438,7 +2419,7 @@ function createRepository(db, defaultProjectId) {
     touchPlannerLock(currentUser);
     if (clearAll || absenceType || normalized.some(entry => entry.activityType === 'transport')) touchPlannerGlobalLock(userId, planDate, currentUser);
     if(!clearAll)validatePlannerWorkMode(userId, planDate, activeProjectId(), normalized);
-    if(!clearAll)validatePlannerAllocatedHours(userId, planDate, activeProjectId(), normalized, plannerTimeRangeHours(input.work_start_time,input.work_end_time));
+    if(!clearAll)validatePlannerAllocatedHours(userId, planDate, activeProjectId(), normalized);
     validatePlannerProjectLimit(userId, planDate, activeProjectId(), normalized.some(entry => entry.activityType === 'work'));
     let awaitingApproval=0;
     const before = plannerDayState(userId, planDate);
@@ -2843,6 +2824,10 @@ function createRepository(db, defaultProjectId) {
     data.entries = entries; data.cross_project_entries = crossProjectEntries;
     data.absences = all(`SELECT id,user_id,absence_date,absence_type,note FROM planner_raw_absences
       WHERE raw_plan_id=? AND absence_date BETWEEN ? AND ? ORDER BY absence_date,user_id`, plan.id, range.from, range.to).map(item => ({ ...item, id: -Number(item.id), raw_absence_id: Number(item.id) })).concat(contextAbsences);
+    const rawPreviousActivity=all(`SELECT user_id,plan_date,work_mode,transport_mode FROM planner_raw_entries entry WHERE raw_plan_id=? AND plan_date=(SELECT MAX(prior.plan_date) FROM planner_raw_entries prior WHERE prior.raw_plan_id=entry.raw_plan_id AND prior.user_id=entry.user_id AND prior.plan_date<?)`,plan.id,range.from);
+    const previousCandidates=[...(data.previous_activity||[]).filter(entry=>outside(entry.plan_date)),...rawPreviousActivity];
+    const previousDates=new Map();for(const entry of previousCandidates)if(entry.plan_date>(previousDates.get(entry.user_id)||''))previousDates.set(entry.user_id,entry.plan_date);
+    data.previous_activity=previousCandidates.filter(entry=>previousDates.get(entry.user_id)===entry.plan_date);
     const rawPreviousDate = new Date(`${range.from}T12:00:00Z`); rawPreviousDate.setUTCDate(rawPreviousDate.getUTCDate() - 1);
     data.previous_project_user_ids = all("SELECT DISTINCT user_id FROM planner_raw_entries WHERE raw_plan_id=? AND plan_date=? AND transport_mode!='transport_only'", plan.id, rawPreviousDate.toISOString().slice(0, 10)).map(row => Number(row.user_id));
     const byDate = new Map(); visible.filter(entry => Number(entry.count_in_manpower) !== 0).forEach(entry => { if (!byDate.has(entry.plan_date)) byDate.set(entry.plan_date, []); byDate.get(entry.plan_date).push(entry); });
@@ -2905,7 +2890,7 @@ function createRepository(db, defaultProjectId) {
     if(hasTimeAdjustment&&Boolean(rawStart)!==Boolean(rawEnd))throw appError('Podaj jednocześnie godzinę rozpoczęcia i zakończenia pracy');
     const workStart=rawStart?nullableTime(rawStart):null; const workEnd=rawEnd?nullableTime(rawEnd):null;
     if(hasTimeAdjustment&&((rawStart&&!workStart)||(rawEnd&&!workEnd)))throw appError('Godziny pracy muszą mieć format HH:MM');
-    if(!Number(input.clear_all_projects))validatePlannerRawAllocatedHours(plan.id,userId,planDate,targetProjectId,normalized,plannerTimeRangeHours(workStart,workEnd));
+    if(!Number(input.clear_all_projects))validatePlannerRawAllocatedHours(plan.id,userId,planDate,targetProjectId,normalized);
     const insert = db.prepare(`INSERT INTO planner_raw_entries(raw_plan_id,project_id,user_id,plan_date,shift,controller_group_id,work_mode,transport_mode,duration_hours,allocated_hours,count_in_manpower,vehicle_id,note)
       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`);
     db.exec('BEGIN IMMEDIATE');
@@ -3399,7 +3384,7 @@ function createRepository(db, defaultProjectId) {
     if (!registrationNumber || registrationNumber.length > 32) throw appError('Numer rejestracyjny jest wymagany i może mieć maksymalnie 32 znaki');
     const duplicate = one(`SELECT id FROM planner_vehicles WHERE active=1 AND id!=? AND
       (code=? COLLATE NOCASE OR registration_number=? COLLATE NOCASE)`, asId(id) || 0, code, registrationNumber);
-    if (duplicate) throw appError('Kod auta lub numer rejestracyjny jest już używany w tym projekcie');
+    if (duplicate) throw appError('Kod auta lub numer rejestracyjny jest już używany na globalnej liście aut');
     let vehicleId = asId(id);
     if (vehicleId) {
       const result = db.prepare('UPDATE planner_vehicles SET code=?,registration_number=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND active=1')
@@ -3468,7 +3453,7 @@ function createRepository(db, defaultProjectId) {
   }
 
   function calendarData(input, currentUser) {
-    const range = safeDateRange(input.from, input.to, 31);
+    const range = safeDateRange(input.from, input.to, 366);
     const scopeControllers = controllersForScope(input.scope || 'all');
     const controllerIds = new Set(scopeControllers.map(row => row.id));
     const types = new Set(Array.isArray(input.types) && input.types.length ? input.types : ['task', 'point', 'status', 'goal', 'note', 'annotation']);

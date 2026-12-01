@@ -142,6 +142,14 @@ export function prepareDatabase(db, { seedDemo, demoLimit = 100 }) {
   runMigration(db, '064-remove-configured-user-areas', () => removeConfiguredUserAreas(db));
   runMigration(db, '065-formal-planner-model', () => migrateFormalPlannerModel(db));
   runMigration(db, '066-planner-notification-snapshots', () => ensureColumn(db,'notifications','planner_changes_json',"TEXT NOT NULL DEFAULT ''"));
+  runMigration(db,'067-global-planner-vehicles',()=>{
+    // Keep vehicle IDs referenced by production and RAW, but remove project-owned lifetime.
+    if(!db.prepare('PRAGMA foreign_key_list(planner_vehicles)').all().length)return;
+    db.exec('PRAGMA foreign_keys=OFF');db.exec('BEGIN IMMEDIATE');
+    try{db.exec(`CREATE TABLE planner_vehicles_global(id INTEGER PRIMARY KEY,project_id INTEGER NOT NULL,code TEXT NOT NULL,registration_number TEXT NOT NULL,sort_order INTEGER NOT NULL DEFAULT 0,active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)),created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,UNIQUE(project_id,code),UNIQUE(project_id,registration_number)) STRICT;
+      INSERT INTO planner_vehicles_global SELECT * FROM planner_vehicles;
+      DROP TABLE planner_vehicles;ALTER TABLE planner_vehicles_global RENAME TO planner_vehicles;`);db.exec('COMMIT');}catch(error){db.exec('ROLLBACK');throw error;}finally{db.exec('PRAGMA foreign_keys=ON');}
+  });
   return defaultProjectId;
 }
 

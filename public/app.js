@@ -18,7 +18,7 @@ const state = {
   overview: null, announcements: [], meetingSummaries: [], notifications: [], communicationPreferences: { digest_enabled: 0 }, navigationCounts: {}, mine: null, dashboard: {}, status: [], tasks: [], points: [], externalDependencies: [], notes: [], goals: [], planner: null, calendar: null, history: [], savedViews: [], operations: null, securityEvents: [], loadSequence: 0,
   dialog: null, dialogStack: [], dialogInitial: '', dirtyCloseAttempt: new WeakSet(), goalDraftLinks: [], goalPickerCollections: null, linkDraft: [], statusMode: 'list', taskMode: 'board', taskShowCompleted: false, pointMode: 'list', pointSection: 'points', trendPeriod: 'week',
   functionGroupController: '', functionPointGroup: null, functionPointDraft: [],
-  notesFrom: '', notesTo: '', notesWeek: '', draggingTask: false, plannerFrom: '', plannerDays: 14, plannerShowHours: false, plannerShowAreas: false, plannerShowHistory: false, plannerDetailedView: false, plannerToolsVisible: false, plannerFiltersVisible: false,
+  notesFrom: '', notesTo: '', notesWeek: '', draggingTask: false, plannerFrom: '', plannerDays: 14, plannerShowHours: false, plannerShowAreas: false, plannerShowHistory: false, plannerToolsVisible: false, plannerFiltersVisible: false,
   plannerCell: null, plannerClipboard: null, plannerDragEntry: null, plannerDragDay: null, plannerDragging: false, plannerSelection: new Set(), plannerEntrySelection: new Set(), plannerExpandedCells: new Set(), plannerSelectionAnchor: null, plannerScrollLeft: 0, plannerScrollTop: 0, plannerSelectionAbort: null, plannerRawPlans: [], plannerRawPlanId: null, plannerHoursChartReport: null, plannerHoursChartFrom: '', plannerHoursChartTo: '', plannerHoursChartMode: 'weekly', calendarFrom: '', calendarTo: '', calendarMode: 'week', calendarTypes: ['task', 'point', 'status', 'goal', 'note', 'annotation'], calendarPriorities: [...PRIORITY_VALUES], calendarOnlyMine: false, calendarCategory: '', calendarPlanner: null, calendarPlanningVisible: false, calendarRequirementEdit: false,
   plannerFilters: { users: [], projects: [], modes: [], shifts: [], activities: [] }, plannerFiltersLoaded: false, plannerHighlightedUsers: new Set(), plannerHighlightedDates: new Set(), plannerSnapshots: [], plannerUndoStack: [], plannerRedoStack: [], plannerHistoryReplaying: false,
   plannerRequirementEdit: false, requirementProjectId: null, requirementLevel: 'areas', requirementFrom: '', requirementDays: 14, requirementData: null, requirementDraft: new Map(), requirementBaseline: new Map(), requirementDirty: new Set(), requirementSelection: null, requirementCollapsedGroups: new Set(), plannerCollapsedRequirementProjects: new Set(), requirementGridAbort: null, requirementPointerSelecting: false, requirementFill: null,
@@ -54,7 +54,7 @@ const pageCopy = {
   mine: ['Start', 'Twoja praca, terminy i najbliższy plan', ''],
   operations: ['Priorytety i odprawy', 'Wspólna kolejka działań oraz opublikowane plany pracy', ''],
   planner: ['Plan', 'Planner manpoweru i kalendarz projektu', ''],
-  calendar: ['Plan · Kalendarz', 'Zintegrowany harmonogram i adnotacje projektu', '+ Adnotacja'],
+  calendar: ['Plan', 'Planner manpoweru i kalendarz projektu', '+ Adnotacja'],
   status: ['Status', 'Konfigurowalne grupy, podgrupy i pola weryfikacji', '+ Dodaj punkt'],
   tasks: ['Praca · Zadania', 'Zadania, punkty, zależności i kamienie milowe w jednym module', '+ Nowe zadanie'],
   goals: ['Praca · Kamienie milowe', 'Najważniejsze rezultaty i daty kontrolne projektu', '+ Nowy kamień milowy'],
@@ -616,8 +616,6 @@ function bindShell() {
   $('#planner-dialog-cancel').addEventListener('click', () => $('#planner-dialog').close());
   $('#planner-entry-add-work').addEventListener('click', () => appendPlannerEntry('work'));
   $('#planner-entry-add-transport').addEventListener('click', () => appendPlannerEntry('transport'));
-  $('#planner-work-start').addEventListener('input', rebalancePlannerAutoAllocations);
-  $('#planner-work-end').addEventListener('input', rebalancePlannerAutoAllocations);
   $('#planner-form').addEventListener('submit', savePlannerCell);
   $('#planner-day-kind').addEventListener('change', updatePlannerDayKind);
   $('#planner-requirements-close').addEventListener('click', () => $('#planner-requirements-dialog').close());
@@ -1053,6 +1051,7 @@ function startLiveSync() {
               if (openDialog.dirty) toast('Ten otwarty element został zmieniony przez inną osobę. Twoje pola pozostają bez zmian; zapis wymaga ponownego otwarcia najnowszej wersji.', true);
               else { await openRecord(openDialog.type, fresh, null, null, true); toast('Otwarty element zaktualizowano na żywo'); }
             }
+  return `<section class="calendar-integrated-planning"><header><span><strong>Planowanie manpoweru</strong><small>Obsada i zapotrzebowanie w tych samych kolumnach dni co aktywności powyżej.</small></span>${data.can_manage_requirements ? `<button type="button" class="secondary ${state.calendarRequirementEdit ? 'active-toggle' : ''}" id="calendar-requirements-toggle">Zapotrzebowanie</button>` : ''}</header><div id="calendar-inline-requirements" class="calendar-planning-grid"><table class="planner-table compact" style="--planner-days:${days.length};--requirement-days:${days.length}"><colgroup><col class="calendar-planning-label-col">${days.map(() => '<col>').join('')}</colgroup><tbody>${summaryRows || `<tr><td colspan="${days.length + 1}" class="empty">Brak obszarów.</td></tr>`}${editorRows}</tbody></table></div></section>`;
           }
         }
       } catch { /* EventSource ponowi połączenie, a okresowe sprawdzanie pozostaje aktywne. */ }
@@ -1206,6 +1205,8 @@ async function setView(view) {
   if (view === 'settings' && state.me.role === 'user') return;
   if (view === 'operations' && !canCoordinate()) return;
   if (view === 'announcements' && state.view !== 'announcements') { state.announcementLabelFilter = ''; state.announcementImportanceFilter = ''; }
+  if(state.view==='planner'&&view==='calendar'){state.calendarFrom=state.plannerFrom;state.calendarTo=addDays(state.plannerFrom,state.plannerDays-1);}
+  if(state.view==='calendar'&&view==='planner'){state.plannerFrom=state.calendarFrom;state.plannerDays=dateRange(state.calendarFrom,state.calendarTo).length;}
   state.view = view;
   document.body.classList.remove('nav-open');
   updateNavigationToggle();
@@ -2425,12 +2426,25 @@ function plannerFilterBar(data) {
   const projects=(data.assignment_projects||[]).filter(project=>[...(data.entries||[]),...(data.cross_project_entries||[])].some(entry=>Number(entry.project_id)===Number(project.id))||Number(project.id)===Number(state.me.current_project?.id));
   const picker=(key,label,options)=>{
     const selected=new Set((state.plannerFilters[key]||[]).map(String));
-    return `<details class="multi-user-select planner-filter-picker" data-planner-filter="${key}"><summary>${escapeHtml(selected.size?`${label} · ${selected.size}`:label)}</summary><div class="mentions assignee-grid">${key==='users'?'<input class="multi-choice-search" type="search" placeholder="Szukaj osoby…">':''}${options.map(option=>`<label class="mention"><input type="checkbox" data-planner-filter-option value="${escapeHtml(option.value)}" ${selected.has(String(option.value))?'checked':''}><span>${escapeHtml(option.label)}</span></label>`).join('')||'<p class="sub">Brak dostępnych opcji</p>'}<footer><button type="button" class="mini" data-planner-filter-reset>Wyczyść</button><button type="button" class="primary" data-planner-filter-apply>Zastosuj</button></footer></div></details>`;
+    return `<details class="multi-user-select planner-filter-picker" data-planner-filter="${key}"><summary>${escapeHtml(selected.size?`${label} · ${selected.size}`:label)}</summary><div class="mentions assignee-grid">${key==='users'?'<input class="multi-choice-search" type="search" placeholder="Szukaj osoby…">':''}${options.map(option=>`<label class="mention"><input type="checkbox" data-planner-filter-option value="${escapeHtml(option.value)}" ${(!selected.size||selected.has(String(option.value)))?'checked':''}><span>${escapeHtml(option.label)}</span></label>`).join('')||'<p class="sub">Brak dostępnych opcji</p>'}<footer><button type="button" class="mini" data-planner-filter-all>Zaznacz wszystkie</button><button type="button" class="mini" data-planner-filter-reset>Odznacz wszystkie</button><button type="button" class="primary" data-planner-filter-apply>Zastosuj</button></footer></div></details>`;
   };
   return `<section class="planner-filter-bar"><header><b>Filtry widoku</b><small>Wewnątrz kategorii działa LUB, pomiędzy kategoriami ORAZ.</small></header><div>${picker('users','Pracownicy',(data.users||[]).map(user=>({value:user.id,label:user.display_name})))}${picker('projects','Projekty',projects.map(project=>({value:project.id,label:project.planner_short_code||project.code})))}${picker('modes','Tryb',[{value:'online',label:'ON'},{value:'offline',label:'OFF'}])}${picker('shifts','Zmiana',[{value:'Dzień',label:'Dzień'},{value:'Noc',label:'Noc'}])}${picker('activities','Aktywność',[{value:'work',label:'Praca'},{value:'transport',label:'Transport'},{value:'vacation',label:'Urlop'},{value:'time_off',label:'Wolne'}])}<button type="button" class="mini planner-filter-clear-all" id="planner-filter-clear">Wyczyść wszystkie filtry</button></div></section>`;
 }
 
+function planRangeControls(prefix,from,to){
+  return `<div class="shared-plan-range"><div><button class="mini" data-plan-range-shift="-1">←</button><button class="mini" data-plan-range-today>Dzisiaj</button><button class="mini" data-plan-range-shift="1">→</button></div><div class="calendar-modes">${[['day','Dzień'],['week','Tydzień'],['month','Miesiąc'],['custom','Dowolny']].map(([key,label])=>`<button class="mini ${state.calendarMode===key?'active-toggle':''}" data-plan-range-mode="${key}">${label}</button>`).join('')}</div><label>Od <input type="date" id="${prefix}-from" value="${from}"></label><label>Do <input type="date" id="${prefix}-to" value="${to}"></label><button class="secondary" data-plan-range-apply>Pokaż</button></div>`;
+}
+function bindPlanRangeControls(prefix){
+  const reload=()=>state.view==='planner'?reloadPlanner():reloadCalendar();
+  const apply=async(from,to)=>{if(!from||!to||from>to||dateRange(from,to).length>366){toast('Wybierz zakres od 1 do 366 dni',true);return;}state.plannerFrom=state.calendarFrom=from;state.calendarTo=to;state.plannerDays=dateRange(from,to).length;clearPlannerSelections(false);await reload();};
+  $$('[data-plan-range-shift]').forEach(button=>button.onclick=()=>apply(addDays(state.calendarFrom,Number(button.dataset.planRangeShift)*state.plannerDays),addDays(state.calendarTo,Number(button.dataset.planRangeShift)*state.plannerDays)));
+  $$('[data-plan-range-mode]').forEach(button=>button.onclick=()=>{const mode=button.dataset.planRangeMode;state.calendarMode=mode;const anchor=state.calendarFrom;if(mode==='custom'){render();return;}const from=mode==='week'?mondayOf(anchor):mode==='month'?anchor.slice(0,7)+'-01':anchor;const to=mode==='week'?addDays(from,6):mode==='month'?new Date(Date.UTC(Number(from.slice(0,4)),Number(from.slice(5,7)),0)).toISOString().slice(0,10):from;return apply(from,to);});
+  $('[data-plan-range-today]').onclick=()=>apply(today(),addDays(today(),state.plannerDays-1));
+  $('[data-plan-range-apply]').onclick=()=>{state.calendarMode='custom';return apply($(`#${prefix}-from`).value,$(`#${prefix}-to`).value);};
+}
+
 function renderPlanner() {
+  state.calendarFrom=state.plannerFrom;state.calendarTo=addDays(state.plannerFrom,state.plannerDays-1);
   queueMicrotask(decorateUnifiedWorkspace);
   const previousPlannerScroll = $('.planner-scroll');
   if (previousPlannerScroll) { state.plannerScrollLeft = previousPlannerScroll.scrollLeft; state.plannerScrollTop = previousPlannerScroll.scrollTop; }
@@ -2447,13 +2461,13 @@ function renderPlanner() {
   const holidayMap = new Map((data.holidays || []).map(item => [item.holiday_date, item]));
   const overlapMap = new Map((data.overlap_reviews || []).map(item => [`${item.user_id}:${item.plan_date}`, item]));
   const summaryMap = new Map((filtered.summary || []).map(item => [item.plan_date, item]));
-  const detailed = state.plannerDetailedView;
+  const detailed = state.plannerShowAreas || (canCoordinate()&&state.plannerShowHours);
   const lock=data.planner_lock; const ownLock=lock&&Number(lock.locked_by)===Number(state.me.id);
   const sharedLocksBanner=plannerSharedLocksBanner(data.shared_user_locks||[]);
   const checkoutBlocked=Boolean(lock&&!ownLock);
   const activeFilterCount=Object.values(state.plannerFilters).reduce((sum,values)=>sum+values.length,0);
-  const primaryControls=`<div class="planner-controls planner-controls-primary"><span class="planner-date-navigation"><button class="mini planner-shift" data-days="-${state.plannerDays}" aria-label="Poprzedni zakres">←</button><button class="mini" id="planner-today">Dzisiaj</button><button class="mini planner-shift" data-days="${state.plannerDays}" aria-label="Następny zakres">→</button></span><label>Zakres <select id="planner-days"><option value="7">7 dni</option><option value="14">14 dni</option><option value="28">28 dni</option><option value="31">31 dni</option><option value="90">Kwartał</option><option value="365">Rok</option></select></label>${data.can_manage_requirements ? `<button class="mini requirement-button ${state.plannerRequirementEdit ? 'active-toggle' : ''}" id="planner-requirements-open" aria-pressed="${state.plannerRequirementEdit}">Zapotrzebowanie${state.requirementDirty.size ? ` · ${state.requirementDirty.size}` : ''}</button>` : ''}<button class="mini ${state.plannerFiltersVisible ? 'active-toggle' : ''}" id="planner-filters-toggle" aria-expanded="${state.plannerFiltersVisible}">Filtry${activeFilterCount?` · ${activeFilterCount}`:''}</button>${canCoordinate()?`<button class="mini planner-tools-toggle ${state.plannerToolsVisible ? 'active-toggle' : ''}" id="planner-tools-toggle" aria-expanded="${state.plannerToolsVisible}">${state.plannerToolsVisible ? 'Ukryj narzędzia' : 'Pokaż narzędzia'}</button>`:''}<label class="planner-detail-toggle"><input type="checkbox" id="planner-detail-toggle" ${detailed ? 'checked' : ''}> Pokaż szczegóły</label><label class="planner-detail-toggle"><input type="checkbox" id="planner-history-toggle" ${state.plannerShowHistory ? 'checked' : ''}> Pokaż historię</label>${detailed ? `<span class="planner-detail-options"><button type="button" class="mini ${state.plannerShowHours ? 'active-toggle' : ''}" id="planner-show-hours" aria-pressed="${state.plannerShowHours}">Pokaż godziny</button><button type="button" class="mini ${state.plannerShowAreas ? 'active-toggle' : ''}" id="planner-show-areas" aria-pressed="${state.plannerShowAreas}">Pokaż przypisanie obszarów</button></span>` : ''}<span class="planner-range-label">${displayDate(days[0])} – ${displayDate(days.at(-1))}</span></div>`;
-  const managerControls=canCoordinate()?`<div class="planner-controls planner-controls-manager">${data.raw_plan?'':`<button class="mini planner-history-action" id="planner-undo" ${state.plannerUndoStack.length?'':'disabled'} title="Cofnij własną zmianę planu produkcyjnego">↶ Cofnij <span>(${state.plannerUndoStack.length})</span></button><button class="mini planner-history-action" id="planner-redo" ${state.plannerRedoStack.length?'':'disabled'} title="Ponów własną zmianę planu produkcyjnego">↷ Ponów <span>(${state.plannerRedoStack.length})</span></button>`}<button class="mini" id="planner-snapshots">Snapshoty</button><button class="mini ${data.information_queue?.some(item=>item.status==='pending')?'warning-toggle':''}" id="planner-information">Zmiany do przekazania · ${(data.information_queue||[]).filter(item=>item.status==='pending').length}</button>${data.can_manage_time?'<button class="mini" id="planner-hours-open">Czas pracy i nadgodziny</button>':''}${plannerRawControls()}<button class="mini ${ownLock?'active-toggle':''}" id="planner-checkout" ${checkoutBlocked?'disabled':''} title="${checkoutBlocked?'Najpierw należy zaewidencjonować projekt blokujący Planner.':''}">${ownLock?'Zaewidencjonuj':checkoutBlocked?'Wyewidencjonowanie zablokowane':'Wyewidencjonuj'}</button></div>`:'';
+  const primaryControls=`<div class="planner-controls planner-controls-primary">${planRangeControls('planner-range',days[0],days.at(-1))}${data.can_manage_requirements ? `<button class="mini requirement-button ${state.plannerRequirementEdit ? 'active-toggle' : ''}" id="planner-requirements-open" aria-pressed="${state.plannerRequirementEdit}">Zapotrzebowanie${state.requirementDirty.size ? ` · ${state.requirementDirty.size}` : ''}</button>` : ''}<button class="mini ${state.plannerFiltersVisible ? 'active-toggle' : ''}" id="planner-filters-toggle" aria-expanded="${state.plannerFiltersVisible}">Filtry${activeFilterCount?` · ${activeFilterCount}`:''}</button>${canCoordinate()?`<button class="mini planner-tools-toggle ${state.plannerToolsVisible ? 'active-toggle' : ''}" id="planner-tools-toggle" aria-expanded="${state.plannerToolsVisible}">${state.plannerToolsVisible ? 'Ukryj narzędzia' : 'Pokaż narzędzia'}</button>`:''}<label class="planner-detail-toggle"><input type="checkbox" id="planner-history-toggle" ${state.plannerShowHistory ? 'checked' : ''}> Pokaż historię</label><button type="button" class="mini ${state.plannerShowAreas?'active-toggle':''}" id="planner-show-areas" aria-pressed="${state.plannerShowAreas}">Pokaż przypisanie obszarów</button><span class="planner-range-label">${displayDate(days[0])} – ${displayDate(days.at(-1))}</span></div>`;
+  const managerControls=canCoordinate()?`<div class="planner-controls planner-controls-manager"><button type="button" class="mini ${state.plannerShowHours?'active-toggle':''}" id="planner-show-hours" aria-pressed="${state.plannerShowHours}">Pokaż godziny</button>${data.raw_plan?'':`<button class="mini planner-history-action" id="planner-undo" ${state.plannerUndoStack.length?'':'disabled'} title="Cofnij własną zmianę planu produkcyjnego">↶ Cofnij <span>(${state.plannerUndoStack.length})</span></button><button class="mini planner-history-action" id="planner-redo" ${state.plannerRedoStack.length?'':'disabled'} title="Ponów własną zmianę planu produkcyjnego">↷ Ponów <span>(${state.plannerRedoStack.length})</span></button>`}<button class="mini" id="planner-snapshots">Snapshoty</button><button class="mini ${data.information_queue?.some(item=>item.status==='pending')?'warning-toggle':''}" id="planner-information">Zmiany do przekazania · ${(data.information_queue||[]).filter(item=>item.status==='pending').length}</button>${data.can_manage_time?'<button class="mini" id="planner-hours-open">Czas pracy i nadgodziny</button>':''}${plannerRawControls()}<button class="mini ${ownLock?'active-toggle':''}" id="planner-checkout" ${checkoutBlocked?'disabled':''} title="${checkoutBlocked?'Najpierw należy zaewidencjonować projekt blokujący Planner.':''}">${ownLock?'Zaewidencjonuj':checkoutBlocked?'Wyewidencjonowanie zablokowane':'Wyewidencjonuj'}</button></div>`:'';
   $('#content').innerHTML = `<section class="planner-command compact ${data.raw_plan ? 'raw-mode' : ''}">${primaryControls}${managerControls}${lock&&!ownLock?`<div class="planner-lock-banner">Plan projektu wyewidencjonował(a) <b>${escapeHtml(lock.locked_by_name)}</b>. Pozostali użytkownicy mają dostęp tylko do odczytu.</div>`:''}${sharedLocksBanner}${data.raw_plan ? `<div class="planner-raw-banner"><b>PRYWATNY RAW · ${escapeHtml(data.raw_plan.name)}</b><span>Zmiany: ${data.raw_changes?.length || 0} · plan produkcyjny pozostaje bez zmian do publikacji</span></div>` : ''}</section>${state.plannerFiltersVisible?plannerFilterBar(data):''}
   ${canCoordinate() ? plannerBulkToolbar() : ''}
   ${canCoordinate() ? plannerCrossProjectRequestsHtml(data.incoming_cross_project_requests || [], data.outgoing_cross_project_requests || []) : ''}
@@ -2465,11 +2479,7 @@ function renderPlanner() {
   state.plannerColumnResizeObserver = new ResizeObserver(resizePlannerColumns);
   if ($('.planner-unified .planner-scroll')) state.plannerColumnResizeObserver.observe($('.planner-unified .planner-scroll'));
   $('#content').classList.toggle('planner-hide-areas', !detailed || !state.plannerShowAreas);
-  $('#planner-days').value = String(state.plannerDays);
-  $('#planner-days').addEventListener('change', async event => { state.plannerDays = Number(event.target.value); state.plannerScrollLeft = 0; state.plannerScrollTop = 0; clearPlannerSelections(false); await reloadPlanner(); });
-  $$('.planner-shift').forEach(button => button.addEventListener('click', async () => { state.plannerFrom = addDays(state.plannerFrom, Number(button.dataset.days)); state.plannerScrollLeft = 0; state.plannerScrollTop = 0; clearPlannerSelections(false); await reloadPlanner(); }));
-  $('#planner-today').addEventListener('click', async () => { state.plannerFrom = mondayOf(today()); state.plannerScrollLeft = 0; state.plannerScrollTop = 0; clearPlannerSelections(false); await reloadPlanner(); });
-  $('#planner-detail-toggle')?.addEventListener('change', event => { state.plannerDetailedView = event.target.checked; renderPlanner(); });
+  bindPlanRangeControls('planner-range');
   $('#planner-history-toggle')?.addEventListener('change', event => { state.plannerShowHistory = event.target.checked; renderPlanner(); });
   $('#planner-show-hours')?.addEventListener('click', () => { state.plannerShowHours = !state.plannerShowHours; renderPlanner(); });
   $('#planner-show-areas')?.addEventListener('click', () => { state.plannerShowAreas = !state.plannerShowAreas; renderPlanner(); });
@@ -2482,9 +2492,10 @@ function renderPlanner() {
   $('#planner-redo')?.addEventListener('click', () => replayPlannerAction('redo'));
   $('#planner-filters-toggle')?.addEventListener('click', () => { state.plannerFiltersVisible = !state.plannerFiltersVisible; renderPlanner(); });
   $$('.planner-filter-picker').forEach(picker=>{
+    picker.querySelector('[data-planner-filter-all]')?.addEventListener('click',()=>picker.querySelectorAll('[data-planner-filter-option]').forEach(input=>input.checked=true));
     picker.querySelector('.multi-choice-search')?.addEventListener('input',event=>{const term=event.target.value.trim().toLocaleLowerCase('pl');picker.querySelectorAll('.mention').forEach(label=>{label.hidden=Boolean(term)&&!label.textContent.toLocaleLowerCase('pl').includes(term);});});
     picker.querySelector('[data-planner-filter-reset]')?.addEventListener('click',()=>picker.querySelectorAll('[data-planner-filter-option]').forEach(input=>{input.checked=false;}));
-    picker.querySelector('[data-planner-filter-apply]')?.addEventListener('click',()=>{state.plannerFilters[picker.dataset.plannerFilter]=[...picker.querySelectorAll('[data-planner-filter-option]:checked')].map(input=>input.value);savePlannerFilters();renderPlanner();});
+    picker.querySelector('[data-planner-filter-apply]')?.addEventListener('click',()=>{const values=[...picker.querySelectorAll('[data-planner-filter-option]:checked')].map(input=>input.value);state.plannerFilters[picker.dataset.plannerFilter]=values.length===picker.querySelectorAll('[data-planner-filter-option]').length?[]:values.length?values:['__none__'];savePlannerFilters();renderPlanner();});
   });
   $('#planner-filter-clear')?.addEventListener('click',()=>{for(const key of Object.keys(state.plannerFilters))state.plannerFilters[key]=[];savePlannerFilters();renderPlanner();});
   $('#planner-tools-toggle')?.addEventListener('click', () => { state.plannerToolsVisible = !state.plannerToolsVisible; renderPlanner(); });
@@ -2828,6 +2839,8 @@ async function saveForeignPlannerDay(projectId, userId, date, entries, originalE
 }
 
 async function savePlannerProjectDay(projectId, userId, date, entries, originalEntries = plannerProjectDayEntries(projectId, userId, date)) {
+  const otherTransports=allPlannerEntries().filter(entry=>Number(entry.user_id)===Number(userId)&&entry.plan_date===date&&plannerEntryProjectId(entry)!==Number(projectId)&&entry.transport_mode==='transport_only');
+  if(!await confirmAdditionalPlannerTransports([{user_id:userId,plan_date:date,entries:[...entries,...otherTransports]}]))throw new Error('Dodawanie kolejnego transportu anulowane');
   if (Number(projectId) !== Number(state.me.current_project?.id || 0)) return saveForeignPlannerDay(projectId, userId, date, entries, originalEntries);
   const day = plannerDaySnapshot(userId, date);
   const endpoint = state.plannerRawPlanId ? `/api/planner/raw-plans/${state.plannerRawPlanId}/day` : '/api/planner/day';
@@ -2838,18 +2851,27 @@ async function savePlannerProjectDay(projectId, userId, date, entries, originalE
   return saved;
 }
 
-function plannerDayRequest(target, entries, day = plannerDaySnapshot(target.userId, target.date)) {
+async function confirmAdditionalPlannerTransports(requests){
+  const isTransport=entry=>entry.activity_type==='transport'||entry.transport_mode==='transport_only';
+  const affected=requests.filter(request=>{const count=(request.entries||[]).filter(isTransport).length;const existing=allPlannerEntries().filter(entry=>Number(entry.user_id)===Number(request.user_id)&&entry.plan_date===request.plan_date&&isTransport(entry)).length;return count>1&&count>existing;});
+  return !affected.length||await uiConfirm('Więcej niż jeden transport',`W ${affected.length} ${affected.length===1?'wybranym dniu':'wybranych dniach'} pracownik będzie miał więcej niż jeden transport. Czy na pewno dodać kolejne transporty?`,'Dodaj transporty');
+}
+
+function plannerDayRequest(target, entries, day = plannerDaySnapshot(target.userId, target.date),includeForeign=false) {
+  if(includeForeign&&day.foreign_entries?.length)return {...plannerDayRequest(target,entries,day),copied_project_days:[...new Set(day.foreign_entries.map(entry=>Number(entry.project_id)))].map(id=>({project_id:id,entries:uniquePlannerEntries(day.foreign_entries.filter(entry=>Number(entry.project_id)===id))}))};
   return { user_id: target.userId, plan_date: target.date, entries: uniquePlannerEntries(entries), absence_type: day.absence_type || '', absence_note: day.absence_note || '', day_comment: day.day_comment || '', actual_hours_adjustment: Number(day.actual_hours_adjustment || 0), overtime_raw_adjustment: Number(day.overtime_raw_adjustment || 0), overtime_weighted_adjustment: Number(day.overtime_weighted_adjustment || 0), work_start_time: day.work_start_time || '', work_end_time: day.work_end_time || '', overtime_raw_balance_override: day.overtime_raw_balance_override ?? null, overtime_weighted_balance_override: day.overtime_weighted_balance_override ?? null, adjustment_note: day.adjustment_note || '' };
 }
 
 async function savePlannerBulkRequests(requests, message) {
   if (!requests.length) return toast('Brak dni, do których można zastosować tę operację', true);
+  if(!await confirmAdditionalPlannerTransports(requests))return;
   const before = requests.map(request => plannerDayRequest({ userId: request.user_id, date: request.plan_date }, plannerDaySnapshot(request.user_id, request.plan_date).entries, plannerDaySnapshot(request.user_id, request.plan_date)));
   try {
     const endpoint = state.plannerRawPlanId ? `/api/planner/raw-plans/${state.plannerRawPlanId}/day` : '/api/planner/day';
     let awaitingApproval=0;
-    for(let index=0;index<requests.length;index++){const body=requests[index];const result=await api(endpoint,{method:'PUT',body:JSON.stringify(body)});awaitingApproval+=Number(result.awaiting_approval||0);if(body.clear_all_projects&&result.undo_history_id)before[index]={restore_history_id:result.undo_history_id};}
-    rememberPlannerAction(before, requests);
+    const copyUndoIds=[];
+    for(let index=0;index<requests.length;index++){const body=requests[index];const result=await api(endpoint,{method:'PUT',body:JSON.stringify(body)});awaitingApproval+=Number(result.awaiting_approval||0);if(body.clear_all_projects&&result.undo_history_id)before[index]={restore_history_id:result.undo_history_id};if(result.undo_history_id)copyUndoIds.push(result.undo_history_id);for(const project of body.copied_project_days||[]){const saved=state.plannerRawPlanId?await api(endpoint,{method:'PUT',body:JSON.stringify({target_project_id:project.project_id,user_id:body.user_id,plan_date:body.plan_date,entries:project.entries})}):await api('/api/planner/cross-project-requests',{method:'POST',body:JSON.stringify({target_project_id:project.project_id,items:[{user_id:body.user_id,plan_date:body.plan_date,entries:project.entries,replace_all:1}]})});copyUndoIds.push(...(saved.undo_history_ids||[]));awaitingApproval+=Number(saved.awaiting_approval||0);}}
+    if(requests.some(request=>request.copied_project_days?.length))rememberPlannerHistoryAction(copyUndoIds);else rememberPlannerAction(before, requests);
     state.plannerSelection.clear(); state.plannerEntrySelection.clear();
     toast(`${message} · ${requests.length} ${requests.length === 1 ? 'dzień' : 'dni'}${awaitingApproval?` · ${awaitingApproval} zmian oczekuje na akceptację managera innego projektu`:''}`);
     await reloadPlanner();
@@ -3069,8 +3091,8 @@ function copyPlannerSelection() {
 async function pastePlannerSelection() {
   const targets = selectedPlannerTargets(); const clipboard = state.plannerClipboard;
   if (!targets.length || !clipboard) return;
-  if (clipboard.kind === 'day') return savePlannerBulkRequests(targets.map(target => plannerDayRequest(target, clipboard.entries || [], clipboard)), 'Wklejono skopiowany dzień');
-  if (clipboard.kind === 'days') return savePlannerBulkRequests(targets.map((target, index) => { const source = clipboard.days[index % clipboard.days.length]; return plannerDayRequest(target, source.entries || [], source); }), 'Wklejono skopiowany zakres dni');
+  if (clipboard.kind === 'day') return savePlannerBulkRequests(targets.map(target => plannerDayRequest(target, clipboard.entries || [], clipboard,true)), 'Wklejono skopiowany dzień');
+  if (clipboard.kind === 'days') return savePlannerBulkRequests(targets.map((target, index) => { const source = clipboard.days[index % clipboard.days.length]; return plannerDayRequest(target, source.entries || [], source,true); }), 'Wklejono skopiowany zakres dni');
   const usable = targets.filter(target => !plannerDaySnapshot(target.userId, target.date).absence_type);
   const byProject = new Map();
   (clipboard.entries || []).forEach(entry => {
@@ -3199,15 +3221,15 @@ function plannerCombinedChip(user, date, entries, editable) {
   if (!entries.length) return '';
   const projects = entries.filter(entry => entry.activity_type !== 'transport' && entry.transport_mode !== 'transport_only').slice(0, 3);
   const transports = entries.filter(entry => entry.activity_type === 'transport' || entry.transport_mode === 'transport_only');
-  const previousDate = addDays(date, -1);
-  const previousHadProject = allPlannerEntries().some(entry => Number(entry.user_id) === Number(user.id) && entry.plan_date === previousDate && entry.activity_type !== 'transport' && entry.transport_mode !== 'transport_only')
-    || (date === state.planner?.from && (state.planner?.previous_project_user_ids || []).map(Number).includes(Number(user.id)));
+  const earlier=allPlannerEntries().filter(entry=>Number(entry.user_id)===Number(user.id)&&entry.plan_date<date);
+  const previousDate=earlier.map(entry=>entry.plan_date).sort().at(-1);
+  const previousOnline=previousDate?earlier.some(entry=>entry.plan_date===previousDate&&entry.transport_mode!=='transport_only'&&entry.work_mode==='online'):(state.planner?.previous_activity||[]).some(entry=>Number(entry.user_id)===Number(user.id)&&entry.work_mode==='online'&&entry.transport_mode!=='transport_only');
   const transportSegments = transports.slice(0, 1).map(entry => ({ type: 'transport', entry, label: entry.transport_code || 'T' }));
   const projectSegments = projects.map(entry => {
     const grouped=entry.merged_entries?.length?entry.merged_entries:[entry];
     return { type: 'project', entry, label: entry.project_short_code || entry.project_code || state.me.current_project?.planner_short_code || state.me.current_project?.code || 'PRJ', offline:grouped.some(item=>item.work_mode==='offline'), night:grouped.some(item=>item.shift==='Noc') };
   });
-  const segments = previousHadProject ? [...transportSegments, ...projectSegments] : [...projectSegments, ...transportSegments];
+  const segments = previousOnline ? [...projectSegments, ...transportSegments] : [...transportSegments, ...projectSegments];
   const entryIds = entries.flatMap(entry => entry.merged_entry_ids || [entry.id]).map(Number).filter(Boolean);
   const selected = entryIds.length && entryIds.every(id => state.plannerEntrySelection.has(id));
   const notes = [...new Set(entries.flatMap(entry => entry.display_notes || [entry.note]).filter(Boolean))];
@@ -3427,8 +3449,6 @@ function plannerAllocationFields(value, automatic = false) {
 }
 
 function plannerWorkTargetMinutes() {
-  const start=$('#planner-work-start')?.value; const end=$('#planner-work-end')?.value;
-  if(start&&end){const toMinutes=value=>{const [hours,minutes]=value.split(':').map(Number);return hours*60+minutes;};let duration=toMinutes(end)-toMinutes(start);if(duration<=0)duration+=1440;return duration;}
   const firstMode=$('#planner-entry-list [data-plan-activity="work"] [data-plan-mode]')?.value||'offline';
   return Math.round(Number(state.planner?.default_work_hours?.[firstMode] ?? (firstMode==='online'?10.5:8))*60);
 }
@@ -3529,8 +3549,6 @@ function openPlannerCell(userId, date, targetProjectId = Number(state.me.current
   $('#planner-day-kind').value = absence?.absence_type || 'work';
   $('#planner-absence-note').value = absence?.note || '';
   $('#planner-day-comment').value = (state.planner.day_comments || []).find(item => Number(item.user_id) === Number(userId) && item.plan_date === date)?.comment || '';
-  $('#planner-work-start').value = timeDetail.work_start_time || '';
-  $('#planner-work-end').value = timeDetail.work_end_time || '';
   $('#planner-raw-balance').value = timeDetail.overtime_raw_balance_override ?? '';
   $('#planner-weighted-balance').value = timeDetail.overtime_weighted_balance_override ?? '';
   $('#planner-raw-balance').placeholder = `Aktualnie: ${Number(timeDetail.overtime_raw_cumulative || 0).toFixed(1)} h`;
@@ -3553,16 +3571,13 @@ function updatePlannerDayKind() {
   $('#planner-entry-add-work').disabled = !work;
   $('#planner-entry-add-transport').disabled = !work;
   $('#planner-absence-note').disabled = work;
-  $('#planner-work-start').disabled = !work;
-  $('#planner-work-end').disabled = !work;
 }
 
 function validatePlannerAllocatedHours() {
   const workRows=$$('#planner-entry-list [data-plan-activity="work"]');
   if(!workRows.length)return true;
-  const target=plannerWorkTargetMinutes();
   const allocatedMinutes=workRows.reduce((sum,row)=>sum+plannerAllocationMinutes(row),0);
-  if (Math.abs(allocatedMinutes-target)>1) { toast(`Suma czasu projektów (${Math.floor(allocatedMinutes/60)} h ${allocatedMinutes%60} min) musi odpowiadać czasowi pracy (${Math.floor(target/60)} h ${target%60} min)`,true); return false; }
+  if(!Number.isFinite(allocatedMinutes)||allocatedMinutes<=0){toast('Podaj dodatni czas pracy w godzinach i minutach',true);return false;}
   return true;
 }
 
@@ -3573,13 +3588,14 @@ async function savePlannerCell(event) {
   const entries = absenceType ? [] : $$('#planner-entry-list .planner-entry-row').flatMap(row => {
     const activity = row.dataset.planActivity; const transport = activity === 'transport';
     const projectId=transport?Number(state.me.current_project?.id||0):Number(row.querySelector('[data-plan-project]').value);
-    const allocatedHours=transport||row.dataset.allocationAuto==='1'?null:Math.round(plannerAllocationMinutes(row)/60*100)/100;
+    const allocatedHours=transport?null:plannerAllocationMinutes(row)/60;
     const common = { id: Number(row.dataset.planEntryId) || null, project_id:projectId, activity_type: activity, work_mode: transport ? 'offline' : row.querySelector('[data-plan-mode]').value, shift: transport ? 'Dzień' : row.querySelector('[data-plan-shift]').value, transport_mode: transport ? 'transport_only' : 'none', duration_hours: transport ? plannerTransportHoursFromParts(row.querySelector('[data-plan-duration-hours]').value, row.querySelector('[data-plan-duration-minutes]').value) : 0, allocated_hours:allocatedHours, count_in_manpower: !transport && row.querySelector('[data-plan-manpower]').checked ? 1 : 0, vehicle_id: transport ? Number(row.querySelector('[data-plan-vehicle]').value) || null : null, note: row.querySelector('[data-plan-note]').value };
     if (transport) return [{ ...common, controller_group_id: null }];
     const selectedAreaIds = [...row.querySelectorAll('[data-plan-area]:checked')].map(input => Number(input.value)).filter(Boolean);
     return (selectedAreaIds.length ? selectedAreaIds : [null]).map(controllerGroupId => ({ ...common, id: null, controller_group_id: controllerGroupId, allow_without_area: controllerGroupId ? 0 : 1, note: controllerGroupId ? (row.querySelector(`[data-plan-area-note="${controllerGroupId}"]`)?.value || common.note) : common.note }));
   });
   if (entries.some(entry => entry.activity_type === 'transport' && entry.duration_hours === null)) return toast('Podaj dodatni czas transportu w pełnych godzinach i minutach', true);
+  if(!await confirmAdditionalPlannerTransports([{user_id:state.plannerCell.userId,plan_date:state.plannerCell.date,entries}]))return;
   if (!await confirmMixedPlannerModes(state.plannerCell.userId, state.plannerCell.date, entries)) return;
   const previous = plannerDaySnapshot(state.plannerCell.userId, state.plannerCell.date);
   const currentProjectId=Number(state.me.current_project?.id||0);
@@ -3590,11 +3606,11 @@ async function savePlannerCell(event) {
   try {
     if (state.plannerRawPlanId) {
       const targets=absenceType?[currentProjectId]:[...new Set([currentProjectId,...projectIds])];
-      const rawTimePayload={actual_hours_adjustment:previous.actual_hours_adjustment,overtime_raw_adjustment:previous.overtime_raw_adjustment,overtime_weighted_adjustment:previous.overtime_weighted_adjustment,work_start_time:$('#planner-work-start').value,work_end_time:$('#planner-work-end').value,overtime_raw_balance_override:$('#planner-raw-balance').value===''?null:Number($('#planner-raw-balance').value),overtime_weighted_balance_override:$('#planner-weighted-balance').value===''?null:Number($('#planner-weighted-balance').value),adjustment_note:$('#planner-adjustment-note').value};
+      const rawTimePayload={actual_hours_adjustment:previous.actual_hours_adjustment,overtime_raw_adjustment:previous.overtime_raw_adjustment,overtime_weighted_adjustment:previous.overtime_weighted_adjustment,work_start_time:'',work_end_time:'',overtime_raw_balance_override:$('#planner-raw-balance').value===''?null:Number($('#planner-raw-balance').value),overtime_weighted_balance_override:$('#planner-weighted-balance').value===''?null:Number($('#planner-weighted-balance').value),adjustment_note:$('#planner-adjustment-note').value};
       for(const projectId of targets) await api(`/api/planner/raw-plans/${state.plannerRawPlanId}/day`, { method: 'PUT', body: JSON.stringify({ target_project_id:projectId, user_id: state.plannerCell.userId, plan_date: state.plannerCell.date, entries:absenceType?[]:[...entriesForProject(projectId),...(projectId===currentProjectId?transportEntries:[])], absence_type: absenceType, absence_note: $('#planner-absence-note').value,...(projectId===currentProjectId?rawTimePayload:{}) }) });
       $('#planner-dialog').close(); toast('Prywatny plan RAW i korekty czasu zostały zaktualizowane'); await reloadPlanner(); return;
     }
-    const request = { user_id: state.plannerCell.userId, plan_date: state.plannerCell.date, entries:absenceType?[]:[...entriesForProject(currentProjectId),...transportEntries], absence_type: absenceType, absence_note: $('#planner-absence-note').value, day_comment: $('#planner-day-comment').value, actual_hours_adjustment: previous.actual_hours_adjustment, overtime_raw_adjustment: previous.overtime_raw_adjustment, overtime_weighted_adjustment: previous.overtime_weighted_adjustment, work_start_time: $('#planner-work-start').value, work_end_time: $('#planner-work-end').value, overtime_raw_balance_override: $('#planner-raw-balance').value === '' ? null : Number($('#planner-raw-balance').value), overtime_weighted_balance_override: $('#planner-weighted-balance').value === '' ? null : Number($('#planner-weighted-balance').value), adjustment_note: $('#planner-adjustment-note').value };
+    const request = { user_id: state.plannerCell.userId, plan_date: state.plannerCell.date, entries:absenceType?[]:[...entriesForProject(currentProjectId),...transportEntries], absence_type: absenceType, absence_note: $('#planner-absence-note').value, day_comment: $('#planner-day-comment').value, actual_hours_adjustment: previous.actual_hours_adjustment, overtime_raw_adjustment: previous.overtime_raw_adjustment, overtime_weighted_adjustment: previous.overtime_weighted_adjustment, work_start_time: '', work_end_time: '', overtime_raw_balance_override: $('#planner-raw-balance').value === '' ? null : Number($('#planner-raw-balance').value), overtime_weighted_balance_override: $('#planner-weighted-balance').value === '' ? null : Number($('#planner-weighted-balance').value), adjustment_note: $('#planner-adjustment-note').value };
     const saved=await api('/api/planner/day', { method: 'PUT', body: JSON.stringify(request) });
     const undoIds=saved.undo_history_id?[saved.undo_history_id]:[];
     let awaitingApproval=0;
@@ -4301,6 +4317,7 @@ function plannerDaySnapshot(userId, date) {
   const absence = (state.planner.absences || []).find(item => item.user_id === userId && item.absence_date === date);
   const adjustment = (state.planner.time_adjustments || []).find(item => item.user_id === userId && item.plan_date === date);
   return {
+    foreign_entries:(state.planner.cross_project_entries||[]).filter(item=>Number(item.user_id)===Number(userId)&&item.plan_date===date),
     entries: state.planner.entries.filter(item => item.user_id === userId && item.plan_date === date),
     absence_type: absence?.absence_type || '', absence_note: absence?.note || '',
     day_comment: (state.planner.day_comments || []).find(item => Number(item.user_id) === Number(userId) && item.plan_date === date)?.comment || '',
@@ -4314,21 +4331,18 @@ function plannerDaySnapshot(userId, date) {
 
 async function pastePlannerRange(userId, anchorDate, source, kind) {
   const snapshot = kind === 'day' ? source : { entries: source || [] };
-  if (!(snapshot.entries || []).length && !snapshot.absence_type) return toast('Skopiowany dzień nie zawiera aktywności ani nieobecności', true);
+  if (!(snapshot.entries || []).length && !(snapshot.foreign_entries||[]).length && !snapshot.absence_type) return toast('Skopiowany dzień nie zawiera aktywności ani nieobecności', true);
   const result = await uiForm({ title: 'Kopiuj aktywność na wiele dni', description: 'Wybierz zakres docelowy. Maksymalnie 31 dni w jednej operacji.', fields: [
     { name: 'from', label: 'Od', type: 'date', value: anchorDate, required: true }, { name: 'to', label: 'Do', type: 'date', value: addDays(anchorDate, 6), required: true }
   ], submitLabel: 'Kopiuj na zakres' });
   if (!result) return;
   const days = dateRange(result.from, result.to);
   if (!days.length || result.to < result.from || days.length > 31) return toast('Zakres musi obejmować od 1 do 31 dni', true);
-  try {
-    for (const date of days) {
-      const existing = (state.planner.entries || []).filter(item => item.user_id === userId && item.plan_date === date);
-      const target = kind === 'day' ? snapshot.entries : [...existing, ...(snapshot.entries || []).filter(candidate => !existing.some(item => Number(item.controller_group_id || 0) === Number(candidate.controller_group_id || 0) && candidate.controller_group_id))];
-      await api('/api/planner/day', { method: 'PUT', body: JSON.stringify({ user_id: userId, plan_date: date, entries: target.map(plannerEntryPayload), absence_type: kind === 'day' ? snapshot.absence_type : '', absence_note: kind === 'day' ? snapshot.absence_note : '', ...(kind === 'day' ? { actual_hours_adjustment: Number(snapshot.actual_hours_adjustment || 0), overtime_raw_adjustment: Number(snapshot.overtime_raw_adjustment || 0), overtime_weighted_adjustment: Number(snapshot.overtime_weighted_adjustment || 0), work_start_time: snapshot.work_start_time || '', work_end_time: snapshot.work_end_time || '', overtime_raw_balance_override: snapshot.overtime_raw_balance_override, overtime_weighted_balance_override: snapshot.overtime_weighted_balance_override, adjustment_note: snapshot.adjustment_note || '' } : {}) }) });
-    }
-    toast(`Skopiowano aktywność na ${days.length} dni`); await reloadPlanner();
-  } catch (error) { toast(error.message, true); }
+  if(kind==='day')return savePlannerBulkRequests(days.map(date=>plannerDayRequest({userId,date},snapshot.entries||[],snapshot,true)),'Skopiowano dzień');
+  try{
+    for(const date of days){const grouped=new Map();for(const entry of snapshot.entries||[]){const projectId=Number(entry.source_project_id||entry.project_id||state.me.current_project?.id);if(!grouped.has(projectId))grouped.set(projectId,[]);grouped.get(projectId).push(entry);}for(const [projectId,entries] of grouped){const existing=plannerProjectDayEntries(projectId,userId,date);await savePlannerProjectDay(projectId,userId,date,[...existing,...entries],existing);}}
+    toast(`Skopiowano aktywność na ${days.length} dni`);await reloadPlanner();
+  }catch(error){toast(error.message,true);}
 }
 
 function showPlannerContext(event, userId, date, entryIds = [], targetProjectId = Number(state.me.current_project?.id || 0)) {
@@ -4398,13 +4412,10 @@ function renderCalendar() {
   spans.forEach(item => { let lane = laneEnds.findIndex(end => end < item.start); if (lane < 0) lane = laneEnds.length; laneEnds[lane] = item.end; item.lane = lane; });
   const integratedPlanning = Boolean(state.calendarPlanner && state.calendarPlanningVisible);
   $('#add').hidden = !canCoordinate();
-  $('#content').innerHTML = `<section class="calendar-command"><div><button class="mini calendar-nav" data-offset="-1">←</button><button class="mini" id="calendar-today">Dzisiaj</button><button class="mini calendar-nav" data-offset="1">→</button></div><div class="calendar-modes"><button class="mini" data-calendar-mode="day">Dzień</button><button class="mini" data-calendar-mode="week">Tydzień</button><button class="mini" data-calendar-mode="month">Miesiąc</button><button class="mini" data-calendar-mode="custom">Dowolny</button></div><label>Od <input type="date" id="calendar-from" value="${state.calendarFrom}"></label><label>Do <input type="date" id="calendar-to" value="${state.calendarTo}"></label><button class="secondary" id="calendar-apply-range">Pokaż</button><button class="secondary ${state.calendarOnlyMine ? 'active-toggle' : ''}" id="calendar-mine-toggle">${state.calendarOnlyMine ? '✓ Tylko moje' : 'Wszystkie / moje'}</button><button class="secondary" id="calendar-filter">Filtry <b>${state.calendarTypes.length}</b></button></section>
+  $('#content').innerHTML = `<section class="calendar-command">${planRangeControls('calendar',state.calendarFrom,state.calendarTo)}<button class="secondary ${state.calendarOnlyMine ? 'active-toggle' : ''}" id="calendar-mine-toggle">${state.calendarOnlyMine ? '✓ Tylko moje' : 'Wszystkie / moje'}</button><button class="secondary" id="calendar-filter">Filtry <b>${state.calendarTypes.length}</b></button></section>
   <section class="calendar-shell"><div class="calendar-timeline ${integratedPlanning ? 'with-planning' : ''}" style="--calendar-days:${days.length}"><div class="calendar-date-heads">${integratedPlanning ? '<header class="calendar-grid-corner"><b>Aktywności</b><small>Harmonogram projektu</small></header>' : ''}${days.map(date => { const holiday = holidayMap.get(date); return `<header class="calendar-day-head ${date === today() ? 'today' : ''} ${[0, 6].includes(new Date(`${date}T12:00:00Z`).getUTCDay()) ? 'weekend' : ''} ${holiday ? 'holiday' : ''}" data-date="${date}"><strong>${new Intl.DateTimeFormat('pl-PL', { weekday: 'short', day: '2-digit', month: '2-digit', timeZone: 'UTC' }).format(new Date(`${date}T12:00:00Z`))}${holiday ? ` <span class="holiday-info" title="${escapeHtml(holiday)}" aria-label="Święto: ${escapeHtml(holiday)}">i</span>` : ''}</strong><small>${isoWeek(date).label}</small></header>`; }).join('')}</div>${spans.length ? `<div class="calendar-span-rows" style="--span-row-count:${laneEnds.length}">${spans.map(item => `<div class="calendar-span-slot" style="grid-column:${item.start + (integratedPlanning ? 2 : 1)}/span ${item.end - item.start + 1};grid-row:${item.lane + 1}">${calendarEvent(item.event, false, true)}</div>`).join('')}</div>` : ''}<div class="calendar-day-bodies">${integratedPlanning ? '<aside class="calendar-activity-label">Aktywności<br><small>Najpierw plan i terminy</small></aside>' : ''}${days.map(date => { const holiday = holidayMap.get(date); return `<article class="calendar-day ${date === today() ? 'today' : ''} ${[0, 6].includes(new Date(`${date}T12:00:00Z`).getUTCDay()) ? 'weekend' : ''} ${holiday ? 'holiday' : ''}" data-date="${date}" title="${holiday ? `${escapeHtml(holiday)} · ` : ''}Prawy przycisk: dodaj lub wybierz element"><div>${singleEventsForDay(date).map(event => calendarEvent(event, false)).join('') || '<span class="calendar-empty">Prawy klik, aby dodać</span>'}</div></article>`; }).join('')}</div>${calendarManpowerSection(days)}</div></section><div class="calendar-legend"><span class="type-dot task"></span>Zadania <span class="type-dot point"></span>Otwarte punkty <span class="type-dot status"></span>Status <span class="type-dot goal"></span>Kamienie milowe <span class="type-dot note"></span>Przekazanie statusu <span class="type-dot annotation"></span>Adnotacje</div>`;
   $('#calendar-filter').insertAdjacentHTML('afterend', `${canCoordinate() ? '<button class="secondary" id="calendar-annotations">Wszystkie adnotacje</button>' : ''}<button class="secondary ${state.calendarPlanningVisible ? 'active-toggle' : ''}" id="calendar-planning-toggle">${state.calendarPlanningVisible ? 'Ukryj planowanie' : 'Pokaż planowanie'}</button>`);
-  $$('[data-calendar-mode]').forEach(button => { button.classList.toggle('active-toggle', button.dataset.calendarMode === state.calendarMode); button.addEventListener('click', async () => { await setCalendarMode(button.dataset.calendarMode); }); });
-  $$('.calendar-nav').forEach(button => button.addEventListener('click', async () => { const span = days.length; state.calendarFrom = addDays(state.calendarFrom, Number(button.dataset.offset) * span); state.calendarTo = addDays(state.calendarTo, Number(button.dataset.offset) * span); await reloadCalendar(); }));
-  $('#calendar-today').addEventListener('click', async () => { await setCalendarMode(state.calendarMode === 'custom' ? 'week' : state.calendarMode, today()); });
-  $('#calendar-apply-range').addEventListener('click', async () => { const from = $('#calendar-from').value; const to = $('#calendar-to').value; if (dateRange(from, to).length > 31) return toast('Kalendarz może pokazać maksymalnie 31 dni', true); state.calendarFrom = from; state.calendarTo = to; state.calendarMode = 'custom'; await reloadCalendar(); });
+  state.plannerFrom=state.calendarFrom;state.plannerDays=days.length;bindPlanRangeControls('calendar');
   $('#calendar-filter').addEventListener('click', openCalendarFilters);
   $('#calendar-annotations')?.addEventListener('click', openCalendarAnnotationsManager);
   $('#calendar-planning-toggle').addEventListener('click', () => { state.calendarPlanningVisible = !state.calendarPlanningVisible; renderCalendar(); });
@@ -4427,7 +4438,6 @@ function calendarManpowerSection(days) {
     const rows = plannerInlineRequirementRows(days);
     editorRows = `<tr class="calendar-requirement-toolbar-row"><td colspan="${days.length + 1}"><div class="planner-inline-requirement-toolbar"><span><b>Edycja zapotrzebowania</b><small>Cały projekt i obszary główne · ON/OFF; suma obszarów nie może przekroczyć wartości projektu.</small></span><button type="button" class="mini" id="calendar-requirement-copy">Kopiuj</button><button type="button" class="mini" id="calendar-requirement-paste">Wklej</button><span id="requirement-selection-count-inline">Brak zaznaczenia</span><span id="requirement-dirty-count-inline">Brak niezapisanych zmian</span><button type="button" class="primary" id="calendar-requirements-save">Zapisz</button></div></td></tr>${rows}`;
   }
-  return `<section class="calendar-integrated-planning"><header><span><strong>Planowanie manpoweru</strong><small>Obsada i zapotrzebowanie w tych samych kolumnach dni co aktywności powyżej.</small></span>${data.can_manage_requirements ? `<button type="button" class="secondary ${state.calendarRequirementEdit ? 'active-toggle' : ''}" id="calendar-requirements-toggle">Zapotrzebowanie</button>` : ''}</header><div id="calendar-inline-requirements" class="calendar-planning-grid"><table class="planner-table compact" style="--planner-days:${days.length};--requirement-days:${days.length}"><colgroup><col class="calendar-planning-label-col">${days.map(() => '<col>').join('')}</colgroup><tbody>${summaryRows || `<tr><td colspan="${days.length + 1}" class="empty">Brak obszarów.</td></tr>`}${editorRows}</tbody></table></div></section>`;
 }
 
 function prepareCalendarRequirements() {
@@ -4469,14 +4479,6 @@ function showCalendarDayContext(event, date) {
     if (action === 'note') return openStatusTransferEditor(null, { note_date: date });
     if (action === 'status') return openRecord('status', null, { _calendar_date: date });
   }));
-}
-
-async function setCalendarMode(mode, anchor = state.calendarFrom) {
-  state.calendarMode = mode;
-  if (mode === 'day') { state.calendarFrom = anchor; state.calendarTo = anchor; }
-  if (mode === 'week') { state.calendarFrom = mondayOf(anchor); state.calendarTo = addDays(state.calendarFrom, 6); }
-  if (mode === 'month') { const date = new Date(`${anchor}T12:00:00Z`); state.calendarFrom = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), 1)).toISOString().slice(0, 10); state.calendarTo = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0)).toISOString().slice(0, 10); }
-  if (mode !== 'custom') await reloadCalendar(); else renderCalendar();
 }
 
 async function reloadCalendar() {
@@ -6099,6 +6101,7 @@ function renderSettings() {
   const admin = ['system_admin', 'project_admin'].includes(state.me.role);
   const systemAdmin = state.me.role === 'system_admin';
   const globalLaunchers = [
+    ...(admin?[['planner','Auta transportowe','Globalna lista aut dla wszystkich projektów',(state.config.planner_vehicles||[]).length,'▥']]:[]),
     ...(systemAdmin ? [['projects', 'Projekty systemu', 'Globalne projekty, dostęp i bezpieczne usuwanie', state.projects.length, '▦'], ['global_users', 'Konta użytkowników', 'Konta globalne, aktywacja, role systemowe i hasła', state.users.length, '♙'], ['security', 'Dziennik bezpieczeństwa', 'Logowania, MFA, hasła i zmiany dostępów', '', '⌾']] : []),
     ['planner_global', 'Globalne ustawienia czasu pracy', 'Święta, normy godzin i mnożniki nadgodzin', (state.planner?.holidays || []).length, '◷']
   ];
@@ -6111,7 +6114,6 @@ function renderSettings() {
     ['task_categories', 'Kategorie zadań', 'Niezależny słownik dla modułu Zadania', state.config.task_categories.length, '✓'],
     ...(admin ? [['users', 'Użytkownicy projektu', 'Dostęp, rola projektowa, Planner i listy wyboru', state.users.length, '♙']] : []),
     ['announcements', 'Informator', 'Etykiety oraz poziomy ważności wiadomości', (state.config.announcement_labels || []).length, '◆'],
-    ['planner', 'Planner · ustawienia projektu', 'Auta transportowe używane w bieżącym projekcie', (state.config.planner_vehicles || []).length, '▥'],
     ['dictionaries', 'Słowniki projektu', 'Cele odpraw, zmiany i typy notatek', state.config.options.filter(item => item.kind !== 'waiting_for').length, '≡'],
     ['completion_requirements', 'Zapotrzebowanie', 'Lista zapotrzebowania wybierana w Statusie, Zadaniach i Otwartych punktach', (state.config.requirements || []).length, '◇'],
     ['reminders', 'Przypomnienia', 'Domyślne terminy i okno ostrzegawcze', 2, '◷'],
@@ -6153,7 +6155,7 @@ function configPanelDefinition(key) {
     ['planner_online_hours', 'Standard godzin ON', '10.5'], ['planner_offline_hours', 'Standard godzin OFF', '8'], ['planner_base_hours', 'Norma dnia roboczego', '8'],
     ['planner_weekday_multiplier', 'Mnożnik nadgodzin w dzień roboczy', '1.5'], ['planner_saturday_multiplier', 'Mnożnik sobotni', '1.5'], ['planner_sunday_holiday_multiplier', 'Mnożnik niedziela / święto', '2'], ['planner_time_off_debit', 'Odjęcie za wolne z nadgodzin', '8']
   ];
-  const plannerVehiclesConfig = `<section class="config-subsection"><header><span><span class="config-scope-badge project">PROJEKT</span><h3>Auta transportowe</h3><small class="sub">Kod T oznacza transport bez wskazanego auta. Zdefiniowane auta są pokazywane jako T1, T2 itd.</small></span><button type="button" class="secondary" id="new-planner-vehicle">+ Dodaj auto</button></header><div class="planner-vehicle-list">${(state.config.planner_vehicles || []).map(vehicle => `<div class="settings-row"><span><b>${escapeHtml(vehicle.code)}</b><small class="sub">${escapeHtml(vehicle.registration_number)}</small></span><button type="button" class="mini edit-planner-vehicle" data-id="${vehicle.id}">Edytuj</button><button type="button" class="mini danger-outline delete-planner-vehicle" data-id="${vehicle.id}">Usuń</button></div>`).join('') || '<div class="empty compact-empty">Brak zdefiniowanych aut. Transport będzie oznaczany jako T.</div>'}</div></section>`;
+  const plannerVehiclesConfig = `<section class="config-subsection"><header><span><span class="config-scope-badge global">GLOBALNE</span><h3>Auta transportowe</h3><small class="sub">Kod T oznacza transport bez wskazanego auta. Zdefiniowane auta są pokazywane jako T1, T2 itd.</small></span><button type="button" class="secondary" id="new-planner-vehicle">+ Dodaj auto</button></header><div class="planner-vehicle-list">${(state.config.planner_vehicles || []).map(vehicle => `<div class="settings-row"><span><b>${escapeHtml(vehicle.code)}</b><small class="sub">${escapeHtml(vehicle.registration_number)}</small></span><button type="button" class="mini edit-planner-vehicle" data-id="${vehicle.id}">Edytuj</button><button type="button" class="mini danger-outline delete-planner-vehicle" data-id="${vehicle.id}">Usuń</button></div>`).join('') || '<div class="empty compact-empty">Brak zdefiniowanych aut. Transport będzie oznaczany jako T.</div>'}</div></section>`;
   const plannerConfig = `<section class="config-panel-body planner-config-grid">${plannerVehiclesConfig}</section>`;
   const plannerGlobalConfig = `<section class="config-panel-body planner-config-grid"><section class="config-subsection"><span class="config-scope-badge global">GLOBALNE</span><h3>Normy czasu pracy</h3><p class="sub">Jedna konfiguracja obowiązuje we wszystkich projektach.</p><div class="planner-setting-grid">${plannerSettingFields.map(([key, label, fallback]) => `<label class="field"><span>${label}</span><input class="planner-setting" data-key="${key}" type="number" min="0" step="0.25" value="${escapeHtml(state.config.settings[key] || fallback)}"></label>`).join('')}</div></section><section class="config-subsection"><span class="config-scope-badge global">GLOBALNE</span><h3>Święta systemowe</h3><p class="sub">Ta lista jest wspólna dla wszystkich projektów.</p><div class="holiday-list-config">${(state.config.planner_holidays || []).map(item => `<div class="settings-row"><span><b>${displayDate(item.holiday_date)}</b> · ${escapeHtml(item.name)}</span><button class="mini edit-planner-holiday" data-id="${item.id}">Edytuj</button><button class="mini delete-planner-holiday" data-id="${item.id}">Usuń</button></div>`).join('') || '<div class="empty compact-empty">Brak zdefiniowanych świąt.</div>'}</div><label class="field"><span>Szybkie dodawanie — DD.MM.RRRR Nazwa święta</span><textarea id="planner-holidays-bulk" rows="7" placeholder="25.12.2026 Boże Narodzenie\n26.12.2026 Drugi dzień świąt"></textarea></label><button class="secondary" id="planner-holidays-bulk-save">Dodaj listę świąt</button></section></section>`;
   const definitions = {
@@ -6207,7 +6209,7 @@ async function editStatusWorkflowState(id = null) {
 function refreshConfigPanel() {
   if (!state.configPanel) return;
   const dialog = $('#config-full-dialog'); const [title, html] = configPanelDefinition(state.configPanel);
-  const globalPanels = new Set(['projects', 'global_users', 'planner_global', 'security']);
+  const globalPanels = new Set(['projects', 'global_users', 'planner_global', 'planner', 'security']);
   const scope = globalPanels.has(state.configPanel) ? 'global' : 'project';
   dialog.dataset.refreshing = '1';
   $('#config-full-title').innerHTML = `<span class="config-scope-badge ${scope}">${scope === 'global' ? 'GLOBALNE' : 'PROJEKT'}</span>${escapeHtml(title)}`;

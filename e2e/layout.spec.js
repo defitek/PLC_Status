@@ -109,7 +109,7 @@ test('uproszczona nawigacja łączy pracę, plan i komunikację', async ({ page 
   await page.locator('[data-view="planner"]').evaluate(button => button.click());
   await expect(page.locator('.workspace-tabs')).toContainText('Kalendarz');
   await page.getByRole('button', { name: 'Kalendarz' }).click();
-  await expect(page.locator('#title')).toHaveText('Plan · Kalendarz');
+  await expect(page.locator('#title')).toHaveText('Plan');
 
   await page.locator('[data-view="announcements"]').evaluate(button => button.click());
   await expect(page.locator('.workspace-tabs')).toContainText('Centrum wiadomości');
@@ -208,6 +208,85 @@ test('zakładki Priorytetów są spójne, a samotna akcja mieści się w belce z
   expect(Math.abs(operationsStyle.height - workspaceStyle.height)).toBeLessThanOrEqual(2);
 });
 
+test('Planner synchronizuje zakres z kalendarzem, kopiuje elastyczny dzień i potwierdza drugi transport', async ({ page }) => {
+  test.setTimeout(90_000);
+  const setup=await page.evaluate(async () => {
+    const request=async(path,body,method='POST')=>{const response=await fetch(path,{method,headers:{'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});const result=await response.json();if(!response.ok)throw new Error(result.error);return result;};
+    const me=await request('/api/me',null,'GET');
+    const worker=await request('/api/users',{username:`planner-flex-${Date.now()}`,display_name:'Elastyczny dzień planu',password:'test-password',project_role:'user',planner_enabled:1,project_active:1});
+    const shortCode=`F${Date.now().toString(36).slice(-5)}`.toUpperCase();
+    const foreign=await request('/api/projects',{code:`FLEX${Date.now()}`,name:'Projekt elastyczny',planner_short_code:shortCode,active:1});
+    await request('/api/select-project',{project_id:foreign.id});
+    await request(`/api/users/${worker.id}`,{project_active:1,project_role:'user',planner_enabled:1},'PATCH');
+    await request('/api/select-project',{project_id:me.current_project.id});
+    const work={activity_type:'work',allow_without_area:1,work_mode:'online',shift:'Dzień'};
+    await request('/api/planner/day',{user_id:worker.id,plan_date:'2033-01-03',entries:[{...work,allocated_hours:8}]},'PUT');
+    await request('/api/planner/day',{user_id:worker.id,plan_date:'2033-01-04',entries:[{...work,allocated_hours:6.5},{activity_type:'transport',duration_hours:2,note:'Pierwszy transport'}]},'PUT');
+    await request('/api/planner/cross-project-requests',{target_project_id:foreign.id,items:[{user_id:worker.id,plan_date:'2033-01-04',entries:[{...work,allocated_hours:4}],replace_all:1}]});
+    await request('/api/planner/day',{user_id:worker.id,plan_date:'2033-01-05',entries:[{...work,work_mode:'offline',allocated_hours:8},{activity_type:'transport',duration_hours:1}]},'PUT');
+    await request('/api/planner/day',{user_id:worker.id,plan_date:'2033-01-06',entries:[{...work,allocated_hours:8},{activity_type:'transport',duration_hours:1}]},'PUT');
+    return {userId:worker.id,foreignId:foreign.id,shortCode};
+  });
+  await openView(page,'planner');
+  await page.locator('#planner-range-from').fill('2033-01-03');
+  await page.locator('#planner-range-to').fill('2033-01-09');
+  await page.locator('[data-plan-range-apply]').click();
+  const cell=date=>page.locator(`.planner-cell[data-user-id="${setup.userId}"][data-date="${date}"]`);
+  await expect(cell('2033-01-04')).toBeVisible();
+  await expect(cell('2033-01-04').locator('.combined-plan-segment').last()).toHaveClass(/transport/);
+  await expect(cell('2033-01-06').locator('.combined-plan-segment').first()).toHaveClass(/transport/);
+  await expect(page.locator('#planner-detail-toggle')).toHaveCount(0);
+  await expect(page.locator('.planner-controls-manager #planner-show-hours')).toBeVisible();
+  const rangeBoxes=()=>page.locator('.shared-plan-range').evaluate(element=>[...element.querySelectorAll('button,input')].map(control=>{const box=control.getBoundingClientRect();return [Math.round(box.x),Math.round(box.y),Math.round(box.width),Math.round(box.height)];}));
+  const plannerBoxes=await rangeBoxes();
+  await page.locator('[data-workspace-tab="1"]').click();
+  await expect(page.locator('#calendar-from')).toHaveValue('2033-01-03');
+  await expect(page.locator('#calendar-to')).toHaveValue('2033-01-09');
+  expect(await rangeBoxes()).toEqual(plannerBoxes);
+  await page.locator('#calendar-to').fill('2033-01-10');
+  await page.locator('[data-plan-range-apply]').click();
+  await page.locator('[data-workspace-tab="0"]').click();
+  await expect(page.locator('#planner-range-to')).toHaveValue('2033-01-10');
+  await expect(page.locator(`.planner-cell[data-user-id="${setup.userId}"]`)).toHaveCount(8);
+  await page.locator('#planner-filters-toggle').click();
+  const picker=page.locator('[data-planner-filter="users"]');
+  await picker.locator('summary').click();
+  await picker.locator('[data-planner-filter-reset]').click();
+  await expect(picker.locator('[data-planner-filter-option]:checked')).toHaveCount(0);
+  await expect(picker).toHaveAttribute('open','');
+  await picker.locator('[data-planner-filter-all]').click();
+  expect(await picker.locator('[data-planner-filter-option]:checked').count()).toBe(await picker.locator('[data-planner-filter-option]').count());
+  await picker.locator('[data-planner-filter-apply]').click();
+  await cell('2033-01-04').click({position:{x:1,y:1}});
+  await page.keyboard.press('Control+C');
+  await cell('2033-01-07').click({position:{x:1,y:1}});
+  await page.keyboard.press('Control+V');
+  await expect(cell('2033-01-07')).toContainText(setup.shortCode);
+  const dayState=date=>page.evaluate(async ({userId,date})=>{const data=await fetch(`/api/planner?from=${date}&to=${date}`).then(response=>response.json());return {entries:[...data.entries,...data.cross_project_entries].filter(row=>Number(row.user_id)===userId),time:data.time_details.details.find(row=>Number(row.user_id)===userId)};},{userId:setup.userId,date});
+  const copied=await dayState('2033-01-07');
+  expect(copied.time.actual_hours).toBe(10.5);expect(copied.time.travel_hours).toBe(2);
+  expect(copied.entries.filter(entry=>entry.transport_mode!=='transport_only').map(entry=>entry.allocated_hours).sort()).toEqual([4,6.5]);
+  await cell('2033-01-07').dblclick();
+  await expect(page.locator('#planner-work-start,#planner-work-end')).toHaveCount(0);
+  await page.locator('#planner-entry-add-transport').click();
+  await page.locator('[data-plan-note]').last().fill('Drugi transport');
+  await page.locator('#planner-form footer .primary').click();
+  await expect(page.locator('#action-title')).toHaveText('Więcej niż jeden transport');
+  await page.locator('#action-cancel').click();
+  expect((await dayState('2033-01-07')).entries.filter(entry=>entry.transport_mode==='transport_only')).toHaveLength(1);
+  await page.locator('#planner-form footer .primary').click();
+  await page.locator('#action-submit').click();
+  await expect(page.locator('#planner-dialog')).not.toBeVisible();
+  expect((await dayState('2033-01-07')).entries.filter(entry=>entry.transport_mode==='transport_only')).toHaveLength(2);
+  await cell('2033-01-07').dblclick();
+  await page.locator('[data-plan-allocated-hours]').first().fill('3');
+  await page.locator('[data-plan-allocated-minutes]').first().fill('15');
+  await expectViewportContained(page);
+  await page.locator('#planner-form footer .primary').click();
+  await expect(page.locator('#planner-dialog')).not.toBeVisible();
+  expect((await dayState('2033-01-07')).time.actual_hours).toBe(7.25);
+});
+
 test('Planner ma zwarte wiersze, osobne oznaczenia widoku i rozwijane filtry wielokrotne', async ({ page }) => {
   await page.evaluate(async () => {
     const users = await fetch('/api/users').then(response => response.json());
@@ -260,7 +339,7 @@ test('Planner ma zwarte wiersze, osobne oznaczenia widoku i rozwijane filtry wie
   expect(dimensions.cell).toBeLessThanOrEqual(90);
 
   if ((page.viewportSize()?.width || 0) > 700) {
-    await page.locator('#planner-days').selectOption('7');
+    await page.locator('[data-plan-range-mode="week"]').click();
     await expect(page.locator('.planner-table tbody tr:has([data-planner-user-header])').first()).toBeVisible();
     const compactDimensions = await page.locator('.planner-table tbody tr:has([data-planner-user-header])').first().evaluate(row => ({
       person: row.querySelector('.person-col').getBoundingClientRect().width,
@@ -268,16 +347,15 @@ test('Planner ma zwarte wiersze, osobne oznaczenia widoku i rozwijane filtry wie
     }));
     expect(Math.abs(compactDimensions.person - dimensions.person)).toBeLessThanOrEqual(1);
     expect(compactDimensions.cell).toBeGreaterThan(dimensions.cell);
-    await page.locator('#planner-days').selectOption('14');
+    await page.locator('#planner-range-to').fill(await page.locator('#planner-range-from').inputValue().then(value => new Date(Date.parse(value) + 13 * 86400000).toISOString().slice(0, 10)));
+    await page.locator('[data-plan-range-apply]').click();
     await expect(page.locator('.planner-table tbody tr:has([data-planner-user-header])').first()).toBeVisible();
   }
 
-  await page.locator('#planner-detail-toggle').check();
   await expect(page.locator('#planner-show-hours')).toBeVisible();
   await expect(page.locator('#planner-show-areas')).toBeVisible();
   const detailOnlyHeight = await page.locator('.planner-table tbody tr:has([data-planner-user-header])').first().evaluate(row => Math.round(row.getBoundingClientRect().height));
   expect(detailOnlyHeight).toBeLessThanOrEqual(27);
-  await page.locator('#planner-detail-toggle').uncheck();
 
   const totalLayout = await page.locator('.total-headcount-row td').evaluateAll(cells => ({
     displays: cells.map(cell => getComputedStyle(cell).display),
@@ -391,7 +469,6 @@ test('Planner udostępnia transport, wolne i urlop w narzędziach oraz menu kont
   await page.locator('#action-fields [name="note"]').fill(transportNote);
   await page.locator('#action-submit').click();
   await expect(page.locator('#action-dialog')).not.toBeVisible();
-  await page.locator('#planner-detail-toggle').check();
   await page.locator('#planner-show-areas').click();
   const savedCell = page.locator(`.planner-cell[data-user-id="${userId}"][data-date="${date}"]`);
   const transportChip = savedCell.locator('.plan-chip.transport-only');
@@ -460,7 +537,7 @@ test('Planner udostępnia transport, wolne i urlop w narzędziach oraz menu kont
   await expect(page.locator('#context-menu [data-action="add-time-off"]')).toContainText('+ Wolne');
   await expect(page.locator('#context-menu [data-action="add-transport"]')).toContainText('+Transport');
   await expect(page.locator('#context-menu [data-action="remove-selection"]')).toHaveCount(0);
-  await page.locator('#title').click();
+  await page.locator('.topbar').click({position:{x:1,y:1}});
   await page.keyboard.press('u');
   await expect(page.locator('#action-title')).toContainText('Urlop');
   await page.locator('#action-fields [name="note"]').fill('Urlop testowy');
@@ -620,7 +697,8 @@ test('Planner przekazuje zmiany i RAW w jednej formie oraz czyści zaznaczone dn
   await page.reload();await openView(page,'planner');
   const firstDay=page.locator(`.planner-cell[data-user-id="${worker.id}"][data-date="${dates[0]}"]`);
   await firstDay.dblclick();
-  await page.locator('#planner-work-start').fill('06:00');await page.locator('#planner-work-end').fill('17:00');
+  await page.locator('[data-plan-allocated-hours]').first().fill('6');
+  await page.locator('[data-plan-allocated-minutes]').first().fill('30');
   await page.locator('[data-plan-duration-hours]').fill('3');
   await page.locator('#planner-form .dialog-actions .primary').click();
   await expect(page.locator('#planner-dialog')).not.toBeVisible();
@@ -640,7 +718,7 @@ test('Planner przekazuje zmiany i RAW w jednej formie oraz czyści zaznaczone dn
     await employeePage.locator('[data-message-notification]',{hasText:'Zmiany w Twoim planie'}).first().click();
     await expect(employeePage.locator('#action-title')).toHaveText('Zmiany w Twoim planie');
     await expect(employeePage.locator('.planner-change-comparison')).toContainText(['Po zmianie']);
-    await expect(employeePage.locator('#action-fields')).toContainText('17:00');
+    await expect(employeePage.locator('#action-fields')).toContainText('Podróż początkowa');
     await employeePage.locator('#action-submit').click();
     await expect(employeePage.locator('#title')).toHaveText('Plan');
     await openView(employeePage,'announcements');
@@ -660,7 +738,7 @@ test('Planner przekazuje zmiany i RAW w jednej formie oraz czyści zaznaczone dn
     await expect(employeePage.locator('#action-fields')).not.toContainText('Godziny:');
     await page.reload();await openView(page,'planner');
     await expect(page.locator('#planner-information')).toContainText('· 0');
-    await page.locator('#planner-days').focus();
+    await page.locator('#planner-range-from').focus();
     await firstDay.click({position:{x:2,y:2}});
     await page.locator(`.planner-cell[data-user-id="${worker.id}"][data-date="${dates[1]}"]`).click({position:{x:2,y:2},modifiers:['Control']});
     await expect(page.locator('.planner-cell.multi-selected')).toHaveCount(2);
@@ -705,7 +783,6 @@ test('Planner przelicza godziny po dodaniu święta i dla ręcznie wybranego okr
   await page.reload();
   await expect(page.locator('#content')).toBeVisible();
   await openView(page, 'planner');
-  await page.locator('#planner-detail-toggle').check();
   const target = await page.locator('.planner-cell[data-editable="1"]').evaluateAll(cells => {
     const candidate = cells.find(cell => {
       const weekday = new Date(`${cell.dataset.date}T12:00:00Z`).getUTCDay();
@@ -1285,17 +1362,16 @@ test('Planner sortuje kafelki i scala obszary jednego projektu', async ({ page }
   }, { userId, date, previousDateValue, areas });
   await page.locator('[data-view="planner"]').evaluate(button => button.click());
   const savedCell = page.locator(`.planner-cell[data-user-id="${userId}"][data-date="${date}"]`);
-  await expect(page.locator('#planner-detail-toggle')).not.toBeChecked();
-  await expect(page.locator('#planner-show-hours')).toHaveCount(0);
+  await expect(page.locator('#planner-detail-toggle')).toHaveCount(0);
+  await expect(page.locator('#planner-show-hours')).toBeVisible();
   const simplifiedHeight = await savedCell.evaluate(element => element.getBoundingClientRect().height);
   await expect(savedCell.locator('.plan-chip:visible')).toHaveCount(1);
   await expect(savedCell.locator('.combined-plan-chip')).toBeVisible();
   await expect(savedCell.locator('.combined-plan-segment.project')).toHaveCount(1);
   await expect(savedCell.locator('.combined-plan-segment.transport')).toHaveCount(1);
-  await expect(savedCell.locator('.combined-plan-segment').first()).toHaveClass(/transport/);
+  await expect(savedCell.locator('.combined-plan-segment').first()).toHaveClass(/project/);
   await expect(savedCell.locator('.planner-cell-note')).toBeVisible();
   await expect(savedCell.locator('.plan-chip.project-work')).not.toContainText(/\b(?:ON|OFF|D|N)\b/);
-  await page.locator('#planner-detail-toggle').check();
   await expect(page.locator('#planner-show-hours')).toBeVisible();
   await expect(page.locator('#planner-show-areas')).toBeVisible();
   await expect(savedCell.locator('.plan-chip.project-work')).not.toContainText(areas[0].name);
@@ -1363,8 +1439,8 @@ test('Planner RAW porównuje prywatny wariant i publikuje go dopiero na żądani
   await expect(page.locator('#planner-entry-list [data-plan-note]').first()).toHaveValue(rawNote);
   await expect(page.locator('#planner-entry-list [data-plan-mode]').first()).toHaveValue('offline');
   await expect(page.locator('#planner-entry-list [data-plan-shift]').first()).toHaveValue('Noc');
-  await page.locator('#planner-work-start').fill('07:00');
-  await page.locator('#planner-work-end').fill('17:00');
+  await page.locator('[data-plan-allocated-hours]').first().fill('10');
+  await page.locator('[data-plan-allocated-minutes]').first().fill('0');
   await page.locator('#planner-weighted-balance').fill('5');
   await page.locator('#planner-adjustment-note').fill('Korekta godzin RAW E2E');
   await page.locator('#planner-form .dialog-actions .primary').click();
@@ -1384,8 +1460,8 @@ test('Planner RAW porównuje prywatny wariant i publikuje go dopiero na żądani
   }, { userId, date })).toBe(rawNote);
   await expect.poll(() => page.evaluate(async ({ userId, date }) => {
     const production = await fetch(`/api/planner?from=${date}&to=${date}`).then(item => item.json());
-    return production.time_adjustments.find(item=>Number(item.user_id)===userId&&item.plan_date===date)?.work_start_time||'';
-  },{userId,date})).toBe('07:00');
+    return production.entries.find(item=>Number(item.user_id)===userId&&item.plan_date===date)?.allocated_hours;
+  },{userId,date})).toBe(10);
 
   await page.evaluate(async ({ rawPlanId, userId, date }) => {
     await fetch(`/api/planner/raw-plans/${rawPlanId}`, { method: 'DELETE' });
@@ -1414,7 +1490,8 @@ test('Planner zachowuje scroll, zaznacza prostokąty i zatwierdza plan międzypr
     return { sourceProjectId: me.current_project.id, sourceProjectCode: me.current_project.code, sourceProjectShortCode: me.current_project.planner_short_code, targetProjectId: target.id, targetProjectCode: target.code, targetProjectShortCode: target.planner_short_code, targetProjectColor: target.planner_color, workerId: worker.id, workerName: worker.display_name };
   }, `${Date.now()}-${Math.floor(Math.random() * 10000)}`);
   await openView(page, 'planner');
-  await page.locator('#planner-days').selectOption('31');
+  await page.locator('#planner-range-to').fill(await page.locator('#planner-range-from').inputValue().then(value => new Date(Date.parse(value) + 30 * 86400000).toISOString().slice(0, 10)));
+  await page.locator('[data-plan-range-apply]').click();
   const rowCells = page.locator(`.planner-cell[data-user-id="${setup.workerId}"]`);
   await expect(rowCells).toHaveCount(31);
   const stableTableHeight = await page.locator('.planner-table').evaluate(element => Math.round(element.getBoundingClientRect().height));
@@ -1473,7 +1550,6 @@ test('Planner zachowuje scroll, zaznacza prostokąty i zatwierdza plan międzypr
   await targetRequirementToggle.click();
   await expect(page.locator(`[data-requirement-project="${setup.targetProjectId}"]`)).toHaveCount(0);
   await page.locator(`[data-requirement-project-toggle="${setup.targetProjectId}"]`).first().click();
-  await page.locator('#planner-detail-toggle').check();
   const directSourceChip = page.locator(`.planner-cell[data-user-id="${setup.workerId}"][data-date="${planDate}"] .plan-chip.other-project.night-shift`);
   await expect(directSourceChip).not.toHaveClass(/approval-pending/);
   const targetProjectTotal = page.locator(`[data-requirement-project-bar="${setup.targetProjectId}"] [data-project-total-date="${planDate}"]`);
@@ -1490,7 +1566,6 @@ test('Planner zachowuje scroll, zaznacza prostokąty i zatwierdza plan międzypr
   await page.reload();
   await expect(page.locator('#content')).toBeVisible();
   await openView(page, 'planner');
-  await page.locator('#planner-detail-toggle').check();
   await expect(page.locator('.planner-shared-lock-banner')).toContainText(setup.sourceProjectCode);
   await expect(page.locator('.planner-shared-lock-banner')).toContainText(setup.workerName);
   await expect(page.locator('#planner-checkout')).toBeEnabled();
@@ -1507,7 +1582,6 @@ test('Planner zachowuje scroll, zaznacza prostokąty i zatwierdza plan międzypr
   }, setup.sourceProjectId);
   await page.reload();
   await openView(page, 'planner');
-  await page.locator('#planner-detail-toggle').check();
   await page.locator('#planner-requirements-open').click();
   const requirementProjectSelect = page.locator('#planner-requirement-project-inline');
   await expect(requirementProjectSelect.locator(`option[value="${setup.targetProjectId}"]`)).toContainText(setup.targetProjectShortCode);
@@ -1578,7 +1652,6 @@ test('Planner zachowuje scroll, zaznacza prostokąty i zatwierdza plan międzypr
   }, setup.targetProjectId);
   await page.reload();
   await openView(page, 'planner');
-  await page.locator('#planner-detail-toggle').check();
   await page.locator('#planner-show-areas').click();
   await expect(page.locator('.planner-cross-project-row.incoming', { hasText: setup.workerName })).toHaveCount(0);
   await expect(page.locator(`.planner-cell[data-user-id="${setup.workerId}"][data-date="${planDate}"] .plan-chip.transport-only`)).toBeVisible();

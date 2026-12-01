@@ -13,6 +13,66 @@ function temporaryDatabase() {
   return { directory, path: join(directory, 'test.db') };
 }
 
+test('Planner sums flexible project allocations in production and RAW, independently of transport and configured defaults', () => {
+  const temporary=temporaryDatabase();const repository=openDatabase(temporary.path);
+  try{
+    const admin=repository.me(repository.authenticate('admin').id);
+    const worker=repository.saveUser(null,{username:'flexible-hours',display_name:'Flexible Hours',password:'test-password',project_role:'user',planner_enabled:1});
+    const foreign=repository.saveProject(null,{code:'FLEX',name:'Flexible project',active:1});
+    repository.withProject(foreign.id,()=>repository.saveUser(worker.id,{project_active:1,project_role:'user',planner_enabled:1}));
+    const work={activity_type:'work',allow_without_area:1,work_mode:'online',shift:'Dzień'};
+    for(const date of ['2032-04-05','2032-04-06']){
+      repository.savePlannerDay({user_id:worker.id,plan_date:date,entries:[{...work,allocated_hours:6.5},{activity_type:'transport',duration_hours:2}]},admin);
+      repository.createPlannerCrossProjectRequests({target_project_id:foreign.id,items:[{user_id:worker.id,plan_date:date,entries:[{...work,allocated_hours:4}],replace_all:1}]},admin);
+      const time=repository.planner(date,date,admin).time_details.details.find(row=>row.user_id===worker.id);
+      assert.equal(time.actual_hours,10.5);assert.equal(time.travel_hours,2);assert.equal(time.project_hours.reduce((sum,row)=>sum+row.hours,0),10.5);
+    }
+    for(const hours of [1+17/60,13.25]){
+      repository.savePlannerDay({user_id:worker.id,plan_date:'2032-04-07',entries:[{...work,allocated_hours:hours}]},admin);
+      const time=repository.planner('2032-04-07','2032-04-07',admin).time_details.details.find(row=>row.user_id===worker.id);
+      assert.ok(Math.abs(time.actual_hours-hours)<0.00001,'actual hours come from the work entries, not the standard');
+    }
+    const raw=repository.createPlannerRawPlan({name:'Flexible RAW',from_date:'2032-04-05',to_date:'2032-04-07'},admin);
+    repository.savePlannerRawDay(raw.id,{user_id:worker.id,plan_date:'2032-04-05',entries:[{...work,allocated_hours:3},{activity_type:'transport',duration_hours:1.5}]},admin);
+    const time=repository.plannerRawData(raw.id,'2032-04-05','2032-04-05',admin).time_details.details.find(row=>row.user_id===worker.id);
+    assert.equal(time.actual_hours,7);assert.equal(time.travel_hours,1.5);
+    assert.equal(repository.planner('2032-04-05','2032-04-05',admin).time_details.details.find(row=>row.user_id===worker.id).actual_hours,10.5,'RAW does not alter production hours');
+  }finally{repository.close();rmSync(temporary.directory,{recursive:true,force:true});}
+});
+
+test('global Planner vehicles migrate without losing assignments and survive deletion of their original project', () => {
+  const temporary=temporaryDatabase();let repository=openDatabase(temporary.path);
+  try{
+    const admin=repository.me(repository.authenticate('admin').id);const original=repository.projects().find(row=>row.id===1);
+    const other=repository.projects().find(row=>row.id!==original.id);
+    const car=repository.savePlannerVehicle(null,{code:'T199',registration_number:'GLOBAL 199'});
+    repository.withProject(other.id,()=>{
+      assert.ok(repository.config().planner_vehicles.some(row=>row.id===car.id));
+      repository.saveUser(admin.id,{project_active:1,project_role:'project_admin',planner_enabled:1});
+      repository.savePlannerDay({user_id:admin.id,plan_date:'2032-04-05',entries:[{activity_type:'transport',duration_hours:2,vehicle_id:car.id}]},admin);
+    });
+    repository.close();repository=null;
+    const legacy=new DatabaseSync(temporary.path);
+    legacy.exec(`PRAGMA foreign_keys=OFF;
+      CREATE TABLE old_vehicles(id INTEGER PRIMARY KEY,project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,code TEXT NOT NULL,registration_number TEXT NOT NULL,sort_order INTEGER NOT NULL DEFAULT 0,active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)),created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,UNIQUE(project_id,code),UNIQUE(project_id,registration_number)) STRICT;
+      INSERT INTO old_vehicles SELECT * FROM planner_vehicles;DROP TABLE planner_vehicles;ALTER TABLE old_vehicles RENAME TO planner_vehicles;
+      DELETE FROM schema_migrations WHERE id='067-global-planner-vehicles';`);legacy.close();
+    repository=openDatabase(temporary.path);
+    repository.deleteProject(original.id,{project_code:original.code,confirmation:`USUŃ ${original.code}`});
+    repository.withProject(other.id,()=>{
+      assert.ok(repository.config().planner_vehicles.some(row=>row.id===car.id));
+      const transport=repository.planner('2032-04-05','2032-04-05',admin).entries.find(row=>row.vehicle_id===car.id);
+      assert.equal(transport.transport_code,'T199');
+    });
+    repository.close();repository=null;
+    const db=new DatabaseSync(temporary.path);
+    assert.equal(db.prepare('PRAGMA foreign_key_list(planner_vehicles)').all().length,0);
+    assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(),[]);db.close();
+    repository=openDatabase(temporary.path);
+    assert.ok(repository.config().planner_vehicles.some(row=>row.id===car.id));
+  }finally{repository?.close();rmSync(temporary.directory,{recursive:true,force:true});}
+});
+
 test('V3 supports overview, ordering, assignment, mentions, audit and deletion rules', () => {
   const temporary = temporaryDatabase();
   const repository = openDatabase(temporary.path);
