@@ -2188,6 +2188,9 @@ input:is([type=checkbox],[type=radio]) { accent-color:var(--blue); cursor:pointe
 .holiday-calendar { margin:8px 0; border:1px solid var(--line); border-radius:7px; background:var(--surface); }
 .holiday-calendar>summary { padding:8px; cursor:pointer; font-size:11px; }
 .holiday-calendar-content { padding:8px; }
+.holiday-calendar-selection { display:flex; flex-wrap:wrap; gap:5px; align-items:center; padding:6px 8px; border-top:1px solid var(--line); font-size:10px; }
+.holiday-calendar-selection>span { flex:1 1 160px; }
+.holiday-calendar-add { margin:6px 8px; }
 .holiday-calendar-nav { display:flex; align-items:center; justify-content:space-between; gap:6px; margin-bottom:8px; }
 .holiday-calendar-nav input { min-width:0; max-width:180px; }
 .holiday-calendar-grid { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:3px; }

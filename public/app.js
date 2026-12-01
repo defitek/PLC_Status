@@ -6192,7 +6192,7 @@ function configPanelDefinition(key) {
   ];
   const plannerVehiclesConfig = `<section class="config-subsection vehicle-config"><header class="vehicle-config-toolbar"><small class="sub">Wspólna lista aut dla wszystkich projektów.</small><button type="button" class="secondary" id="new-planner-vehicle">+ Dodaj auto</button></header><div class="vehicle-config-columns"><span>Kod</span><span>Rejestracja</span><span>Akcje</span></div><div class="planner-vehicle-list">${(state.config.planner_vehicles || []).map(vehicle => `<div class="vehicle-config-row"><b>${escapeHtml(vehicle.code)}</b><span>${escapeHtml(vehicle.registration_number)}</span><div><button type="button" class="mini edit-planner-vehicle" data-id="${vehicle.id}">Edytuj</button><button type="button" class="mini danger-outline delete-planner-vehicle" data-id="${vehicle.id}">Usuń</button></div></div>`).join('') || '<div class="empty compact-empty">Brak aut na liście.</div>'}</div><p class="sub vehicle-config-note">T — transport bez wskazanego auta.</p></section>`;
   const plannerConfig = `<section class="config-panel-body planner-config-grid">${plannerVehiclesConfig}</section>`;
-  const plannerGlobalConfig = `<section class="config-panel-body planner-config-grid"><section class="config-subsection"><span class="config-scope-badge global">GLOBALNE</span><h3>Normy czasu pracy</h3><p class="sub">Jedna konfiguracja obowiązuje we wszystkich projektach.</p><div class="planner-setting-grid">${plannerSettingFields.map(([key, label, fallback]) => `<label class="field"><span>${label}</span><input class="planner-setting" data-key="${key}" type="number" min="0" step="0.25" value="${escapeHtml(state.config.settings[key] || fallback)}"></label>`).join('')}</div></section><section class="config-subsection"><span class="config-scope-badge global">GLOBALNE</span><h3>Święta systemowe</h3><p class="sub">Ta lista jest wspólna dla wszystkich projektów.</p><div class="holiday-list-config">${(state.config.planner_holidays || []).map(item => `<div class="settings-row"><span><b>${displayDate(item.holiday_date)}</b> · ${escapeHtml(item.name)}</span><button class="mini edit-planner-holiday" data-id="${item.id}">Edytuj</button><button class="mini delete-planner-holiday" data-id="${item.id}">Usuń</button></div>`).join('') || '<div class="empty compact-empty">Brak zdefiniowanych świąt.</div>'}</div><label class="field"><span>Szybkie dodawanie — DD.MM.RRRR Nazwa święta</span><textarea id="planner-holidays-bulk" rows="7" placeholder="25.12.2026 Boże Narodzenie\n26.12.2026 Drugi dzień świąt"></textarea></label><button class="secondary" id="planner-holidays-bulk-save">Dodaj listę świąt</button></section></section>`;
+  const plannerGlobalConfig = `<section class="config-panel-body planner-config-grid"><section class="config-subsection"><span class="config-scope-badge global">GLOBALNE</span><h3>Normy czasu pracy</h3><p class="sub">Jedna konfiguracja obowiązuje we wszystkich projektach.</p><div class="planner-setting-grid">${plannerSettingFields.map(([key, label, fallback]) => `<label class="field"><span>${label}</span><input class="planner-setting" data-key="${key}" type="number" min="0" step="0.25" value="${escapeHtml(state.config.settings[key] || fallback)}"></label>`).join('')}</div></section><section class="config-subsection"><span class="config-scope-badge global">GLOBALNE</span><h3>Święta systemowe</h3><p class="sub">Ta lista jest wspólna dla wszystkich projektów.</p><div class="holiday-list-config"></div><label class="field"><span>Szybkie dodawanie — DD.MM.RRRR Nazwa święta</span><textarea id="planner-holidays-bulk" rows="7" placeholder="25.12.2026 Boże Narodzenie\n26.12.2026 Drugi dzień świąt"></textarea></label><button class="secondary" id="planner-holidays-bulk-save">Dodaj listę świąt</button></section></section>`;
   const definitions = {
     projects: ['Projekty systemu', `<section class="config-panel-body"><p class="sub">Konta są globalne, a role i dostęp są niezależne dla każdego projektu. Kolor i skrót rozróżniają projekty w Plannerze.</p>${state.projects.map(item => `<div class="settings-row project-settings-row" style="${projectColorStyle(item.planner_color)}"><i class="project-color-swatch" aria-hidden="true"></i><span><b>${escapeHtml(item.code)} · ${escapeHtml(item.planner_short_code || String(item.code).slice(0, 6))}</b><small class="sub">${escapeHtml(item.description || '')}</small></span><button class="mini edit-project" data-id="${item.id}">Edytuj</button><button class="mini danger-outline delete-project" data-id="${item.id}" ${state.projects.length <= 1 ? 'disabled title="Nie można usunąć ostatniego projektu"' : ''}>Usuń</button></div>`).join('')}<button class="secondary" id="new-project">+ Dodaj projekt</button></section>`],
     security: ['Dziennik bezpieczeństwa', `<section class="config-panel-body"><p class="sub">Ostatnie zdarzenia uwierzytelniania i zmian dostępu. Rejestr jest przechowywany przez 180 dni.</p>${(state.securityEvents || []).map(item => `<div class="settings-row security-event ${escapeHtml(item.outcome)}"><span><b>${escapeHtml(item.event_type)}</b><small class="sub">${escapeHtml(item.username || 'nieznane konto')} · ${escapeHtml(item.ip_address || 'brak adresu')} · ${displayDateTime(item.created_at)}</small></span><em>${escapeHtml(item.outcome)}</em></div>`).join('') || '<div class="empty compact-empty">Brak zarejestrowanych zdarzeń.</div>'}</section>`],
@@ -6303,11 +6303,14 @@ function bindProjectUsersEditor() {
 function bindHolidayCalendar() {
   const list=$('.holiday-list-config');if(!list)return;
   if(list.parentElement.querySelector('.holiday-calendar'))return;
-  list.insertAdjacentHTML('beforebegin','<details class="holiday-calendar"><summary>Podgląd kalendarza świąt</summary><div class="holiday-calendar-content"></div></details>');
+  list.insertAdjacentHTML('beforebegin','<details class="holiday-calendar" open><summary>Kalendarz świąt</summary><div class="holiday-calendar-content"></div><div class="holiday-calendar-selection"><span>Wybierz dzień, aby zarządzać świętem.</span></div><button type="button" class="mini holiday-calendar-add">+ Dodaj święto</button></details>');
+  list.remove();
+  $('.holiday-calendar-add').onclick=addPlannerHoliday;
   const root=$('.holiday-calendar-content');
   let month=state.holidayCalendarMonth||today().slice(0,7);
   const renderMonth=()=>{
     state.holidayCalendarMonth=month;
+    $('.holiday-calendar-selection').innerHTML='<span>Wybierz dzień, aby zarządzać świętem.</span>';
     const [year,number]=month.split('-').map(Number);
     const first=new Date(Date.UTC(year,number-1,1));const offset=(first.getUTCDay()+6)%7;
     const count=new Date(Date.UTC(year,number,0)).getUTCDate();
@@ -6318,8 +6321,18 @@ function bindHolidayCalendar() {
     const tooltip=root.querySelector('[role="tooltip"]');
     root.querySelectorAll('.is-holiday').forEach(button=>{
       const show=()=>{tooltip.textContent=`${displayDate(button.dataset.holidayDate)} · ${holidays.get(button.dataset.holidayDate).join(', ')}`;tooltip.hidden=false;const box=button.getBoundingClientRect();tooltip.style.left=`${Math.max(8,Math.min(box.left,innerWidth-tooltip.offsetWidth-8))}px`;tooltip.style.top=`${Math.max(8,box.top-tooltip.offsetHeight-6)}px`;};
-      button.onpointerenter=show;button.onfocus=show;button.onclick=show;
+      button.onpointerenter=show;button.onfocus=show;
       button.onpointerleave=()=>tooltip.hidden=true;button.onblur=()=>tooltip.hidden=true;
+    });
+    root.querySelectorAll('[data-holiday-date]').forEach(button=>button.onclick=()=>{
+      tooltip.hidden=true;
+      const date=button.dataset.holidayDate;const item=(state.config.planner_holidays||[]).find(holiday=>holiday.holiday_date===date);
+      const selection=$('.holiday-calendar-selection');
+      selection.innerHTML=`<span><b>${displayDate(date)}</b> ${escapeHtml(item?.name||'Brak święta')}</span>${item?'<button type="button" class="mini" data-holiday-edit>Edytuj</button><button type="button" class="mini danger-outline" data-holiday-delete>Usuń</button>':''}`;
+      if(item){
+        selection.querySelector('[data-holiday-edit]').onclick=()=>editPlannerHoliday(item.id);
+        selection.querySelector('[data-holiday-delete]').onclick=async()=>{if(!await uiConfirm('Usuń święto','Zmieni to kalkulację nadgodzin dla tego dnia.','Usuń',true))return;try{await api(`/api/planner/holidays/${item.id}`,{method:'DELETE'});await refreshAfterPlannerHolidayChange('Święto usunięto');}catch(error){toast(error.message,true);}};
+      }
     });
   };
   renderMonth();
