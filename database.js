@@ -5144,12 +5144,21 @@ function createRepository(db, defaultProjectId) {
     availableProjects(userId) {
       const account = one('SELECT system_role FROM users WHERE id=? AND active=1', userId);
       if (!account) return [];
-      if (account.system_role === 'system_admin') return all(`SELECT p.*,COALESCE(pm.role,'project_admin') project_role,1 project_active,1 can_manage_external_dependencies
+      const projects = account.system_role === 'system_admin' ? all(`SELECT p.*,COALESCE(pm.role,'project_admin') project_role,1 project_active,1 can_manage_external_dependencies
         FROM projects p LEFT JOIN project_memberships pm ON pm.project_id=p.id AND pm.user_id=?
-        WHERE p.active=1 ORDER BY p.sort_order,p.name`, userId);
-      return all(`SELECT p.*,pm.role project_role,pm.active project_active,pm.can_manage_external_dependencies FROM projects p
+        WHERE p.active=1 ORDER BY p.sort_order,p.name`, userId) : all(`SELECT p.*,pm.role project_role,pm.active project_active,pm.can_manage_external_dependencies FROM projects p
         JOIN project_memberships pm ON pm.project_id=p.id AND pm.user_id=?
         WHERE p.active=1 AND pm.active=1 ORDER BY p.sort_order,p.name`, userId);
+      const unread = new Map(all(`SELECT a.project_id,COUNT(*) count FROM announcements a
+        WHERE COALESCE(a.created_by,0)!=?
+          AND NOT EXISTS(SELECT 1 FROM announcement_reads r WHERE r.announcement_id=a.id AND r.user_id=?)
+          AND NOT EXISTS(SELECT 1 FROM project_meetings m WHERE m.published_announcement_id=a.id)
+          AND (EXISTS(SELECT 1 FROM announcement_users recipient WHERE recipient.announcement_id=a.id AND recipient.user_id=?)
+            OR (instr(lower(a.importance),'krytycz')>0
+              AND NOT EXISTS(SELECT 1 FROM announcement_users recipient WHERE recipient.announcement_id=a.id)
+              AND EXISTS(SELECT 1 FROM project_memberships pm WHERE pm.project_id=a.project_id AND pm.user_id=? AND pm.active=1)))
+        GROUP BY a.project_id`,userId,userId,userId,userId).map(row=>[row.project_id,Number(row.count)]));
+      return projects.map(project => ({ ...project, unread_information_count: unread.get(project.id) || 0 }));
     },
     me(id, selectedProjectId = undefined) {
       const account = one('SELECT id,username,display_name,system_role,theme FROM users WHERE id=? AND active=1', id);

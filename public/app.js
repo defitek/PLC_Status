@@ -723,12 +723,13 @@ function fillScopeSelect(select, selected = 'all') {
   state.controller = value;
 }
 
-function openProjectDialog(mandatory = false) {
+async function openProjectDialog(mandatory = false) {
+  try { const me = await api('/api/me'); state.me = me; state.projects = me.projects || []; } catch (error) { toast(error.message, true); }
   const dialog = $('#project-dialog');
   $('#project-close').hidden = mandatory || !state.me.current_project;
   $('#project-list').innerHTML = state.projects.map(project => {
     const current=Number(project.id)===Number(state.me.current_project?.id);const shortCode=project.planner_short_code||String(project.code).slice(0,6);
-    return `<button type="button" class="project-option ${current?'is-current':''}" data-project-id="${project.id}" style="${projectColorStyle(project.planner_color)}" ${current?'aria-current="true"':''}><span class="project-option-accent" aria-hidden="true"></span><span class="project-emblem" aria-hidden="true"><b>${escapeHtml(shortCode)}</b><i></i></span><span class="project-option-name"><span class="project-option-kicker">${escapeHtml(project.code)}${current?'<em>Aktualny projekt</em>':''}</span><b>${escapeHtml(project.name || project.code)}</b><small>${escapeHtml(project.description || 'Projekt bez opisu')}</small></span><span class="project-option-meta"><span class="project-role">${escapeHtml(roleName(project.project_role))}</span><i aria-hidden="true">→</i></span></button>`;
+    return `<button type="button" class="project-option ${current?'is-current':''}" data-project-id="${project.id}" style="${projectColorStyle(project.planner_color)}" ${current?'aria-current="true"':''}><span class="project-option-accent" aria-hidden="true"></span><span class="project-emblem" aria-hidden="true"><b>${escapeHtml(shortCode)}</b><i></i></span><span class="project-option-name"><span class="project-option-kicker">${escapeHtml(project.code)}${current?'<em>Aktualny projekt</em>':''}</span><b>${escapeHtml(project.name || project.code)}</b><small>${escapeHtml(project.description || 'Projekt bez opisu')}</small></span><span class="project-option-meta"><span class="project-role">${escapeHtml(roleName(project.project_role))}</span><span class="project-unread ${Number(project.unread_information_count) ? 'has-unread' : ''}"><b>${Number(project.unread_information_count) || 0}</b> nieprzeczytanych informacji</span><i aria-hidden="true">→</i></span></button>`;
   }).join('') || '<div class="empty">Brak dostępnych projektów. Skontaktuj się z administratorem systemu.</div>';
   $$('.project-option').forEach(button => button.addEventListener('click', async () => {
     try {

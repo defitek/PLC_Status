@@ -414,7 +414,9 @@ test('V23 publishes meeting snapshots, supports unnamed groups and targets statu
     const readAll = repository.markAllNotificationsRead(workerOne);
     assert.equal(readAll.notifications.some(item => !item.read_at), false, 'bulk read should clear every notification in the current project');
     assert.ok(repository.dailySummary('2026-10-25', '2026-10-25', workerOne).pending_announcements.some(item => item.id === announcement.id), 'bulk notification read must not acknowledge a required message');
+    const unreadBefore = repository.availableProjects(workerOne.id).find(project => project.id === announcement.project_id).unread_information_count;
     repository.acknowledgeAnnouncement(announcement.id, workerOne);
+    assert.equal(repository.availableProjects(workerOne.id).find(project => project.id === announcement.project_id).unread_information_count, unreadBefore - 1);
     assert.equal(repository.dailySummary('2026-10-25', '2026-10-25', workerOne).pending_announcements.some(item => item.id === announcement.id), false);
     repository.deleteProjectMeeting(meeting.id);
     assert.equal(repository.announcements(workerOne).some(item => item.id === secondPublication.announcement.id), false, 'deleting a meeting should remove its published plan');
