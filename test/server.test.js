@@ -131,6 +131,8 @@ test('API protects manager data, project directory and account sessions', async 
   assert.ok(workerUsers.every(user => !Object.hasOwn(user, 'username') && !Object.hasOwn(user, 'system_role')));
   assert.ok(workerUsers.every(user => !Object.hasOwn(user, 'project_role') && !Object.hasOwn(user, 'planner_enabled') && !Object.hasOwn(user, 'area_ids')));
   assert.equal((await request(baseUrl, '/api/project-users', { cookie: workerLogin.cookie, method: 'PUT', body: { changes: [] } })).status, 403);
+  for(const path of ['/api/status-templates','/api/status-template-assignments/preview'])assert.equal((await request(baseUrl,path,{cookie:workerLogin.cookie,method:'POST',body:{}})).status,403);
+  assert.equal((await request(baseUrl,'/api/status-template-assignments',{cookie:workerLogin.cookie,method:'PUT',body:{}})).status,403);
   for (const path of ['/api/planner/paste', '/api/planner/raw-plans/1/paste']) assert.equal((await request(baseUrl, path, { cookie: workerLogin.cookie, method: 'POST', body: { items: [] } })).status, 403);
   const workerPlanner = await (await request(baseUrl, `/api/planner?from=${planDate}&to=${planDate}`, { cookie: workerLogin.cookie })).json();
   assert.ok(workerPlanner.users.every(user => !Object.hasOwn(user, 'username')));

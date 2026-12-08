@@ -1,3 +1,4 @@
+import { createStatusTemplates } from './database/status-templates.js';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -79,6 +80,11 @@ function createRepository(db, defaultProjectId) {
   const all = (sql, ...params) => db.prepare(sql).all(...params);
   const refreshControllerCodes = () => refreshControllerCodesForProject(db, activeProjectId());
 
+  const statusTemplates = createStatusTemplates({db,one,all,projectId:activeProjectId,error:appError,insert:insertRecord,
+    applyDependencyStatus:(row,status)=>row.status==='Blocked'||(!Number(row.dependency_override)&&dependencyRefs('status',row.id,'prerequisites').some(item=>!item.is_complete))?'Blocked':status,
+    refreshDependents:(id,user)=>refreshDependentStatusItems('status',id,user),importLayout:importStatusLayout,structure:statusStructureRows,columns:applicableStatusColumns,ensureCells:ensureStatusCells,aggregate:aggregateMatrixStatus,
+    syncIdentity:syncStatusIdentity,audit:writeAuditChanges,assertEditable:(row,user)=>assertEntityEditable('status',row.id,user)});
+
   function controller(code) {
     const normalized = clean(code).replace(/^controller:/, '');
     const exact = one('SELECT * FROM controllers WHERE project_id=? AND code=?', activeProjectId(), normalized);
@@ -133,10 +139,10 @@ function createRepository(db, defaultProjectId) {
     return all('SELECT * FROM status_groups WHERE project_id=? AND active=1 ORDER BY sort_order,name,id', activeProjectId()).map(group => {
       const layout = statusColumnLayout(group.id);
       return {
-        ...group, columns: layout.columns, own_columns: layout.own_columns, inheritance: layout.source,
+        ...group, template_name: statusTemplates.template(group.template_id).name, archived_columns: all('SELECT * FROM status_columns WHERE status_group_id=? AND status_subgroup_id IS NULL AND active=0 ORDER BY sort_order,id',group.id), columns: layout.columns, own_columns: layout.own_columns, inheritance: layout.source,
         subgroups: all('SELECT * FROM status_subgroups WHERE status_group_id=? AND active=1 ORDER BY sort_order,name,id', group.id).map(subgroup => {
           const subgroupLayout = statusColumnLayout(group.id, subgroup.id);
-          return { ...subgroup, columns: subgroupLayout.columns, own_columns: subgroupLayout.own_columns, inheritance: subgroupLayout.source };
+          return { ...subgroup, archived_columns: all('SELECT * FROM status_columns WHERE status_group_id=? AND status_subgroup_id=? AND active=0 ORDER BY sort_order,id',group.id,subgroup.id), columns: subgroupLayout.columns, own_columns: subgroupLayout.own_columns, inheritance: subgroupLayout.source };
         })
       };
     });
@@ -178,6 +184,7 @@ function createRepository(db, defaultProjectId) {
       if (subgroups.length > 100) throw appError(`Grupa „${name}” zawiera zbyt wiele podgrup`);
       return { name, description: clean(group.description).slice(0, 2000), columns: normalizedColumns(group.columns || [], name), subgroups };
     });
+    const templateId = statusTemplates.template(input.template_id ?? 0).id;
     let importedColumns = 0; let importedSubgroups = 0;
     const projectId = activeProjectId();
     const applyColumns = (groupId, subgroupId, columns) => {
@@ -187,6 +194,7 @@ function createRepository(db, defaultProjectId) {
         const existing = one(`SELECT * FROM status_columns WHERE ${scopeCondition} AND name=? COLLATE NOCASE`, groupId, subgroupId, subgroupId, column.name);
         let columnId;
         if (existing) {
+          if ((existing.field_type !== column.field_type || existing.column_role !== column.column_role) && one('SELECT 1 FROM status_cell_values WHERE column_id=? LIMIT 1',existing.id)) throw appError(`Pole „${column.name}” zawiera zapisane wartości. Zmiana typu wymaga nowego pola o innej nazwie; dotychczasowe pole można wycofać.`);
           columnId = existing.id;
           db.prepare(`UPDATE status_columns SET name=?,description=?,column_role=?,field_type=?,include_in_progress=?,sort_order=?,active=1,updated_at=CURRENT_TIMESTAMP WHERE id=?`)
             .run(column.name, column.description, column.column_role, column.field_type, column.include_in_progress, index, columnId);
@@ -194,7 +202,7 @@ function createRepository(db, defaultProjectId) {
         const items = all(`SELECT id,status FROM status_items WHERE project_id=? AND status_group_id=? AND ((status_subgroup_id IS NULL AND ? IS NULL) OR status_subgroup_id=?)`, projectId, groupId, subgroupId, subgroupId);
         if (!existing) {
           const insertCell = db.prepare('INSERT OR IGNORE INTO status_cell_values(status_item_id,column_id,value) VALUES(?,?,?)');
-          items.forEach(item => insertCell.run(item.id, columnId, column.field_type === 'status' ? (statusWorkflowValues.has(item.status) ? item.status : 'Ready to test') : ''));
+          items.forEach(item => insertCell.run(item.id, columnId, column.field_type === 'status' ? (input.new_fields_unchecked ? 'Never checked' : (statusWorkflowValues.has(item.status) ? item.status : 'Ready to test')) : ''));
         }
         importedColumns += 1;
       }
@@ -208,14 +216,14 @@ function createRepository(db, defaultProjectId) {
     const statusWorkflowValues = new Set(['Ready to test', 'In progress', 'Blocked', 'NOK / Retest required', 'Done', 'N/A']);
     db.exec('BEGIN IMMEDIATE');
     try {
-      db.prepare('UPDATE status_groups SET sort_order=sort_order+? WHERE project_id=?').run(groups.length + 1, projectId);
+      db.prepare('UPDATE status_groups SET sort_order=sort_order+? WHERE project_id=? AND template_id=?').run(groups.length + 1, projectId, templateId);
       for (const [groupIndex, group] of groups.entries()) {
-        let storedGroup = one('SELECT * FROM status_groups WHERE project_id=? AND name=? COLLATE NOCASE', projectId, group.name);
+        let storedGroup = one('SELECT * FROM status_groups WHERE project_id=? AND template_id=? AND name=? COLLATE NOCASE', projectId, templateId, group.name);
         let groupId;
         if (storedGroup) {
           groupId = storedGroup.id;
           db.prepare('UPDATE status_groups SET name=?,description=?,sort_order=?,active=1,updated_at=CURRENT_TIMESTAMP WHERE id=?').run(group.name, group.description, groupIndex, groupId);
-        } else groupId = insertRecord('status_groups', { project_id: projectId, name: group.name, description: group.description, sort_order: groupIndex, active: 1 });
+        } else groupId = insertRecord('status_groups', { project_id: projectId, template_id:templateId, name: group.name, description: group.description, sort_order: groupIndex, active: 1 });
         applyColumns(groupId, null, group.columns);
         db.prepare('UPDATE status_subgroups SET sort_order=sort_order+? WHERE status_group_id=?').run(group.subgroups.length + 1, groupId);
         for (const [subgroupIndex, subgroup] of group.subgroups.entries()) {
@@ -247,11 +255,13 @@ function createRepository(db, defaultProjectId) {
 
   function parseStatusInheritance(value, targetGroupId, targetSubgroupId = null) {
     const normalized = clean(value);
+    const targetTemplate = one('SELECT template_id FROM status_groups WHERE id=? AND project_id=?',targetGroupId,activeProjectId())?.template_id;
     if (!normalized || normalized === 'own' || normalized === 'parent') return { inherit_from_group_id: null, inherit_from_subgroup_id: null };
     if (normalized.startsWith('group:')) {
       const sourceGroupId = asId(normalized.slice(6));
       if (!sourceGroupId || sourceGroupId === Number(targetGroupId) && !targetSubgroupId) throw appError('Układ nie może dziedziczyć sam po sobie');
       if (!one('SELECT 1 FROM status_groups WHERE id=? AND project_id=? AND active=1', sourceGroupId, activeProjectId())) throw appError('Nie znaleziono źródłowej grupy statusu');
+      if (one('SELECT template_id FROM status_groups WHERE id=?',sourceGroupId).template_id !== targetTemplate) throw appError('Dziedziczenie musi pozostać wewnątrz jednego szablonu');
       return { inherit_from_group_id: sourceGroupId, inherit_from_subgroup_id: null };
     }
     if (normalized.startsWith('subgroup:')) {
@@ -259,6 +269,7 @@ function createRepository(db, defaultProjectId) {
       const source = one(`SELECT ss.id,ss.status_group_id FROM status_subgroups ss JOIN status_groups sg ON sg.id=ss.status_group_id
         WHERE ss.id=? AND ss.active=1 AND sg.active=1 AND sg.project_id=?`, sourceSubgroupId, activeProjectId());
       if (!source || source.id === Number(targetSubgroupId)) throw appError('Układ nie może dziedziczyć sam po sobie');
+      if (one('SELECT template_id FROM status_groups WHERE id=?',source.status_group_id).template_id !== targetTemplate) throw appError('Dziedziczenie musi pozostać wewnątrz jednego szablonu');
       return { inherit_from_group_id: null, inherit_from_subgroup_id: source.id };
     }
     throw appError('Nieprawidłowe źródło dziedziczenia układu');
@@ -311,9 +322,7 @@ function createRepository(db, defaultProjectId) {
   function ensureStatusCells(statusId, groupId, subgroupId, defaultStatus, userId = null) {
     const columns = applicableStatusColumns(groupId, subgroupId);
     if (!columns.length) return;
-    const allowedIds = new Set(columns.map(column => column.id));
-    const existing = all('SELECT column_id FROM status_cell_values WHERE status_item_id=?', statusId);
-    for (const value of existing) if (!allowedIds.has(value.column_id)) db.prepare('DELETE FROM status_cell_values WHERE status_item_id=? AND column_id=?').run(statusId, value.column_id);
+    // Values of withdrawn or previously mapped columns stay available as archived data.
     const insert = db.prepare('INSERT OR IGNORE INTO status_cell_values(status_item_id,column_id,value,updated_by) VALUES(?,?,?,?)');
     for (const column of columns) insert.run(statusId, column.id, column.field_type === 'status' ? defaultStatus : '', userId);
   }
@@ -948,7 +957,9 @@ function createRepository(db, defaultProjectId) {
     const assignees = all(`SELECT sa.user_id,u.display_name FROM status_assignees sa JOIN users u ON u.id=sa.user_id
       WHERE sa.project_id=? AND sa.status_id=? ORDER BY u.sort_order,u.display_name`, activeProjectId(), row.id);
     const requirements = requirementRows('status', row.id);
-    const statusColumnIds = new Set(applicableStatusColumns(row.status_group_id, row.status_subgroup_id).filter(item => item.field_type === 'status').map(item => String(item.id)));
+    const activeMatrixColumns = applicableStatusColumns(row.status_group_id, row.status_subgroup_id);
+    const activeMatrixIds = new Set(activeMatrixColumns.map(column=>column.id));
+    const statusColumnIds = new Set(activeMatrixColumns.filter(item => item.field_type === 'status').map(item => String(item.id)));
     let progressUpdate = row.progress_updated_at ? { at: row.progress_updated_at, by_name: userName(row.progress_updated_by) } : null;
     for (const audit of progressUpdate ? [] : auditRowsForEntity('status', row.id)) {
       let changes = {};
@@ -966,6 +977,7 @@ function createRepository(db, defaultProjectId) {
       ...row, links, related_work_total: actionable.length, related_work_done: completed,
       related_work_progress: actionable.length ? Math.round(completed * 100 / actionable.length) : 100,
       matrix_values: statusCellValues(row.id),
+      archived_matrix_values: all('SELECT c.id,c.name,c.field_type,c.column_role,v.value FROM status_cell_values v JOIN status_columns c ON c.id=v.column_id WHERE v.status_item_id=?',row.id).filter(value=>!activeMatrixIds.has(value.id)),
       assignees,
       responsible_user_ids: assignees.map(item => item.user_id),
       responsible_name: assignees.map(item => item.display_name).join(', ') || row.responsible_name || '',
@@ -1244,7 +1256,7 @@ function createRepository(db, defaultProjectId) {
       fg.name function_group_name,COALESCE(fg.sort_order,9999) function_group_order,
       fge.name function_group_element_name,
       fgs.name function_group_subcategory_name,
-      sg.name status_group_name,COALESCE(sg.sort_order,9999) status_group_order,
+      sg.name status_group_name,sg.template_id status_template_id,CASE WHEN sg.id IS NULL THEN 'Bez przypisanej tabeli' ELSE COALESCE(st.name,'Domyślny układ projektu') END status_template_name,COALESCE(sg.sort_order,9999) status_group_order,
       ssg.name status_subgroup_name,COALESCE(ssg.sort_order,9999) status_subgroup_order,
       COALESCE(fgc.sort_order,9999) function_check_order,
       COALESCE(cat.sort_order,9999) category_order,COALESCE(sub.sort_order,9999) subcategory_order
@@ -1257,6 +1269,7 @@ function createRepository(db, defaultProjectId) {
       LEFT JOIN function_group_subcategories fgs ON fgs.id=s.function_group_subcategory_id
       LEFT JOIN function_group_checks fgc ON fgc.id=s.function_group_check_id
       LEFT JOIN status_groups sg ON sg.id=s.status_group_id
+      LEFT JOIN status_layout_templates st ON st.id=sg.template_id AND st.project_id=s.project_id
       LEFT JOIN status_subgroups ssg ON ssg.id=s.status_subgroup_id
       LEFT JOIN categories cat ON cat.project_id=s.project_id AND cat.name=s.category
       LEFT JOIN subcategories sub ON sub.category_id=cat.id AND sub.name=s.subcategory
@@ -1475,7 +1488,7 @@ function createRepository(db, defaultProjectId) {
     ['function_group_subcategories', 'function_group_id IN (SELECT id FROM function_groups WHERE project_id=?)'],
     ['function_group_checks', 'function_group_id IN (SELECT id FROM function_groups WHERE project_id=?)'],
     ['function_group_check_subcategories', 'check_id IN (SELECT id FROM function_group_checks WHERE function_group_id IN (SELECT id FROM function_groups WHERE project_id=?))'],
-    ['status_groups', 'project_id=?'], ['status_subgroups', 'status_group_id IN (SELECT id FROM status_groups WHERE project_id=?)'],
+    ['status_layout_templates','project_id=?'], ['status_layout_assignments','project_id=?'], ['status_groups', 'project_id=?'], ['status_subgroups', 'status_group_id IN (SELECT id FROM status_groups WHERE project_id=?)'],
     ['status_columns', 'status_group_id IN (SELECT id FROM status_groups WHERE project_id=?)'], ['status_workflow_states', 'project_id=?'],
     ['status_items', 'project_id=?'], ['status_cell_values', 'status_item_id IN (SELECT id FROM status_items WHERE project_id=?)'], ['status_assignees', 'project_id=?'], ['tasks', 'project_id=?'], ['task_images', 'project_id=?'], ['task_dependencies', 'project_id=?'],
     ['task_checklist', 'task_id IN (SELECT id FROM tasks WHERE project_id=?)'],
@@ -1517,7 +1530,7 @@ function createRepository(db, defaultProjectId) {
   const projectRestoreOrder = [
     'controller_groups', 'controllers', 'categories', 'subcategories', 'task_categories', 'task_subcategories',
     'options', 'settings', 'completion_requirements', 'function_groups', 'function_group_elements', 'function_group_subcategories', 'function_group_checks',
-    'function_group_check_subcategories', 'status_groups', 'status_subgroups', 'status_columns', 'status_workflow_states', 'status_items', 'status_cell_values', 'status_assignees', 'tasks', 'task_images', 'task_dependencies', 'task_checklist', 'task_scope_checklist', 'task_assignees', 'open_points', 'entity_dependencies',
+    'function_group_check_subcategories', 'status_layout_templates', 'status_layout_assignments', 'status_groups', 'status_subgroups', 'status_columns', 'status_workflow_states', 'status_items', 'status_cell_values', 'status_assignees', 'tasks', 'task_images', 'task_dependencies', 'task_checklist', 'task_scope_checklist', 'task_assignees', 'open_points', 'entity_dependencies',
     'daily_notes', 'daily_note_sections', 'daily_note_section_scopes', 'daily_note_section_links', 'daily_note_section_recipients', 'goals', 'goal_links', 'entity_mentions', 'entity_links', 'entity_requirements', 'entity_edit_locks', 'entity_comments', 'comment_mentions', 'entity_notification_preferences', 'user_communication_preferences', 'notifications', 'audit_log',
     'export_templates', 'project_sequences', 'planner_entries', 'planner_raw_plans', 'planner_raw_users', 'planner_raw_projects', 'planner_raw_entries', 'planner_raw_absences', 'planner_raw_time_adjustments', 'planner_requirements', 'planner_project_requirements', 'planner_holidays', 'planner_absences', 'planner_overlap_reviews', 'planner_time_adjustments', 'planner_day_history', 'planner_information_queue', 'planner_snapshots',
     'announcements', 'announcement_labels', 'announcement_scopes', 'announcement_users', 'announcement_links', 'announcement_label_links', 'announcement_reads', 'announcement_snoozes', 'calendar_annotations', 'calendar_annotation_scopes', 'calendar_item_dates',
@@ -1534,7 +1547,7 @@ function createRepository(db, defaultProjectId) {
       return { ...metadata, image_data_base64: Buffer.from(image_data).toString('base64') };
     });
     return {
-      format: 'plc-commissioning-hub-project-backup', version: 1, schema: 'current',
+      format: 'plc-commissioning-hub-project-backup', version: tables.status_layout_templates.length || tables.status_layout_assignments.length || tables.status_columns.some(column=>!column.active) ? 2 : 1, schema: 'current',
       generated_at: new Date().toISOString(), project,
       users: all(`SELECT u.id,u.username,u.display_name,u.system_role,u.theme,u.active,u.sort_order,u.created_at,pm.role project_role,pm.active project_active,pm.assignable
         FROM users u JOIN project_memberships pm ON pm.user_id=u.id WHERE pm.project_id=? ORDER BY u.id`, projectId),
@@ -1561,6 +1574,7 @@ function createRepository(db, defaultProjectId) {
         const keepsSnapshotProject = ['planner_raw_entries', 'planner_raw_projects'].includes(table) && one('SELECT 1 FROM projects WHERE id=?', row.project_id);
         if (!keepsSnapshotProject) row.project_id = projectId;
       }
+      if (table === 'status_layout_assignments' && row.target_type === 'project') row.target_id = projectId;
       if (table === 'status_columns' && !Object.hasOwn(row, 'column_role')) row.column_role = row.field_type === 'text' ? 'basic' : 'subpoint';
       if (table === 'planner_requirements' && !Object.hasOwn(row, 'manual_required_count')) {
         row.manual_required_count = row.note === 'Automatyczne minimum z sumy podobszarów' ? 0 : Number(row.required_count || 0);
@@ -1585,7 +1599,7 @@ function createRepository(db, defaultProjectId) {
 
   function restoreProjectBackup(payload) {
     const supportedLegacyBackupVersions = new Set([4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
-    const currentBackup = Number(payload?.version) === 1 && payload?.schema === 'current';
+    const currentBackup = [1,2].includes(Number(payload?.version)) && payload?.schema === 'current';
     if (!payload || payload.format !== 'plc-commissioning-hub-project-backup' || (!currentBackup && !supportedLegacyBackupVersions.has(Number(payload.version))) || !payload.tables) throw appError('Nieprawidłowy lub nieobsługiwany plik backupu');
     const projectId = activeProjectId();
     const currentProject = one('SELECT * FROM projects WHERE id=?', projectId);
@@ -1598,6 +1612,13 @@ function createRepository(db, defaultProjectId) {
         db.prepare(`DELETE FROM ${table} WHERE ${spec[1]}`).run(projectId);
       }
       for (const table of projectRestoreOrder) insertBackupRows(table, payload.tables[table], projectId);
+      if(one('SELECT 1 FROM status_groups g WHERE g.project_id=? AND g.template_id!=0 AND NOT EXISTS(SELECT 1 FROM status_layout_templates t WHERE t.id=g.template_id AND t.project_id=g.project_id)',projectId))throw appError('Backup zawiera grupy bez definicji szablonu');
+      if(one('SELECT 1 FROM status_layout_templates t WHERE t.project_id=? AND t.source_template_id!=0 AND NOT EXISTS(SELECT 1 FROM status_layout_templates source WHERE source.project_id=t.project_id AND source.id=t.source_template_id)',projectId))throw appError('Backup zawiera szablon bez prawidłowego źródła');
+      for(const assignment of all('SELECT * FROM status_layout_assignments WHERE project_id=?',projectId)){
+        statusTemplates.template(assignment.template_id);
+        const validTarget=assignment.target_type==='project'?assignment.target_id===projectId:assignment.target_type==='area'?one('SELECT 1 FROM controller_groups WHERE project_id=? AND id=?',projectId,assignment.target_id):one('SELECT 1 FROM controllers WHERE project_id=? AND id=?',projectId,assignment.target_id);
+        if(!validTarget)throw appError('Backup zawiera przypisanie do nieistniejącego zakresu');
+      }
       for (const membership of Array.isArray(payload.memberships) ? payload.memberships : []) {
         if (!one('SELECT 1 FROM users WHERE id=?', membership.user_id)) continue;
         db.prepare(`INSERT INTO project_memberships(project_id,user_id,role,active,planner_enabled,assignable,can_manage_external_dependencies,created_at) VALUES(?,?,?,?,?,?,?,?)
@@ -5626,7 +5647,9 @@ function createRepository(db, defaultProjectId) {
       const name = clean(input.name);
       const description = clean(input.description);
       if (!name) throw appError('Nazwa grupy statusu jest wymagana');
-      const duplicate = one('SELECT id FROM status_groups WHERE project_id=? AND name=? COLLATE NOCASE AND id!=?', activeProjectId(), name, asId(id) || 0);
+      if(id&&!one('SELECT 1 FROM status_groups WHERE id=? AND project_id=?',id,activeProjectId()))throw appError('Nie znaleziono grupy statusu',404);
+      const templateId = id ? one('SELECT template_id FROM status_groups WHERE id=? AND project_id=?',id,activeProjectId())?.template_id : statusTemplates.template(input.template_id ?? 0).id;
+      const duplicate = one('SELECT id FROM status_groups WHERE project_id=? AND template_id=? AND name=? COLLATE NOCASE AND id!=?', activeProjectId(), templateId, name, asId(id) || 0);
       if (duplicate) throw appError('Grupa o tej nazwie już istnieje', 409);
       if (id) {
         const previous = one('SELECT * FROM status_groups WHERE id=? AND project_id=?', id, activeProjectId());
@@ -5640,7 +5663,7 @@ function createRepository(db, defaultProjectId) {
         db.prepare('UPDATE status_items SET category=?,updated_at=strftime(\'%Y-%m-%d %H:%M:%f\',\'now\') WHERE project_id=? AND status_group_id=?').run(name, activeProjectId(), id);
       } else {
         const sortOrder = one('SELECT COALESCE(MAX(sort_order),-1)+1 value FROM status_groups WHERE project_id=?', activeProjectId()).value;
-        id = insertRecord('status_groups', { project_id: activeProjectId(), name, description, sort_order: sortOrder, active: 1 });
+        id = insertRecord('status_groups', { project_id: activeProjectId(), template_id:templateId, name, description, sort_order: sortOrder, active: 1 });
         const inheritance = parseStatusInheritance(input.inheritance_source, id);
         assertStatusInheritanceAcyclic(`group:${id}`, inheritance);
         db.prepare('UPDATE status_groups SET inherit_from_group_id=?,inherit_from_subgroup_id=? WHERE id=?').run(inheritance.inherit_from_group_id, inheritance.inherit_from_subgroup_id, id);
@@ -5648,6 +5671,13 @@ function createRepository(db, defaultProjectId) {
       refreshAllStatusCells();
       return one('SELECT * FROM status_groups WHERE id=?', id);
     },
+    statusTemplates() { return statusTemplates.list(); },
+    createStatusTemplate(input) { return statusTemplates.create(input); },
+    renameStatusTemplate(id,input) { return statusTemplates.rename(id,input); },
+    compareStatusTemplate(id) { return statusTemplates.compare(id); },
+    syncStatusTemplateSource(id,input) { return statusTemplates.syncSource(id,input); },
+    previewStatusTemplateAssignment(input) { return statusTemplates.preview(input); },
+    assignStatusTemplate(input,user) { return statusTemplates.assign(input,user); },
     importStatusLayout(input) { return importStatusLayout(input); },
     copyStatusLayoutElements(input) {
       const sourceGroupId = asId(input.source_group_id);
@@ -5658,7 +5688,7 @@ function createRepository(db, defaultProjectId) {
       const uniqueGroupName = requested => {
         const base = clean(requested) || `${source.group.name} — kopia`;
         let candidate = base; let suffix = 2;
-        while (one('SELECT 1 FROM status_groups WHERE project_id=? AND name=? COLLATE NOCASE', activeProjectId(), candidate)) candidate = `${base} (${suffix++})`;
+        while (one('SELECT 1 FROM status_groups WHERE project_id=? AND template_id=? AND name=? COLLATE NOCASE', activeProjectId(), source.group.template_id, candidate)) candidate = `${base} (${suffix++})`;
         return candidate;
       };
       const copyColumns = (columns, targetGroupId, targetSubgroupId = null) => {
@@ -5681,7 +5711,7 @@ function createRepository(db, defaultProjectId) {
           })).filter(item => item.columns.length);
           if (!direct.length && !subgroupCopies.length) throw appError('Wybierz co najmniej jeden element układu do skopiowania');
           const order = Number(one('SELECT COALESCE(MAX(sort_order),-1)+1 value FROM status_groups WHERE project_id=?', activeProjectId())?.value || 0);
-          const newGroupId = insertRecord('status_groups', { project_id: activeProjectId(), name: uniqueGroupName(input.new_group_name), description: source.group.description || '', sort_order: order, active: 1 });
+          const newGroupId = insertRecord('status_groups', { project_id: activeProjectId(), template_id:source.group.template_id, name: uniqueGroupName(input.new_group_name), description: source.group.description || '', sort_order: order, active: 1 });
           copyColumns(direct, newGroupId, null);
           subgroupCopies.forEach(({ subgroup, columns }, index) => {
             const newSubgroupId = insertRecord('status_subgroups', { status_group_id: newGroupId, name: subgroup.name, description: subgroup.description || '', sort_order: index, active: 1 });
@@ -5689,7 +5719,7 @@ function createRepository(db, defaultProjectId) {
           });
         } else if (mode === 'whole_group') {
           const order = Number(one('SELECT COALESCE(MAX(sort_order),-1)+1 value FROM status_groups WHERE project_id=?', activeProjectId())?.value || 0);
-          const newGroupId = insertRecord('status_groups', { project_id: activeProjectId(), name: uniqueGroupName(input.new_group_name), description: source.group.description || '', sort_order: order, active: 1 });
+          const newGroupId = insertRecord('status_groups', { project_id: activeProjectId(), template_id:source.group.template_id, name: uniqueGroupName(input.new_group_name), description: source.group.description || '', sort_order: order, active: 1 });
           const direct = statusColumnLayout(source.group.id).columns;
           copyColumns(direct, newGroupId, null);
           const subgroups = all('SELECT * FROM status_subgroups WHERE status_group_id=? AND active=1 ORDER BY sort_order,id', source.group.id);
@@ -5710,6 +5740,8 @@ function createRepository(db, defaultProjectId) {
       return { copied: true };
     },
     deleteStatusGroup(id) {
+      if(one('SELECT 1 FROM status_items WHERE project_id=? AND status_group_id=?',activeProjectId(),Number(id))) throw appError('Grupa zawiera punkty. Najpierw przenieś je do innego układu przez przypisanie szablonu.');
+      if(one('SELECT 1 FROM status_cell_values v JOIN status_columns c ON c.id=v.column_id JOIN status_groups g ON g.id=c.status_group_id WHERE g.project_id=? AND g.id=? LIMIT 1',activeProjectId(),Number(id)))throw appError('Grupa zawiera archiwalne wartości punktów. Zachowaj grupę i wycofaj nieużywane pola zamiast usuwać ich archiwum.');
       const group = one('SELECT * FROM status_groups WHERE id=? AND project_id=?', asId(id), activeProjectId());
       if (!group) throw appError('Nie znaleziono grupy statusu', 404);
       db.prepare('UPDATE status_items SET status_group_id=NULL,status_subgroup_id=NULL WHERE project_id=? AND status_group_id=?').run(activeProjectId(), group.id);
@@ -5748,6 +5780,8 @@ function createRepository(db, defaultProjectId) {
       const subgroup = one('SELECT * FROM status_subgroups WHERE id=? AND status_group_id=?', asId(id), group.id);
       if (!subgroup) throw appError('Nie znaleziono podgrupy statusu', 404);
       const affected = all('SELECT id,status FROM status_items WHERE project_id=? AND status_group_id=? AND status_subgroup_id=?', activeProjectId(), group.id, subgroup.id);
+      if(affected.length)throw appError('Podgrupa zawiera punkty. Najpierw przenieś je do innego układu przez przypisanie szablonu.');
+      if(one('SELECT 1 FROM status_cell_values v JOIN status_columns c ON c.id=v.column_id WHERE c.status_group_id=? AND c.status_subgroup_id=? LIMIT 1',group.id,subgroup.id))throw appError('Podgrupa zawiera archiwalne wartości. Zachowaj ją i wycofaj nieużywane pola.');
       db.prepare('UPDATE status_items SET status_subgroup_id=NULL WHERE project_id=? AND status_group_id=? AND status_subgroup_id=?').run(activeProjectId(), group.id, subgroup.id);
       for (const item of affected) ensureStatusCells(item.id, group.id, null, item.status);
       db.prepare('DELETE FROM status_subgroups WHERE id=?').run(subgroup.id);
@@ -5774,8 +5808,9 @@ function createRepository(db, defaultProjectId) {
         : previous?.column_role || (requestedType === 'text' ? 'basic' : 'subpoint');
       const fieldType = columnRole === 'basic' ? 'text' : requestedType === 'text' ? 'text' : 'status';
       const includeInProgress = columnRole === 'subpoint' && fieldType === 'status' && Number(input.include_in_progress) ? 1 : 0;
+      if(previous && (previous.field_type!==fieldType||previous.column_role!==columnRole) && one('SELECT 1 FROM status_cell_values WHERE column_id=? LIMIT 1',previous.id))throw appError('Pole zawiera zapisane wartości. Zmiana typu wymaga nowego pola o innej nazwie; dotychczasowe pole można wycofać.');
       if (id) {
-        db.prepare('UPDATE status_columns SET name=?,description=?,column_role=?,field_type=?,include_in_progress=?,updated_at=CURRENT_TIMESTAMP WHERE id=?').run(name, description, columnRole, fieldType, includeInProgress, id);
+        db.prepare('UPDATE status_columns SET name=?,description=?,column_role=?,field_type=?,include_in_progress=?,active=1,updated_at=CURRENT_TIMESTAMP WHERE id=?').run(name, description, columnRole, fieldType, includeInProgress, id);
       } else {
         const sortOrder = one(`SELECT COALESCE(MAX(sort_order),-1)+1 value FROM status_columns WHERE status_group_id=? AND
           ((status_subgroup_id IS NULL AND ? IS NULL) OR status_subgroup_id=?)`, group.id, subgroup?.id || null, subgroup?.id || null).value;
@@ -5801,7 +5836,7 @@ function createRepository(db, defaultProjectId) {
       if (!column) throw appError('Nie znaleziono kolumny statusu', 404);
       const items = all(`SELECT id,status FROM status_items WHERE project_id=? AND status_group_id=? AND
         ((status_subgroup_id IS NULL AND ? IS NULL) OR status_subgroup_id=?)`, activeProjectId(), group.id, subgroup?.id || null, subgroup?.id || null);
-      db.prepare('DELETE FROM status_columns WHERE id=?').run(column.id);
+      db.prepare('UPDATE status_columns SET active=0,updated_at=CURRENT_TIMESTAMP WHERE id=?').run(column.id);
       for (const item of items) db.prepare('UPDATE status_items SET status=?,updated_at=strftime(\'%Y-%m-%d %H:%M:%f\',\'now\') WHERE id=?').run(aggregateMatrixStatus(item.id, item.status), item.id);
       refreshAllStatusCells();
     },
@@ -5824,6 +5859,8 @@ function createRepository(db, defaultProjectId) {
             }))
           })),
         status_groups: statusStructureRows(),
+        status_templates: statusTemplates.list(),
+        status_template_assignments: statusTemplates.assignments(),
         status_workflow_states: all('SELECT * FROM status_workflow_states WHERE project_id=? ORDER BY sort_order,id', activeProjectId()),
         options: all('SELECT * FROM options WHERE project_id=? AND active=1 ORDER BY kind,sort_order,value', activeProjectId()),
         announcement_labels: all('SELECT * FROM announcement_labels WHERE project_id=? AND active=1 ORDER BY sort_order,name', activeProjectId()),
@@ -6244,10 +6281,13 @@ function createRepository(db, defaultProjectId) {
       if (groupSubcategoryId && (!selectedGroup || !one('SELECT 1 FROM function_group_subcategories WHERE id=? AND function_group_id=?', groupSubcategoryId, selectedGroup.id))) throw appError('Wybrana podkategoria nie należy do grupy funkcyjnej');
       const defaultFunction = clean(input.subcategory) ? one(`SELECT s.default_function FROM subcategories s JOIN categories c ON c.id=s.category_id
         WHERE c.project_id=? AND c.name=? COLLATE NOCASE AND s.name=? COLLATE NOCASE`, activeProjectId(), clean(input.category), clean(input.subcategory))?.default_function : '';
+      const effectiveTemplate = statusTemplates.resolve({controller_id:hierarchyScope.controller.id,controller_group_id:hierarchyScope.controller_group_id});
       let matrixGroupId = Object.hasOwn(input, 'status_group_id') ? asId(input.status_group_id) : asId(before?.status_group_id);
       let matrixSubgroupId = Object.hasOwn(input, 'status_subgroup_id') ? asId(input.status_subgroup_id) : asId(before?.status_subgroup_id);
-      if (!matrixGroupId && !id) matrixGroupId = asId(one('SELECT id FROM status_groups WHERE project_id=? AND name=? COLLATE NOCASE AND active=1', activeProjectId(), clean(input.category) || 'General')?.id);
+      if (!matrixGroupId && !id) matrixGroupId = asId(one('SELECT id FROM status_groups WHERE project_id=? AND template_id=? AND name=? COLLATE NOCASE AND active=1', activeProjectId(), effectiveTemplate.template_id, clean(input.category) || 'General')?.id);
       const matrixScope = matrixGroupId ? statusMatrixScope(matrixGroupId, matrixSubgroupId) : null;
+      if (before && matrixScope && before.status_group_id && one('SELECT template_id FROM status_groups WHERE id=? AND project_id=?',before.status_group_id,activeProjectId())?.template_id !== matrixScope.group.template_id) throw appError('Zmiana szablonu istniejącego punktu wymaga jawnego mapowania w Konfiguratorze → Przypisania w hierarchii');
+      if (matrixScope && (!before || matrixGroupId !== before.status_group_id) && matrixScope.group.template_id !== effectiveTemplate.template_id) throw appError('Wybrana grupa nie należy do szablonu obowiązującego w tym zakresie');
       if (!matrixGroupId) matrixSubgroupId = null;
       const requestedStatus = normalizeStatusWorkflow(input.status) || 'Never checked';
       const allowedStatuses = statusWorkflowValueSet();

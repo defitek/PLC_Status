@@ -1573,6 +1573,59 @@ test('konfigurator importuje grupy statusu z tekstu z tabulatorami', async ({ pa
   await expectViewportContained(page);
 });
 
+test('Szablony statusu mają niezależne układy, bezpieczny import i jawne mapowanie punktów', async ({page}) => {
+  test.setTimeout(120_000);
+  const name=`Variant ${Date.now()}`;
+  const seed=await page.evaluate(async name=>{
+    const request=async(path,body)=>{const response=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});const result=await response.json();if(!response.ok)throw new Error(result.error);return result;};
+    const area=await request('/api/controller-groups',{name});
+    const plc=await request('/api/controllers',{leaf_code:'PLC_UI',group_id:area.id,area:'Test'});
+    const group=await request('/api/status-groups',{name:`Hardware ${name}`});
+    const text=await request(`/api/status-groups/${group.id}/columns`,{name:'Device Name',column_role:'basic',field_type:'text'});
+    const pn=await request(`/api/status-groups/${group.id}/columns`,{name:'PN',column_role:'subpoint',field_type:'status',include_in_progress:1});
+    const point=await request('/api/status',{hierarchy_target:`controller:${plc.code}`,status_group_id:group.id,function_detail:'Template item',matrix_values:{[text.id]:'Drive UI',[pn.id]:'Done'}});
+    return {area,plc,group,text,pn,point};
+  },name);
+  await openView(page,'settings');await page.locator('[data-config-panel="status_matrix"]').click();
+  await page.locator('#status-template-create').click();
+  await page.locator('#action-fields [name="name"]').fill(name);await page.locator('#action-submit').click();
+  await expect(page.locator('#status-template-select option:checked')).toHaveText(name);
+  const templateId=await page.locator('#status-template-select').inputValue();
+  const group=page.locator('.status-config-group').filter({has:page.locator('.status-config-group-title',{hasText:seed.group.name})});
+  const groupId=await group.getAttribute('data-status-config-group');
+  if(await group.locator('.status-config-group-toggle').getAttribute('aria-expanded')==='false')await group.locator('.status-config-group-toggle').click();
+  await group.locator('.status-config-column').filter({has:page.locator('b',{hasText:'PN'})}).locator('.delete-status-column').click();
+  await page.locator('#action-submit').click();
+  await expect(group.locator('.status-config-column').filter({has:page.locator('b',{hasText:'PN'})})).toHaveCount(0);
+  await expect(group.locator('.status-archived-fields')).toContainText('Wycofane pola');
+  await page.locator('#status-template-compare').click();await expect(page.locator('.status-template-differences')).toContainText('PN');await page.locator('#action-submit').click();
+  await page.locator('#status-layout-export').click();await page.locator('[data-ui-tree-all]').uncheck();
+  await page.locator('.ui-tree-branch').filter({hasText:seed.group.name}).locator('[data-ui-tree-group]').check();
+  const pendingDownload=page.waitForEvent('download');await page.locator('#action-submit').click();const downloaded=await pendingDownload;
+  const json=JSON.parse(await (await import('node:fs/promises')).readFile(await downloaded.path(),'utf8'));
+  expect(json.template.name).toBe(name);expect(json.groups).toHaveLength(1);expect(json.groups[0].columns.map(column=>column.name)).toEqual(['Device Name']);
+  await page.locator('#status-layout-import').setInputFiles({name:'layout.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(json))});
+  await expect(page.locator('#action-description')).toContainText(name);await page.locator('#action-submit').click();
+  await page.locator('[data-template-view="assignments"]').click();
+  await page.locator('.status-template-assignment-form summary').click();
+  await page.locator(`.status-template-assignment-form [data-hierarchy-target-choice][value="group:${seed.area.id}"]`).check();
+  await page.locator('#status-template-assigned').selectOption(templateId);await page.locator('#status-template-assign').click();
+  await expect(page.locator('#action-description')).toContainText('1 istniejących punktów');
+  await page.locator('#action-fields [name="mode"]').selectOption('migrate');
+  await page.locator('[data-template-map-target]').selectOption(`${groupId}:0`);
+  await page.locator('[data-template-map-column]').selectOption(String(seed.text.id));
+  await expectViewportContained(page);await page.locator('#action-submit').click();await page.locator('#action-submit').click();
+  await expect(page.locator('.status-template-assignment-list')).toContainText(name);
+  const point=await page.evaluate(async id=>{const rows=await fetch('/api/status?controller=all').then(response=>response.json());return rows.find(row=>row.id===id);},seed.point.id);
+  expect(point.status_group_id).toBe(Number(groupId));expect(point.archived_matrix_values.some(value=>value.id===seed.pn.id&&value.value==='Done')).toBe(true);
+  await page.locator('#config-full-close').click();await openView(page,'status');
+  await page.locator('#bulk-status-open').click();await page.locator('#bulk-status-fields .hierarchy-target-dropdown summary').click();
+  await page.locator(`#bulk-status-fields [data-hierarchy-target-choice][value="controller:${seed.plc.code}"]`).check();
+  await expect(page.locator(`#bulk-status-matrix-group option[value="${groupId}"]`)).toHaveCount(1);
+  await expect(page.locator(`#bulk-status-matrix-group option[value="${seed.group.id}"]`)).toHaveCount(0);
+  await expectViewportContained(page);
+});
+
 test('Status przełącza globalne i wewnętrzne grupowanie funkcyjne', async ({ page }) => {
   await openView(page, 'status');
   await page.locator('#status-group-functional').click();

@@ -8,3 +8,5 @@
 - `modules/planner-snapshots.css` zawiera kompaktowe okno zarządzania, przywracania i porównywania snapshotów Plannera.
 
 Reguła modułowa powinna mieć jedną definicję bazową. Zmiany dla szerokości ekranu pozostają na końcu tego samego pliku. Selektor modułu nie powinien być ponownie definiowany w `styles.css`.
+
+- `modules/status-templates.css` zawiera wybór wariantu statusu, przypisania w hierarchii, porównanie i jawne mapowanie istniejących punktów.
