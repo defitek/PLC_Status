@@ -13,6 +13,28 @@ function temporaryDatabase() {
   return { directory, path: join(directory, 'test.db') };
 }
 
+test('Clearing a foreign project day records one deletion and preserves undo and repeated real changes', () => {
+  const temporary=temporaryDatabase();const repository=openDatabase(temporary.path);
+  const sql=new DatabaseSync(temporary.path);
+  try {
+    const admin=repository.me(repository.authenticate('admin').id);
+    const worker=repository.saveUser(null,{username:'history-delete',display_name:'History Delete',password:'test-password',project_role:'user',planner_enabled:1});
+    const other=repository.saveProject(null,{code:'HIST',name:'History project',active:1});
+    repository.withProject(other.id,()=>repository.saveUser(worker.id,{project_active:1,project_role:'user',planner_enabled:1}));
+    const date='2034-01-03';
+    repository.createPlannerCrossProjectRequests({target_project_id:other.id,items:[{user_id:worker.id,plan_date:date,entries:[{activity_type:'work',allow_without_area:1,work_mode:'online',shift:'Noc'}],replace_all:1}]},admin);
+    const removed=repository.savePlannerDay({user_id:worker.id,plan_date:date,entries:[],clear_all_projects:1},admin);
+    assert.equal(sql.prepare("SELECT COUNT(*) count FROM planner_day_history WHERE user_id=? AND action='delete'").get(worker.id).count,1);
+    const columns='project_id,user_id,plan_date,action,before_json,after_json,changes_json,changed_by,created_at';
+    sql.exec(`INSERT INTO planner_day_history(${columns}) SELECT ${columns} FROM planner_day_history WHERE id=${removed.undo_history_id}`);
+    assert.equal(repository.plannerDayHistory(worker.id,date,admin).filter(row=>row.action==='delete').length,1,'legacy identical adjacent entries are displayed once');
+    repository.restorePlannerDayChange(removed.undo_history_id,admin);
+    assert.ok(repository.planner(date,date,admin).cross_project_entries.some(entry=>entry.user_id===worker.id));
+    repository.savePlannerDay({user_id:worker.id,plan_date:date,entries:[],clear_all_projects:1},admin);
+    assert.equal(repository.plannerDayHistory(worker.id,date,admin).filter(row=>row.action==='delete').length,2,'a real second deletion after undo remains visible');
+  } finally {sql.close();repository.close();rmSync(temporary.directory,{recursive:true,force:true});}
+});
+
 test('Planner cell paste replaces complete days, rolls back a failed set, supports undo and keeps RAW private', () => {
   const temporary = temporaryDatabase(); const repository = openDatabase(temporary.path);
   try {

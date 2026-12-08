@@ -2423,7 +2423,8 @@ function createRepository(db, defaultProjectId) {
     try {
       if(clearAll){
         const foreignProjects=all("SELECT DISTINCT project_id FROM planner_entries WHERE user_id=? AND plan_date=? AND project_id!=? AND transport_mode!='transport_only'",userId,planDate,activeProjectId());
-        for(const project of foreignProjects)awaitingApproval+=createPlannerCrossProjectRequests({target_project_id:project.project_id,items:[{user_id:userId,plan_date:planDate,entries:[],replace_all:1}]},currentUser,false).awaiting_approval;
+        // The enclosing day operation records the complete change and its undo state once.
+        for(const project of foreignProjects)awaitingApproval+=createPlannerCrossProjectRequests({target_project_id:project.project_id,items:[{user_id:userId,plan_date:planDate,entries:[],replace_all:1}]},currentUser,false,false).awaiting_approval;
       }
       replacePlannerDay(userId, planDate, normalized, currentUser);
       if(clearAll){
@@ -2557,7 +2558,10 @@ function createRepository(db, defaultProjectId) {
     if (!one('SELECT 1 FROM project_memberships WHERE project_id=? AND user_id=? AND active=1',activeProjectId(),normalizedUserId)) throw appError('Pracownik nie należy do tego projektu',404);
     return all(`SELECT history.*,actor.display_name changed_by_name FROM planner_day_history history
       LEFT JOIN users actor ON actor.id=history.changed_by WHERE history.project_id=? AND history.user_id=? AND history.plan_date=?
-      ORDER BY history.created_at DESC,history.id DESC`, activeProjectId(), normalizedUserId, normalizedDate).map(row => ({
+      ORDER BY history.created_at DESC,history.id DESC`, activeProjectId(), normalizedUserId, normalizedDate).filter((row,index,rows) => {
+        const previous=rows[index-1];
+        return !previous || ['created_at','changed_by','action','before_json','after_json','changes_json'].some(key=>row[key]!==previous[key]);
+      }).map(row => ({
         ...row,before:JSON.parse(row.before_json||'{}'),after:JSON.parse(row.after_json||'{}'),changes:JSON.parse(row.changes_json||'[]')
       }));
   }
@@ -3072,7 +3076,7 @@ function createRepository(db, defaultProjectId) {
     const plan = plannerRawPlanRow(id, currentUser); db.prepare('DELETE FROM planner_raw_plans WHERE id=?').run(plan.id); return { ok: true };
   }
 
-  function createPlannerCrossProjectRequests(input, currentUser, manageTransaction=true) {
+  function createPlannerCrossProjectRequests(input, currentUser, manageTransaction=true, recordHistory=true) {
     const targetProjectId = asId(input.target_project_id);
     if (!targetProjectId || targetProjectId === activeProjectId()) throw appError('Wybierz inny projekt docelowy');
     if (!one('SELECT 1 FROM projects WHERE id=? AND active=1', targetProjectId)) throw appError('Projekt docelowy nie istnieje lub jest nieaktywny', 404);
@@ -3127,7 +3131,7 @@ function createRepository(db, defaultProjectId) {
       prepared.forEach(item => {
         const before=plannerDayState(item.userId,item.planDate);
         before.pending_requests=all('SELECT * FROM planner_cross_project_requests WHERE user_id=? AND plan_date=? ORDER BY id',item.userId,item.planDate);
-        const rememberChange=()=>{const after=plannerDayState(item.userId,item.planDate);after.pending_requests=all('SELECT * FROM planner_cross_project_requests WHERE user_id=? AND plan_date=? ORDER BY id',item.userId,item.planDate);let id=recordPlannerDayChange(item.userId,item.planDate,before,after,currentUser);if(!id&&JSON.stringify(before.pending_requests)!==JSON.stringify(after.pending_requests))id=Number(db.prepare("INSERT INTO planner_day_history(project_id,user_id,plan_date,action,before_json,after_json,changes_json,changed_by) VALUES(?,?,?,'update',?,?,'[]',?)").run(activeProjectId(),item.userId,item.planDate,JSON.stringify(before),JSON.stringify(after),currentUser.id).lastInsertRowid);if(id)undoHistoryIds.push(id);};
+        const rememberChange=()=>{if(!recordHistory)return;const after=plannerDayState(item.userId,item.planDate);after.pending_requests=all('SELECT * FROM planner_cross_project_requests WHERE user_id=? AND plan_date=? ORDER BY id',item.userId,item.planDate);let id=recordPlannerDayChange(item.userId,item.planDate,before,after,currentUser);if(!id&&JSON.stringify(before.pending_requests)!==JSON.stringify(after.pending_requests))id=Number(db.prepare("INSERT INTO planner_day_history(project_id,user_id,plan_date,action,before_json,after_json,changes_json,changed_by) VALUES(?,?,?,'update',?,?,'[]',?)").run(activeProjectId(),item.userId,item.planDate,JSON.stringify(before),JSON.stringify(after),currentUser.id).lastInsertRowid);if(id)undoHistoryIds.push(id);};
         const workEntries = item.normalized.filter(entry => entry.activityType === 'work');
         const transportEntries = item.normalized.filter(entry => entry.activityType === 'transport');
         if(workEntries.length)validatePlannerWorkMode(item.userId, item.planDate, targetProjectId, workEntries);
