@@ -1497,6 +1497,7 @@ test('kopiowanie grup statusu ma uporządkowany zakres i zwijany konfigurator', 
   await page.reload();
   await openView(page, 'settings');
   await page.locator('[data-config-panel="status_matrix"]').click();
+  await expect(page.locator('.status-config-group-toggle[aria-expanded="true"]')).toHaveCount(0);
   await expect(page.locator('#config-full-dialog')).toBeVisible();
   const sourceCard = page.locator(`.status-config-group[data-status-config-group="${configured.groupId}"]`);
   await sourceCard.locator('.copy-status-layout').click();
@@ -1510,6 +1511,8 @@ test('kopiowanie grup statusu ma uporządkowany zakres i zwijany konfigurator', 
   await page.locator('#action-submit').click();
   await expect(page.locator('#action-dialog')).not.toBeVisible();
   await expect(page.locator('.status-config-group', { hasText: configured.copyName })).toBeVisible();
+  await sourceCard.locator('.status-config-group-toggle').click();
+  await expect(sourceCard.locator('.status-config-group-body')).toBeVisible();
   await sourceCard.locator('.status-config-group-toggle').click();
   await expect(sourceCard.locator('.status-config-group-body')).toBeHidden();
   await expectViewportContained(page);
@@ -1525,8 +1528,8 @@ test('konfigurator importuje grupy statusu z tekstu z tabulatorami', async ({ pa
   await textarea.fill(` ${groupName}\n\tDevice Type`);
   await expect(page.locator('#status-text-import-preview')).toContainText('Wiersz 1');
   await expect(page.locator('#action-submit')).toBeDisabled();
-  await textarea.fill(`${groupName}\n\tDevice Type\n\tDevice Name\n\t\t+24V\tCzy urządzenie jest zasilone +24V?\tNIE\n\t\tGreen\tCzy urządzenie jest w pełni skonfigurowane?\tTAK`);
-  await expect(page.locator('#status-text-import-preview')).toContainText('1 grupa, 4 kolumn i podpunktów');
+  await textarea.fill(`${groupName}\n\tDevice Type\n\tDevice Name\n\t\t+24V\tCzy urządzenie jest zasilone +24V?\tNIE\n\t\tGreen\tCzy urządzenie jest w pełni skonfigurowane?\tTAK\n${groupName}\tNapędy\n\tDevice Name\n\t\tTest\tTest napędu\tTAK`);
+  await expect(page.locator('#status-text-import-preview')).toContainText('1 grupa, 6 kolumn i podpunktów');
   await expect(page.locator('#action-submit')).toBeEnabled();
   await page.locator('#action-submit').click();
   await expect(page.locator('#action-dialog')).not.toBeVisible();
@@ -1544,6 +1547,29 @@ test('konfigurator importuje grupy statusu z tekstu z tabulatorami', async ({ pa
   expect(columns.find(column => column.name === '+24V')).toMatchObject({ column_role: 'subpoint', field_type: 'status', description: 'Czy urządzenie jest zasilone +24V?', include_in_progress: 0 });
   expect(columns.find(column => column.name === 'Green')).toMatchObject({ column_role: 'subpoint', field_type: 'status', include_in_progress: 1 });
   await expect(page.locator('.status-config-group', { hasText: groupName })).toBeVisible();
+  const importedGroup = page.locator('.status-config-group', { hasText: groupName });
+  await importedGroup.locator('.status-config-group-toggle').click();
+  await page.locator('#config-full-close').click();
+  await page.locator('[data-config-panel="status_matrix"]').click();
+  await expect(page.locator('.status-config-group-toggle[aria-expanded="true"]')).toHaveCount(0);
+  await expect(page.locator('#status-layout-text-export').locator('..')).toHaveAttribute('aria-label','Import i eksport');
+  await page.locator('#status-layout-text-export').click();
+  await page.locator('[data-ui-tree-all]').uncheck();
+  await page.locator('.ui-tree-branch').filter({hasText:groupName}).locator('[data-ui-tree-group]').check();
+  await page.locator('.ui-tree-branch').filter({hasText:groupName}).locator('[data-ui-tree-child]').check();
+  const downloadPromise = page.waitForEvent('download');
+  await page.locator('#action-submit').click();
+  const download = await downloadPromise;
+  expect(download.suggestedFilename()).toMatch(/\.txt$/);
+  const text = await (await import('node:fs/promises')).readFile(await download.path(),'utf8');
+  expect(text).toContain(`${groupName}\r\n\tDevice Type`);
+  expect(text).toContain(`${groupName}\tNapędy\r\n\tDevice Name`);
+  expect(text).toContain('\t\t+24V\tCzy urządzenie jest zasilone +24V?\tNIE');
+  await page.locator('#status-layout-text-import').click();
+  await page.locator('#action-fields [name="layout_text"]').fill(text);
+  await expect(page.locator('#action-submit')).toBeEnabled();
+  await page.locator('#action-submit').click();
+  await expect(page.locator('#action-dialog')).not.toBeVisible();
   await expectViewportContained(page);
 });
 

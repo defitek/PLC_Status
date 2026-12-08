@@ -6039,7 +6039,7 @@ function statusMatrixConfig(canEdit) {
     return `${note}<div class="status-column-kinds"><section><h5>Kolumny podstawowe</h5>${basic.length ? rows(basic) : '<div class="empty compact-empty">Brak kolumn opisowych.</div>'}</section><section><h5>Podpunkty statusowe</h5>${subpoints.length ? rows(subpoints) : '<div class="empty compact-empty">Brak podpunktów do weryfikacji.</div>'}</section></div>`;
   };
   const addColumnButtons = (groupId, subgroupId = '', scope = null) => scope?.inheritance && !scope.inheritance.implicit ? '' : `<button class="mini add-status-column" data-column-role="basic" data-group="${groupId}" data-subgroup="${subgroupId}">+ Kolumna podstawowa</button><button class="mini add-status-column" data-column-role="subpoint" data-group="${groupId}" data-subgroup="${subgroupId}">+ Podpunkt statusowy</button>`;
-  const layoutActions = canEdit ? '<div class="status-layout-actions"><button type="button" class="mini" id="status-layout-export">Eksportuj układ JSON</button><label class="mini button-file">Importuj układ JSON<input type="file" id="status-layout-import" accept="application/json,.json"></label><button type="button" class="mini" id="status-layout-text-import">Importuj z tekstu</button><button class="secondary" id="new-status-group">+ Dodaj grupę</button><button class="secondary" id="status-states-open">Stany punktów statusowych</button></div>' : '';
+  const layoutActions = canEdit ? '<div class="status-layout-actions"><div class="status-layout-action-group" role="group" aria-label="Import i eksport"><span>Import / eksport</span><button type="button" class="mini" id="status-layout-text-import">Importuj TXT</button><button type="button" class="mini" id="status-layout-text-export">Eksportuj TXT</button><label class="mini button-file">Importuj JSON<input type="file" id="status-layout-import" accept="application/json,.json"></label><button type="button" class="mini" id="status-layout-export">Eksportuj JSON</button></div><div class="status-layout-action-group" role="group" aria-label="Modyfikacja tabel"><span>Edycja tabel</span><button class="secondary" id="new-status-group">+ Dodaj grupę</button><button class="secondary" id="status-states-open">Stany punktów statusowych</button></div></div>' : '';
   const groupCards = groups.map((group, groupIndex) => {
     const collapsed = state.collapsedStatusConfigGroups.has(Number(group.id));
     const subgroups = (group.subgroups || []).map((subgroup, subgroupIndex, siblings) => `<section class="status-config-subgroup"><header>${canEdit ? orderControls('status_subgroups', siblings, subgroupIndex) : ''}<span><b>${escapeHtml(subgroup.name)}</b>${subgroup.description ? `<small>${escapeHtml(subgroup.description)}</small>` : ''}</span>${canEdit ? `<button class="mini edit-status-subgroup" data-group="${group.id}" data-id="${subgroup.id}">Edytuj</button>${addColumnButtons(group.id, subgroup.id, subgroup)}<button class="mini danger-outline delete-status-subgroup" data-group="${group.id}" data-id="${subgroup.id}">Usuń</button>` : ''}</header>${columnRows(group, subgroup)}</section>`).join('') || '<div class="empty compact-empty">Ta grupa nie ma podgrup. Punkty mogą znajdować się bezpośrednio w grupie.</div>';
@@ -6122,11 +6122,24 @@ function statusLayoutPayload(groups = statusGroups()) {
   };
 }
 
-async function exportStatusLayout() {
+async function exportStatusLayout(format = 'json') {
   const groups = await chooseStatusLayout(statusGroups(), 'export');
   if (!groups) return;
   const code = state.me.current_project?.code || 'projekt';
-  downloadBlob(new Blob([JSON.stringify(statusLayoutPayload(groups), null, 2)], { type: 'application/json' }), `${code}-uklad-statusu.json`);
+  if (format === 'txt') {
+    const cleanCell = value => String(value || '').replace(/[\t\r\n]+/g, ' ').trim();
+    const lines = [];
+    const appendColumns = columns => {
+      for (const column of columns || []) lines.push(statusColumnRole(column) === 'basic'
+        ? `\t${cleanCell(column.name)}`
+        : `\t\t${cleanCell(column.name)}\t${cleanCell(column.description)}\t${Number(column.include_in_progress) ? 'TAK' : 'NIE'}`);
+    };
+    for (const group of groups) {
+      lines.push(cleanCell(group.name)); appendColumns(group.columns);
+      for (const subgroup of group.subgroups || []) { lines.push(`${cleanCell(group.name)}\t${cleanCell(subgroup.name)}`); appendColumns(subgroup.columns); }
+    }
+    downloadBlob(new Blob([lines.join('\r\n') + '\r\n'], { type: 'text/plain;charset=utf-8' }), `${code}-uklad-statusu.txt`);
+  } else downloadBlob(new Blob([JSON.stringify(statusLayoutPayload(groups), null, 2)], { type: 'application/json' }), `${code}-uklad-statusu.json`);
   toast(`Wyeksportowano wybrany układ · ${groups.length} grup`);
 }
 
@@ -6158,16 +6171,23 @@ function parseStatusLayoutText(source) {
     if (leadingTabs > 2) { errors.push(`Wiersz ${lineNumber}: dozwolone są maksymalnie dwa tabulatory na początku.`); return; }
     const content = rawLine.slice(leadingTabs);
     if (leadingTabs === 0) {
-      if (content.includes('\t')) { errors.push(`Wiersz ${lineNumber}: nazwa grupy nie może zawierać dodatkowych pól.`); return; }
+      if (content.includes('\t')) {
+        const parts = content.split('\t').map(part => part.trim());
+        const parent = groups.find(group => group.name.toLocaleLowerCase('pl') === parts[0].toLocaleLowerCase('pl'));
+        if (parts.length !== 2 || !parts[1] || !parent) { errors.push(`Wiersz ${lineNumber}: podgrupa wymaga istniejącej grupy i nazwy podgrupy rozdzielonych tabulatorem.`); return; }
+        if (parent.subgroups.some(subgroup => subgroup.name.toLocaleLowerCase('pl') === parts[1].toLocaleLowerCase('pl'))) { errors.push(`Wiersz ${lineNumber}: podgrupa występuje więcej niż raz.`); return; }
+        currentGroup = { name: parts[1], description: '', columns: [] };
+        parent.subgroups.push(currentGroup); columnNames.set(currentGroup, new Set()); return;
+      }
       const name = content.trim(); const normalized = name.toLocaleLowerCase('pl');
       if (!name) { errors.push(`Wiersz ${lineNumber}: podaj nazwę grupy.`); return; }
       if (groupNames.has(normalized)) { errors.push(`Wiersz ${lineNumber}: grupa „${name}” występuje w imporcie więcej niż raz.`); return; }
-      groupNames.add(normalized); columnNames.set(normalized, new Set());
+      groupNames.add(normalized);
       currentGroup = { name, description: '', columns: [], subgroups: [] };
-      groups.push(currentGroup); return;
+      groups.push(currentGroup); columnNames.set(currentGroup, new Set()); return;
     }
     if (!currentGroup) { errors.push(`Wiersz ${lineNumber}: najpierw podaj grupę bez tabulatora.`); return; }
-    const usedNames = columnNames.get(currentGroup.name.toLocaleLowerCase('pl'));
+    const usedNames = columnNames.get(currentGroup);
     if (leadingTabs === 1) {
       if (content.includes('\t')) { errors.push(`Wiersz ${lineNumber}: kolumna podstawowa powinna zawierać tylko nazwę.`); return; }
       const name = content.trim(); const normalized = name.toLocaleLowerCase('pl');
@@ -6188,13 +6208,12 @@ function parseStatusLayoutText(source) {
     currentGroup.columns.push({ name, description, column_role: 'subpoint', field_type: 'status', include_in_progress: progressFlag === 'TAK' ? 1 : 0 });
   });
   if (!groups.length && !errors.length) errors.push('Wklej co najmniej jedną grupę wraz z jej kolumnami.');
-  groups.forEach(group => { if (!group.columns.length) errors.push(`Grupa „${group.name}” nie zawiera żadnych kolumn ani podpunktów.`); });
   return { groups, errors, layout: { format: 'plc-status-layout', version: 1, exported_at: new Date().toISOString(), groups } };
 }
 
 function statusLayoutTextPreview(parsed) {
   if (parsed.errors.length) return `<div class="status-text-import-preview invalid"><strong>Popraw format przed importem</strong><ul>${parsed.errors.map(error => `<li>${escapeHtml(error)}</li>`).join('')}</ul></div>`;
-  const columns = parsed.groups.reduce((sum, group) => sum + group.columns.length, 0);
+  const columns = parsed.groups.reduce((sum, group) => sum + group.columns.length + (group.subgroups || []).reduce((total, subgroup) => total + subgroup.columns.length, 0), 0);
   return `<div class="status-text-import-preview valid"><strong>Gotowe do importu · ${parsed.groups.length} ${parsed.groups.length === 1 ? 'grupa' : 'grupy'}, ${columns} kolumn i podpunktów</strong><div>${parsed.groups.map(group => `<span><b>${escapeHtml(group.name)}</b><small>${group.columns.length} elementów</small></span>`).join('')}</div></div>`;
 }
 
@@ -6202,7 +6221,7 @@ async function importStatusLayoutText() {
   const example = "Hardware\n\tDevice Type\n\tDevice Name\n\t\t+24V\tCzy urządzenie jest zasilone +24V?\tNIE\n\t\tGreen\tCzy urządzenie jest w pełni skonfigurowane?\tTAK";
   const formPromise = uiForm({
     title: 'Import konfiguracji statusu z tekstu',
-    description: 'Każda grupa zaczyna się bez tabulatora. Jeden tabulator oznacza kolumnę podstawową, a dwa — podpunkt statusowy z opisem i flagą TAK/NIE.',
+    description: 'Każda grupa zaczyna się bez tabulatora. Jeden tabulator oznacza kolumnę podstawową, a dwa — podpunkt statusowy z opisem i flagą TAK/NIE. Nagłówek podgrupy: nazwa grupy, tabulator, nazwa podgrupy.',
     submitLabel: 'Importuj konfigurację',
     fields: [
       { name: 'layout_text', label: 'Konfiguracja do importu', type: 'textarea', rows: 15, full: true, hint: 'Istniejące grupy i kolumny o tych samych nazwach zostaną zaktualizowane; pozostałe elementy nie zostaną usunięte.' },
@@ -6337,6 +6356,7 @@ function configPanelDefinition(key) {
 }
 
 function openConfigPanel(key) {
+  if (key === 'status_matrix') state.collapsedStatusConfigGroups = new Set(statusGroups().map(group => Number(group.id)));
   state.configPanel = key; state.configScroll = 0;
   refreshConfigPanel();
   if (!$('#config-full-dialog').open) $('#config-full-dialog').showModal();
@@ -6470,7 +6490,8 @@ function bindSettings() {
   $$('.edit-status-state').forEach(button => button.addEventListener('click', () => editStatusWorkflowState(Number(button.dataset.id))));
   $$('.delete-status-state').forEach(button => button.addEventListener('click', async () => { if (!await uiConfirm('Usuń własny stan', 'Stan można usunąć tylko wtedy, gdy nie jest używany.', 'Usuń', true)) return; try { await api(`/api/status-workflow-states/${button.dataset.id}`, { method: 'DELETE' }); await loadData(true); } catch (error) { toast(error.message, true); } }));
   $('#new-status-group')?.addEventListener('click', () => editStatusGroup());
-  $('#status-layout-export')?.addEventListener('click', exportStatusLayout);
+  $('#status-layout-export')?.addEventListener('click', () => exportStatusLayout());
+  $('#status-layout-text-export')?.addEventListener('click', () => exportStatusLayout('txt'));
   $('#status-layout-import')?.addEventListener('change', importStatusLayoutFile);
   $('#status-layout-text-import')?.addEventListener('click', importStatusLayoutText);
   $$('.status-config-group-toggle').forEach(button => button.addEventListener('click', () => {
