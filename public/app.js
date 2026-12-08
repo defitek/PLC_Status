@@ -2417,11 +2417,15 @@ async function openPlannerInformationQueue() {
 }
 
 async function openPlannerDayHistory(userId,planDate){
+  const employeeName = (state.planner?.users || []).find(user => Number(user.id) === Number(userId))?.display_name
+    || state.users.find(user => Number(user.id) === Number(userId))?.display_name
+    || (Number(state.me?.id) === Number(userId) ? state.me.display_name : '')
+    || `Pracownik #${userId}`;
   try{
     const rows=await api(`/api/planner/history?user_id=${userId}&plan_date=${planDate}`);
     const detail=value=>{if(value===null||value===undefined||value==='')return '—';if(typeof value==='string')return value;const parts=[];if(value.note)parts.push(`komentarz: ${value.note}`);if(value.absence_type)parts.push(value.absence_type==='vacation'?'urlop':'wolne');if(value.vehicle)parts.push(`auto: ${value.vehicle}`);return parts.join(', ')||JSON.stringify(value);};
     const changeLine=change=>change.type==='added'?`+ ${change.label}${detail(change.to)!=='—'?` · ${detail(change.to)}`:''}`:change.type==='removed'?`− ${change.label}${detail(change.from)!=='—'?` · ${detail(change.from)}`:''}`:`• ${change.label}: ${detail(change.from)} → ${detail(change.to)}`;
-    await uiForm({title:`Historia dnia · ${displayDate(planDate)}`,description:`${rows.length} zapisanych wersji planu.`,submitLabel:'Zamknij',fields:[{name:'history',label:'Zmiany',type:'textarea',rows:Math.min(18,Math.max(5,rows.length*3)),value:rows.map(row=>`${displayDateTime(row.created_at)} · ${row.changed_by_name||'System'} · ${row.action==='create'?'utworzenie':row.action==='delete'?'usunięcie':'zmiana'}\n${row.changes.map(changeLine).join('\n')}`).join('\n\n'),full:true}]});
+    await uiForm({title:`Historia dnia · ${employeeName} · ${displayDate(planDate)}`,description:`${rows.length} zapisanych wersji planu.`,submitLabel:'Zamknij',fields:[{name:'history',label:'Zmiany',type:'textarea',rows:Math.min(18,Math.max(5,rows.length*3)),value:rows.map(row=>`${displayDateTime(row.created_at)} · ${row.changed_by_name||'System'} · ${row.action==='create'?'utworzenie':row.action==='delete'?'usunięcie':'zmiana'}\n${row.changes.map(changeLine).join('\n')}`).join('\n\n'),full:true}]});
   }catch(error){toast(error.message,true);}
 }
 
