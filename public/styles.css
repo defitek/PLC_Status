@@ -2055,15 +2055,15 @@ input:is([type=checkbox],[type=radio]) { accent-color:var(--blue); cursor:pointe
 .planner-table .combined-plan-segment.project { background-color:var(--project-color,#2563eb); background-image:none; }
 .planner-table .plan-chip.project-work.offline-work .mode-label,
 .planner-table .combined-plan-segment.project.offline-work {
-  background-image:repeating-linear-gradient(0deg,transparent 0 4px,color-mix(in srgb,#fff 18%,transparent) 4px 5px),repeating-linear-gradient(90deg,transparent 0 4px,color-mix(in srgb,#fff 18%,transparent) 4px 5px);
+  background-image:repeating-linear-gradient(0deg,transparent 0 4px,color-mix(in srgb,var(--project-contrast,#fff) 25%,transparent) 4px 5px),repeating-linear-gradient(90deg,transparent 0 4px,color-mix(in srgb,var(--project-contrast,#fff) 25%,transparent) 4px 5px);
 }
 .planner-table .plan-chip.project-work.night-shift .mode-label,
 .planner-table .combined-plan-segment.project.night-shift {
-  background-image:repeating-linear-gradient(135deg,transparent 0 5px,color-mix(in srgb,#fff 22%,transparent) 5px 6px);
+  background-image:repeating-linear-gradient(135deg,transparent 0 5px,color-mix(in srgb,var(--project-contrast,#fff) 32%,transparent) 5px 6px);
 }
 .planner-table .plan-chip.project-work.offline-work.night-shift .mode-label,
 .planner-table .combined-plan-segment.project.offline-work.night-shift {
-  background-image:repeating-linear-gradient(135deg,transparent 0 5px,color-mix(in srgb,#fff 24%,transparent) 5px 6px),repeating-linear-gradient(0deg,transparent 0 4px,color-mix(in srgb,#fff 14%,transparent) 4px 5px),repeating-linear-gradient(90deg,transparent 0 4px,color-mix(in srgb,#fff 14%,transparent) 4px 5px);
+  background-image:repeating-linear-gradient(135deg,transparent 0 5px,color-mix(in srgb,var(--project-contrast,#fff) 32%,transparent) 5px 6px),repeating-linear-gradient(0deg,transparent 0 4px,color-mix(in srgb,var(--project-contrast,#fff) 22%,transparent) 4px 5px),repeating-linear-gradient(90deg,transparent 0 4px,color-mix(in srgb,var(--project-contrast,#fff) 22%,transparent) 4px 5px);
 }
 
 /* Planner: pełnoszeroki edytor z osobnymi wierszami pracy i transportu. */
