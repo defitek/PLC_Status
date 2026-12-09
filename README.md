@@ -78,6 +78,18 @@ zwraca wydanie `1.0.0` oraz aktywny typ magazynu sesji.
 
 Przed zmianą infrastruktury wykonaj snapshot Railway Volume. Backup projektu z interfejsu jest dodatkową kopią logiczną. Pliki `.plcbak` wymagają hasła ustawionego przy eksporcie; aplikacja nadal potrafi odtworzyć wcześniejsze, nieszyfrowane pliki JSON.
 
+## Import i eksport układu statusu
+
+Konfigurator tabel obsługuje JSON oraz TXT. JSON zachowuje role i typy pól, opisy oraz flagi postępu. TXT używa tabulatorów:
+
+- bez wcięcia: nazwa grupy; nagłówek podgrupy to nazwa grupy i nazwa podgrupy rozdzielone tabulatorem;
+- jeden tabulator: nazwa kolumny podstawowej i opcjonalnie opis po kolejnym tabulatorze; kolumna podstawowa zawsze jest tekstowa;
+- dwa tabulatory: nazwa podpunktu, opis, flaga `TAK`/`NIE`, typ `TEKST`/`STATUS` — każde pole oddzielone tabulatorem. Dla typu `TEKST` obowiązuje `NIE`.
+
+Eksport TXT zapisuje typ każdego podpunktu. Starsze wiersze bez typu nadal działają: import zachowuje typ istniejącego pola o tej samej nazwie w tej samej grupie/podgrupie; nowe podpunkty domyślnie otrzymują typ `STATUS`. TXT zapisuje opisy w jednym wierszu, zastępując tabulatory i podziały wiersza spacjami; JSON zachowuje opisy bez takiego uproszczenia.
+
+Import aktualizuje elementy o tych samych nazwach bez usuwania pozostałych. Import i eksport dotyczą konfiguracji pól; nie przenoszą wartości wpisanych przez pracowników. Ponowny import układu zachowuje istniejące wartości.
+
 ## Testy
 
 ```bash

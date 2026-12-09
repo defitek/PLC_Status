@@ -1,3 +1,4 @@
+import { parseStatusLayoutText, serializeStatusLayoutText } from './modules/status-layout-text.js?v=1.0.0';
 import { createTableTools } from './modules/table-tools.js?v=1.8.0';
 import {
   DEFAULT_STATUS_WORKFLOW_STATES,
@@ -6169,18 +6170,7 @@ async function exportStatusLayout(format = 'json') {
   if (!groups) return;
   const code = state.me.current_project?.code || 'projekt';
   if (format === 'txt') {
-    const cleanCell = value => String(value || '').replace(/[\t\r\n]+/g, ' ').trim();
-    const lines = [];
-    const appendColumns = columns => {
-      for (const column of columns || []) lines.push(statusColumnRole(column) === 'basic'
-        ? `\t${cleanCell(column.name)}`
-        : `\t\t${cleanCell(column.name)}\t${cleanCell(column.description)}\t${Number(column.include_in_progress) ? 'TAK' : 'NIE'}`);
-    };
-    for (const group of groups) {
-      lines.push(cleanCell(group.name)); appendColumns(group.columns);
-      for (const subgroup of group.subgroups || []) { lines.push(`${cleanCell(group.name)}\t${cleanCell(subgroup.name)}`); appendColumns(subgroup.columns); }
-    }
-    downloadBlob(new Blob([lines.join('\r\n') + '\r\n'], { type: 'text/plain;charset=utf-8' }), `${code}-uklad-statusu.txt`);
+    downloadBlob(new Blob([serializeStatusLayoutText(groups)], { type: 'text/plain;charset=utf-8' }), `${code}-uklad-statusu.txt`);
   } else downloadBlob(new Blob([JSON.stringify(statusLayoutPayload(groups), null, 2)], { type: 'application/json' }), `${code}-uklad-statusu.json`);
   toast(`Wyeksportowano wybrany układ · ${groups.length} grup`);
 }
@@ -6200,58 +6190,6 @@ async function importStatusLayoutFile(event) {
   finally { event.target.value = ''; }
 }
 
-function parseStatusLayoutText(source) {
-  const groups = []; const errors = []; let currentGroup = null;
-  const groupNames = new Set(); const columnNames = new Map();
-  String(source || '').replace(/\r\n?/g, '\n').split('\n').forEach((rawLine, index) => {
-    const lineNumber = index + 1;
-    if (!rawLine.trim()) return;
-    const leadingTabs = rawLine.match(/^\t*/)?.[0].length || 0;
-    if (/^ +\S/.test(rawLine) || /^\t+ +\S/.test(rawLine)) {
-      errors.push(`Wiersz ${lineNumber}: do definiowania poziomu użyj tabulatorów, nie spacji.`); return;
-    }
-    if (leadingTabs > 2) { errors.push(`Wiersz ${lineNumber}: dozwolone są maksymalnie dwa tabulatory na początku.`); return; }
-    const content = rawLine.slice(leadingTabs);
-    if (leadingTabs === 0) {
-      if (content.includes('\t')) {
-        const parts = content.split('\t').map(part => part.trim());
-        const parent = groups.find(group => group.name.toLocaleLowerCase('pl') === parts[0].toLocaleLowerCase('pl'));
-        if (parts.length !== 2 || !parts[1] || !parent) { errors.push(`Wiersz ${lineNumber}: podgrupa wymaga istniejącej grupy i nazwy podgrupy rozdzielonych tabulatorem.`); return; }
-        if (parent.subgroups.some(subgroup => subgroup.name.toLocaleLowerCase('pl') === parts[1].toLocaleLowerCase('pl'))) { errors.push(`Wiersz ${lineNumber}: podgrupa występuje więcej niż raz.`); return; }
-        currentGroup = { name: parts[1], description: '', columns: [] };
-        parent.subgroups.push(currentGroup); columnNames.set(currentGroup, new Set()); return;
-      }
-      const name = content.trim(); const normalized = name.toLocaleLowerCase('pl');
-      if (!name) { errors.push(`Wiersz ${lineNumber}: podaj nazwę grupy.`); return; }
-      if (groupNames.has(normalized)) { errors.push(`Wiersz ${lineNumber}: grupa „${name}” występuje w imporcie więcej niż raz.`); return; }
-      groupNames.add(normalized);
-      currentGroup = { name, description: '', columns: [], subgroups: [] };
-      groups.push(currentGroup); columnNames.set(currentGroup, new Set()); return;
-    }
-    if (!currentGroup) { errors.push(`Wiersz ${lineNumber}: najpierw podaj grupę bez tabulatora.`); return; }
-    const usedNames = columnNames.get(currentGroup);
-    if (leadingTabs === 1) {
-      if (content.includes('\t')) { errors.push(`Wiersz ${lineNumber}: kolumna podstawowa powinna zawierać tylko nazwę.`); return; }
-      const name = content.trim(); const normalized = name.toLocaleLowerCase('pl');
-      if (!name) { errors.push(`Wiersz ${lineNumber}: podaj nazwę kolumny podstawowej.`); return; }
-      if (usedNames.has(normalized)) { errors.push(`Wiersz ${lineNumber}: element „${name}” jest już zdefiniowany w grupie „${currentGroup.name}”.`); return; }
-      usedNames.add(normalized);
-      currentGroup.columns.push({ name, description: '', column_role: 'basic', field_type: 'text', include_in_progress: 0 });
-      return;
-    }
-    const fields = content.split('\t');
-    if (fields.length < 3) { errors.push(`Wiersz ${lineNumber}: podpunkt wymaga nazwy, opisu oraz wartości TAK albo NIE, rozdzielonych tabulatorami.`); return; }
-    const name = fields.shift().trim(); const progressFlag = fields.pop().trim().toLocaleUpperCase('pl'); const description = fields.join(' ').trim();
-    const normalized = name.toLocaleLowerCase('pl');
-    if (!name) { errors.push(`Wiersz ${lineNumber}: podaj nazwę podpunktu statusowego.`); return; }
-    if (!['TAK', 'NIE'].includes(progressFlag)) { errors.push(`Wiersz ${lineNumber}: ostatnie pole musi mieć wartość TAK albo NIE.`); return; }
-    if (usedNames.has(normalized)) { errors.push(`Wiersz ${lineNumber}: element „${name}” jest już zdefiniowany w grupie „${currentGroup.name}”.`); return; }
-    usedNames.add(normalized);
-    currentGroup.columns.push({ name, description, column_role: 'subpoint', field_type: 'status', include_in_progress: progressFlag === 'TAK' ? 1 : 0 });
-  });
-  if (!groups.length && !errors.length) errors.push('Wklej co najmniej jedną grupę wraz z jej kolumnami.');
-  return { groups, errors, layout: { format: 'plc-status-layout', version: 1, exported_at: new Date().toISOString(), groups } };
-}
 
 function statusLayoutTextPreview(parsed) {
   if (parsed.errors.length) return `<div class="status-text-import-preview invalid"><strong>Popraw format przed importem</strong><ul>${parsed.errors.map(error => `<li>${escapeHtml(error)}</li>`).join('')}</ul></div>`;
@@ -6260,26 +6198,26 @@ function statusLayoutTextPreview(parsed) {
 }
 
 async function importStatusLayoutText() {
-  const example = "Hardware\n\tDevice Type\n\tDevice Name\n\t\t+24V\tCzy urządzenie jest zasilone +24V?\tNIE\n\t\tGreen\tCzy urządzenie jest w pełni skonfigurowane?\tTAK";
+  const example = "Hardware\n\tDevice Type\tTyp urządzenia\n\tDevice Name\n\t\t+24V\tCzy urządzenie jest zasilone +24V?\tNIE\tSTATUS\n\t\tGreen\tCzy urządzenie jest w pełni skonfigurowane?\tTAK\tSTATUS\n\t\tMAC Address\tAdres MAC urządzenia\tNIE\tTEKST";
   const formPromise = uiForm({
     title: 'Import konfiguracji statusu z tekstu',
-    description: 'Każda grupa zaczyna się bez tabulatora. Jeden tabulator oznacza kolumnę podstawową, a dwa — podpunkt statusowy z opisem i flagą TAK/NIE. Nagłówek podgrupy: nazwa grupy, tabulator, nazwa podgrupy.',
+    description: 'Grupa: bez tabulatora. Kolumna podstawowa: jeden tabulator, nazwa i opcjonalny opis. Podpunkt: dwa tabulatory, nazwa, opis, TAK/NIE i opcjonalny typ TEKST lub STATUS. Pola rozdziel tabulatorami. Nagłówek podgrupy: grupa, tabulator, podgrupa.',
     submitLabel: 'Importuj konfigurację',
     fields: [
-      { name: 'layout_text', label: 'Konfiguracja do importu', type: 'textarea', rows: 15, full: true, hint: 'Istniejące grupy i kolumny o tych samych nazwach zostaną zaktualizowane; pozostałe elementy nie zostaną usunięte.' },
+      { name: 'layout_text', label: 'Konfiguracja do importu', type: 'textarea', rows: 15, full: true, hint: 'Istniejące elementy o tych samych nazwach zostaną zaktualizowane; pozostałe nie zostaną usunięte. Starsze wiersze bez typu zachowują typ istniejącego pola; nowe podpunkty domyślnie mają typ STATUS. Pola tekstowe nie są liczone do postępu.' },
       { type: 'html', full: true, html: `<details class="status-text-import-example"><summary>Pokaż przykład formatu</summary><pre>${escapeHtml(example)}</pre></details><div id="status-text-import-preview"></div>` }
     ]
   });
   const textarea = $('#action-fields [name="layout_text"]'); const preview = $('#status-text-import-preview'); const submit = $('#action-submit');
   const updatePreview = () => {
-    const parsed = parseStatusLayoutText(textarea.value);
+    const parsed = parseStatusLayoutText(textarea.value, statusGroups());
     preview.innerHTML = statusLayoutTextPreview(parsed);
     submit.disabled = parsed.errors.length > 0;
   };
   textarea.addEventListener('input', updatePreview); updatePreview();
   const result = await formPromise;
   if (!result) return;
-  const parsed = parseStatusLayoutText(result.layout_text);
+  const parsed = parseStatusLayoutText(result.layout_text, statusGroups());
   if (parsed.errors.length) { toast(parsed.errors[0], true); return; }
   try {
     const imported = await api('/api/status-layout/import', { method: 'POST', body: JSON.stringify(parsed.layout) });

@@ -1528,8 +1528,8 @@ test('konfigurator importuje grupy statusu z tekstu z tabulatorami', async ({ pa
   await textarea.fill(` ${groupName}\n\tDevice Type`);
   await expect(page.locator('#status-text-import-preview')).toContainText('Wiersz 1');
   await expect(page.locator('#action-submit')).toBeDisabled();
-  await textarea.fill(`${groupName}\n\tDevice Type\n\tDevice Name\n\t\t+24V\tCzy urządzenie jest zasilone +24V?\tNIE\n\t\tGreen\tCzy urządzenie jest w pełni skonfigurowane?\tTAK\n${groupName}\tNapędy\n\tDevice Name\n\t\tTest\tTest napędu\tTAK`);
-  await expect(page.locator('#status-text-import-preview')).toContainText('1 grupa, 6 kolumn i podpunktów');
+  await textarea.fill(`${groupName}\n\tDevice Type\tTyp urządzenia\n\tDevice Name\n\t\t+24V\tCzy urządzenie jest zasilone +24V?\tNIE\n\t\tGreen\tCzy urządzenie jest w pełni skonfigurowane?\tTAK\n\t\tMAC Address\tAdres urządzenia\tNIE\tTEKST\n${groupName}\tNapędy\n\tDevice Name\n\t\tTest\tTest napędu\tTAK\n\t\tKomentarz\tInformacje o napędzie\tNIE\tTEKST`);
+  await expect(page.locator('#status-text-import-preview')).toContainText('1 grupa, 8 kolumn i podpunktów');
   await expect(page.locator('#action-submit')).toBeEnabled();
   await page.locator('#action-submit').click();
   await expect(page.locator('#action-dialog')).not.toBeVisible();
@@ -1543,7 +1543,8 @@ test('konfigurator importuje grupy statusu z tekstu z tabulatorami', async ({ pa
     const config = await fetch('/api/config').then(response => response.json());
     return config.status_groups.find(item => item.name === name).columns;
   }, groupName);
-  expect(columns.find(column => column.name === 'Device Type')).toMatchObject({ column_role: 'basic', field_type: 'text' });
+  expect(columns.find(column => column.name === 'Device Type')).toMatchObject({ column_role: 'basic', field_type: 'text', description: 'Typ urządzenia' });
+  expect(columns.find(column => column.name === 'MAC Address')).toMatchObject({ column_role: 'subpoint', field_type: 'text', description: 'Adres urządzenia', include_in_progress: 0 });
   expect(columns.find(column => column.name === '+24V')).toMatchObject({ column_role: 'subpoint', field_type: 'status', description: 'Czy urządzenie jest zasilone +24V?', include_in_progress: 0 });
   expect(columns.find(column => column.name === 'Green')).toMatchObject({ column_role: 'subpoint', field_type: 'status', include_in_progress: 1 });
   await expect(page.locator('.status-config-group', { hasText: groupName })).toBeVisible();
@@ -1565,11 +1566,41 @@ test('konfigurator importuje grupy statusu z tekstu z tabulatorami', async ({ pa
   expect(text).toContain(`${groupName}\r\n\tDevice Type`);
   expect(text).toContain(`${groupName}\tNapędy\r\n\tDevice Name`);
   expect(text).toContain('\t\t+24V\tCzy urządzenie jest zasilone +24V?\tNIE');
+  expect(text).toContain('\tDevice Type\tTyp urządzenia');
+  expect(text).toContain('\t\tMAC Address\tAdres urządzenia\tNIE\tTEKST');
+  expect(text).toContain('\t\tKomentarz\tInformacje o napędzie\tNIE\tTEKST');
   await page.locator('#status-layout-text-import').click();
   await page.locator('#action-fields [name="layout_text"]').fill(text);
   await expect(page.locator('#action-submit')).toBeEnabled();
   await page.locator('#action-submit').click();
   await expect(page.locator('#action-dialog')).not.toBeVisible();
+  const importedColumns = await page.evaluate(async name => {
+    const config = await fetch('/api/config').then(response => response.json());
+    const group = config.status_groups.find(item => item.name === name);
+    return [...group.columns, ...group.subgroups.flatMap(subgroup => subgroup.columns)].map(column => ({ name: column.name, role: column.column_role, type: column.field_type, description: column.description }));
+  }, groupName);
+  expect(importedColumns.find(column => column.name === 'MAC Address')).toMatchObject({ role: 'subpoint', type: 'text', description: 'Adres urządzenia' });
+  expect(importedColumns.find(column => column.name === 'Komentarz')).toMatchObject({ role: 'subpoint', type: 'text', description: 'Informacje o napędzie' });
+  // JSON export uses the same scope selection and must retain both text roles too.
+  await page.locator('#status-layout-export').click();
+  await page.locator('[data-ui-tree-all]').uncheck();
+  await page.locator('.ui-tree-branch').filter({ hasText: groupName }).locator('[data-ui-tree-group]').check();
+  await page.locator('.ui-tree-branch').filter({ hasText: groupName }).locator('[data-ui-tree-child]').check();
+  const jsonDownloadPromise = page.waitForEvent('download');
+  await page.locator('#action-submit').click();
+  const jsonDownload = await jsonDownloadPromise;
+  const jsonText = await (await import('node:fs/promises')).readFile(await jsonDownload.path(), 'utf8');
+  const jsonLayout = JSON.parse(jsonText);
+  expect(jsonLayout.groups[0].columns.find(column => column.name === 'MAC Address')).toMatchObject({ column_role: 'subpoint', field_type: 'text' });
+  await page.locator('#status-layout-import').setInputFiles({ name: 'uklad.json', mimeType: 'application/json', buffer: Buffer.from(jsonText) });
+  await page.locator('#action-submit').click();
+  await expect(page.locator('#action-dialog')).not.toBeVisible();
+  const jsonTypes = await page.evaluate(async name => {
+    const config = await fetch('/api/config').then(response => response.json());
+    const group = config.status_groups.find(item => item.name === name);
+    return [group.columns.find(column => column.name === 'MAC Address').field_type, group.subgroups[0].columns.find(column => column.name === 'Komentarz').field_type];
+  }, groupName);
+  expect(jsonTypes).toEqual(['text', 'text']);
   await expectViewportContained(page);
 });
 
