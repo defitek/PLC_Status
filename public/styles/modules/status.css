@@ -1,0 +1,41 @@
+/* Two toolbars: data and creation first, display settings second. */
+.status-main-toolbar { gap:8px; }
+.status-main-toolbar>strong { flex:0 0 auto; margin:0; }
+.status-search-tools { display:flex; flex:1 1 340px; align-items:center; gap:6px; min-width:0; }
+.status-search-tools input { flex:1 1 180px; width:0; min-width:120px; }
+.status-search-tools select { flex:0 1 220px; min-width:0; max-width:100%; }
+.status-create-actions { display:flex; flex:0 1 auto; gap:5px; align-items:center; flex-wrap:wrap; }
+.status-create-actions .module-primary-action { order:-1; }
+.status-table-view-tools { gap:8px; align-items:center; justify-content:space-between; flex-wrap:wrap; }
+.status-view-controls { display:flex; flex:1 1 auto; align-items:center; gap:5px; flex-wrap:wrap; min-width:0; }
+.status-collapse-tools { display:flex; gap:3px; align-items:center; padding-left:6px; margin-left:1px; border-left:1px solid var(--line); }
+.status-table-view-tools .status-inline-metrics { flex:0 0 auto; margin-left:auto; }
+.status-view-menu>div { padding:8px; color:var(--text); background:var(--surface); border:1px solid var(--line); border-radius:var(--control-radius); }
+.status-view-menu .saved-view-bar { flex-wrap:wrap; margin:0; padding:0; background:transparent; border:0; }
+.status-view-menu .saved-view-bar select { flex:1 1 230px; min-width:0; max-width:100%; }
+.status-view-menu .status-symbol-legend { display:grid; gap:5px; padding:0; background:transparent; }
+.status-view-menu .status-symbol-legend small { font-size:11px; }
+
+/* A short list of expandable status groups replaces the flat column list. */
+.column-picker-grouped { min-width:130px; }
+.column-picker-grouped>div { gap:4px; padding:5px; }
+.column-picker-group { min-width:0; border:1px solid var(--line); border-radius:5px; }
+.column-picker-group>summary { display:flex; align-items:center; gap:7px; padding:8px; color:var(--text); background:var(--panel-alt); cursor:pointer; list-style:none; font-size:11px; }
+.column-picker-group>summary::-webkit-details-marker { display:none; }
+.column-picker-group>summary::before { content:'›'; flex:0 0 10px; text-align:center; font-size:16px; line-height:1; }
+.column-picker-group[open]>summary::before { transform:rotate(90deg); }
+.column-picker-group>summary>span { flex:1; min-width:0; overflow-wrap:anywhere; }
+.column-picker-group>summary>small { color:var(--muted); font-variant-numeric:tabular-nums; }
+.column-picker-group>div { padding:3px; }
+.column-picker-group h5 { margin:7px 5px 2px; padding-top:5px; border-top:1px solid var(--line); color:var(--muted); font-size:10px; font-weight:500; }
+.column-picker-group-actions { display:flex; align-items:center; gap:5px; padding:3px; }
+.column-picker-group-actions button { flex:1; }
+
+@media (max-width:700px) {
+  .status-main-toolbar>strong { flex-basis:100%; }
+  .status-search-tools { flex-basis:100%; flex-wrap:wrap; }
+  .status-search-tools input,.status-search-tools select { flex:1 1 160px; }
+  .status-create-actions { flex-basis:100%; }
+  .status-create-actions>button { flex:1; }
+  .status-table-view-tools .status-inline-metrics { margin-left:0; }
+}

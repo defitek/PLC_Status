@@ -1,4 +1,4 @@
-import { createTableTools } from './modules/table-tools.js?v=1.7.0';
+import { createTableTools } from './modules/table-tools.js?v=1.8.0';
 import {
   DEFAULT_STATUS_WORKFLOW_STATES,
   MEETING_PRIORITY_DEFINITIONS,
@@ -29,7 +29,7 @@ const state = {
   functionListManager: null, bulkChoice: null,
   operationsTab: 'triage', operationsLoading: new Set(), triageSelection: new Set(), savedViewApplying: false, activeSavedView: {}, taskDependencyOptions: [], dependencyOptions: null, dependencyOptionsAll: false,
   dataCache: { projectId: null, entries: new Map(), versions: new Map() },
-  collapsedStatusGroups: new Set(), collapsedStatusConfigGroups: new Set(), collapsedTaskGroups: new Set(), statusTransfer: null, overviewHierarchyLevel: 'areas', statusMatrixQuery: '', statusFunctionGroupFilter: '', statusFunctionGroupingMode: '', statusShowControllerColumn: false, statusShowUnassigned: false,
+  collapsedStatusGroups: new Set(), collapsedStatusConfigGroups: new Set(), collapsedTaskGroups: new Set(), statusTransfer: null, overviewHierarchyLevel: 'areas', statusMatrixQuery: '', statusFunctionGroupFilter: '', statusFunctionGroupingMode: '', statusShowControllerColumn: false, statusShowUnassigned: false, statusShowEmptyGroups: false,
   statusMatrixSort: { key: '', columnId: null, direction: 1 }, statusColumnWidths: {}, statusColumnWidthProjectId: null, statusColumnResizeCleanup: null,
   hiddenColumns: { status: new Set(), tasks: new Set(), points: new Set(), external: new Set() }, plannerColumnResizeObserver: null,
   grouping: { status: 'category', tasks: '', notes: 'scope', history: 'hierarchy' },
@@ -689,7 +689,7 @@ function installDropdownLayers() {
     panel.setAttribute('popover', 'manual');
     panel.showPopover();
     const anchor = menu.querySelector('summary').getBoundingClientRect();
-    const width = Math.min(innerWidth - 16, Math.max(230, Math.min(420, anchor.width)));
+    const width = Math.min(innerWidth - 16, Math.max(230, Math.min(420, Number(menu.dataset.dropdownWidth) || anchor.width)));
     const below = innerHeight - anchor.bottom - 12;
     const above = anchor.top - 12;
     const useBelow = below >= Math.min(260, panel.scrollHeight) || below >= above;
@@ -1294,7 +1294,7 @@ function syncModulePrimaryAction() {
   if (state.view === 'announcements' && state.announcementTab !== 'news') return;
 
   const targetSelector = {
-    status: '#status-panel > .module-toolbar', tasks: '#task-filter-bar', points: '#point-filter-bar',
+    status: '#status-panel .status-create-actions', tasks: '#task-filter-bar', points: '#point-filter-bar',
     calendar: '.calendar-command', notes: '#content > .panel > .toolbar', announcements: '.announcement-range-filters .toolbar'
   }[state.view];
   let target = targetSelector ? $(targetSelector) : null;
@@ -5138,27 +5138,65 @@ function drawDependencyQueue(type, rows, targetSelector) {
   }));
 }
 
+function statusVisibilityColumns() {
+  const groups = statusGroups();
+  const columns = new Map();
+  const groupMap = new Map(groups.map(group => [Number(group.id), group]));
+  for (const group of groups) {
+    for (const column of [...(group.columns || []), ...(group.subgroups || []).flatMap(subgroup => subgroup.columns || [])]) {
+      const owner = groupMap.get(Number(column.status_group_id)) || group;
+      const subgroup = (owner.subgroups || []).find(item => Number(item.id) === Number(column.status_subgroup_id));
+      const key = `matrix_${column.id}`;
+      // Inherited columns share one setting with their source layout.
+      if (!columns.has(key)) columns.set(key, { key, label: column.name, section: subgroup?.name || '', group: { key: `group:${owner.id}`, label: owner.name } });
+    }
+  }
+  return [...columns.values(), { key: 'progress_updated', label: 'Ostatnia aktualizacja', group: { key: 'common', label: 'Wspólne' } }];
+}
+
 function renderStatus() {
   const d = state.dashboard;
   if (state.statusMode !== 'list') state.statusMode = 'list';
-  const visibilityColumns = [...statusGroups().flatMap(group => [...(group.columns || []).map(column => ({ key: `matrix_${column.id}`, label: `${group.name} · ${column.name}` })), ...(group.subgroups || []).flatMap(subgroup => (subgroup.columns || []).map(column => ({ key: `matrix_${column.id}`, label: `${group.name} / ${subgroup.name} · ${column.name}` }))) ]), { key: 'progress_updated', label: 'Ostatnia aktualizacja' }];
+  const visibilityColumns = statusVisibilityColumns();
   state.statusColumns = visibilityColumns;
   const functionGroupsInStatus = [...new Map(state.status.filter(item => item.function_group_id).map(item => [Number(item.function_group_id), { id: Number(item.function_group_id), name: item.function_group_name || `Grupa ${item.function_group_id}` }])).values()].sort((a, b) => a.name.localeCompare(b.name, 'pl', { numeric: true }));
   if (state.statusFunctionGroupFilter && !functionGroupsInStatus.some(item => Number(item.id) === Number(state.statusFunctionGroupFilter))) state.statusFunctionGroupFilter = '';
   const unassignedCount = state.status.filter(item => !item.status_group_id).length;
   const groupingLabels = { global: 'Grupowanie: globalne', within: 'Grupowanie: wewnątrz grup' };
-  $('#content').innerHTML = `<div class="panel status-matrix-panel" id="status-panel"><div class="toolbar module-toolbar"><strong>Tabele statusowe</strong><input id="status-matrix-search" class="compact-search" type="search" placeholder="Szukaj punktu lub wartości…" value="${escapeHtml(state.statusMatrixQuery)}"><select id="status-function-group-filter" aria-label="Filtr grupy funkcyjnej">${selectOptions(functionGroupsInStatus.map(item => ({ value: item.id, label: item.name })), state.statusFunctionGroupFilter, 'Wszystkie grupy funkcyjne')}</select><button type="button" class="mini ${state.statusFunctionGroupingMode ? 'active-toggle' : ''}" id="status-group-functional" aria-pressed="${Boolean(state.statusFunctionGroupingMode)}">${groupingLabels[state.statusFunctionGroupingMode] || 'Grupuj wg grupy funkcyjnej'}</button><button type="button" class="mini ${state.statusShowUnassigned ? 'active-toggle' : ''}" id="status-show-unassigned" aria-pressed="${state.statusShowUnassigned}">Pokaż nieprzypisane${unassignedCount ? ` · ${unassignedCount}` : ''}</button><button type="button" class="mini" id="status-collapse-all">Zwiń wszystkie</button><button type="button" class="mini" id="status-expand-all">Rozwiń wszystkie</button>${savedViewsToolbar('status')}<div class="status-inline-metrics"><span><b>${d.progress || 0}%</b> postęp</span><span><b>${d.in_progress || 0}</b> w trakcie</span><span class="${d.blocked ? 'danger-text' : ''}"><b>${d.blocked || 0}</b> blokady/NOK</span></div></div><div class="table-view-tools status-table-view-tools">${columnVisibilityControl('status', visibilityColumns)}${statusSymbolLegend()}</div><div id="status-matrix-content" class="status-matrix-content"></div></div>`;
-  $('#status-matrix-search').insertAdjacentHTML('beforebegin', '<button id="bulk-status-open" class="secondary">+ Dodaj wiele punktów</button>');
+  $('#content').innerHTML = `<div class="panel status-matrix-panel" id="status-panel">
+    <div class="toolbar module-toolbar status-main-toolbar">
+      <strong>Tabele statusowe</strong>
+      <div class="status-search-tools" role="group" aria-label="Wyszukiwanie i filtrowanie">
+        <input id="status-matrix-search" class="compact-search" type="search" aria-label="Szukaj punktu lub wartości" placeholder="Szukaj punktu lub wartości…" value="${escapeHtml(state.statusMatrixQuery)}">
+        <select id="status-function-group-filter" aria-label="Filtr grupy funkcyjnej">${selectOptions(functionGroupsInStatus.map(item => ({ value: item.id, label: item.name })), state.statusFunctionGroupFilter, 'Wszystkie grupy funkcyjne')}</select>
+      </div>
+      <div class="status-create-actions" role="group" aria-label="Dodawanie punktów"><button id="bulk-status-open" class="secondary">+ Dodaj wiele punktów</button></div>
+    </div>
+    <div class="table-view-tools status-table-view-tools">
+      <div class="status-view-controls" role="group" aria-label="Układ i widoczność">
+        ${columnVisibilityControl('status', visibilityColumns)}
+        <button type="button" class="mini ${state.statusFunctionGroupingMode ? 'active-toggle' : ''}" id="status-group-functional" aria-pressed="${Boolean(state.statusFunctionGroupingMode)}">${groupingLabels[state.statusFunctionGroupingMode] || 'Grupuj wg grupy funkcyjnej'}</button>
+        <button type="button" class="mini ${state.statusShowEmptyGroups ? 'active-toggle' : ''}" id="status-show-empty" aria-pressed="${state.statusShowEmptyGroups}">Pokaż puste zakładki</button>
+        <button type="button" class="mini ${state.statusShowUnassigned ? 'active-toggle' : ''}" id="status-show-unassigned" aria-pressed="${state.statusShowUnassigned}">Pokaż nieprzypisane${unassignedCount ? ` · ${unassignedCount}` : ''}</button>
+        <div class="status-collapse-tools" role="group" aria-label="Rozwijanie sekcji"><button type="button" class="mini" id="status-collapse-all">Zwiń wszystkie</button><button type="button" class="mini" id="status-expand-all">Rozwiń wszystkie</button></div>
+        <details class="multi-user-select status-view-menu" data-dropdown-width="420"><summary>Zapisane widoki</summary><div>${savedViewsToolbar('status')}</div></details>
+        <details class="multi-user-select status-view-menu" data-dropdown-width="320"><summary>Legenda</summary><div>${statusSymbolLegend()}</div></details>
+      </div>
+      <div class="status-inline-metrics"><span><b>${d.progress || 0}%</b> postęp</span><span><b>${d.in_progress || 0}</b> w trakcie</span><span class="${d.blocked ? 'danger-text' : ''}"><b>${d.blocked || 0}</b> blokady/NOK</span></div>
+    </div>
+    <div id="status-matrix-content" class="status-matrix-content"></div></div>`;
   $('#bulk-status-open').addEventListener('click', openBulkStatus);
   $('#status-matrix-search').addEventListener('input', event => { state.statusMatrixQuery = event.target.value; drawStatusRows(); });
   $('#status-function-group-filter').addEventListener('change', event => { state.statusFunctionGroupFilter = event.target.value; drawStatusRows(); });
   $('#status-group-functional').addEventListener('click', configureStatusFunctionGrouping);
   $('#status-show-unassigned').addEventListener('click', event => { state.statusShowUnassigned = !state.statusShowUnassigned; event.currentTarget.classList.toggle('active-toggle', state.statusShowUnassigned); event.currentTarget.setAttribute('aria-pressed', String(state.statusShowUnassigned)); drawStatusRows(); });
+  $('#status-show-empty').addEventListener('click', event => { state.statusShowEmptyGroups = !state.statusShowEmptyGroups; event.currentTarget.classList.toggle('active-toggle', state.statusShowEmptyGroups); event.currentTarget.setAttribute('aria-pressed', String(state.statusShowEmptyGroups)); drawStatusRows(); });
   $('#status-collapse-all').addEventListener('click', () => { (state.config.status_groups || []).forEach(group => { state.collapsedStatusGroups.add(`group:${group.id}`); (group.subgroups || []).forEach(subgroup => state.collapsedStatusGroups.add(`subgroup:${subgroup.id}`)); }); drawStatusRows(); });
   $('#status-expand-all').addEventListener('click', () => { state.collapsedStatusGroups.clear(); drawStatusRows(); });
   bindColumnVisibility('#status-panel', 'status', visibilityColumns, drawStatusRows);
   bindSavedViews('status', '#status-panel', drawStatusRows);
   drawStatusRows();
+  syncModulePrimaryAction();
 }
 
 async function configureStatusFunctionGrouping() {
@@ -5189,7 +5227,7 @@ function drawStatusRows() {
   state.statusShowControllerColumn = state.statusFunctionGroupingMode !== 'global' && new Set(matchedRows.map(item => Number(item.controller_id)).filter(Boolean)).size > 1;
   if (state.statusFunctionGroupingMode === 'global') root.innerHTML = statusFunctionalGlobalHtml(matchedRows, groups);
   else {
-    const sections = groups.map(group => { const rows = matchedRows.filter(item => Number(item.status_group_id) === Number(group.id)); return query && !rows.length ? '' : statusMatrixGroupHtml(group, rows); }).join('');
+    const sections = groups.map(group => { const rows = matchedRows.filter(item => Number(item.status_group_id) === Number(group.id)); return statusMatrixGroupHtml(group, rows); }).join('');
     const unassigned = matchedRows.filter(item => !item.status_group_id);
     root.innerHTML = sections + (state.statusShowUnassigned && unassigned.length ? statusMatrixFallbackHtml(unassigned) : '') || '<div class="empty">Brak punktów statusu w wybranym zakresie.</div>';
   }
@@ -5290,7 +5328,7 @@ function statusFunctionalGlobalHtml(rows, groups) {
       const functionKey = `global:${controller.key}:${bucket.key}`; const functionCollapsed = state.collapsedStatusGroups.has(functionKey);
       const matrixGroups = groups.map(group => {
         const groupRows = bucket.rows.filter(item => Number(item.status_group_id) === Number(group.id));
-        return groupRows.length ? statusMatrixGroupHtml(group, groupRows, `${functionKey}:`) : '';
+        return statusMatrixGroupHtml(group, groupRows, `${functionKey}:`);
       }).join('');
       const unassigned = bucket.rows.filter(item => !item.status_group_id);
       const fallback = state.statusShowUnassigned && unassigned.length ? statusMatrixFallbackHtml(unassigned) : '';
@@ -5318,6 +5356,7 @@ function statusMatrixGroupMetrics(group, rows) {
 }
 
 function statusMatrixProgressHtml(metrics) {
+  if (!metrics.total) return '';
   return `<span class="matrix-progress"><b>${metrics.done}/${metrics.total}</b><i><u style="width:${metrics.progress}%"></u></i><strong>${metrics.progress}%</strong></span>`;
 }
 
@@ -5372,12 +5411,14 @@ function statusMatrixTableHtml(rows, columns, emptyLabel, keyPrefix = '') {
 }
 
 function statusMatrixGroupHtml(group, rows, keyPrefix = '') {
+  if (!rows.length && !state.statusShowEmptyGroups) return '';
   const key = `${keyPrefix}group:${group.id}`; const collapsed = state.collapsedStatusGroups.has(key); const metrics = statusMatrixGroupMetrics(group, rows);
   const directRows = rows.filter(item => !item.status_subgroup_id);
-  const directVisible = directRows.length || (group.columns || []).length;
-  return `<section class="status-matrix-group"><header><button type="button" data-status-matrix-toggle="${key}" aria-expanded="${!collapsed}"><span>${collapsed ? '▸' : '▾'}</span><span><b class="matrix-group-title">${escapeHtml(group.name)}</b>${group.description ? `<small>${escapeHtml(group.description)}</small>` : ''}</span>${statusMatrixProgressHtml(metrics)}</button></header>${collapsed ? '' : `<div class="status-matrix-group-body">${directVisible ? `<section class="status-matrix-scope direct">${statusMatrixTableHtml(directRows, group.columns || [], 'Brak punktów bezpośrednio w tej grupie.', `${key}:direct:`)}</section>` : ''}${(group.subgroups || []).map(subgroup => {
+  const directVisible = directRows.length || (state.statusShowEmptyGroups && ((group.columns || []).length || !(group.subgroups || []).length));
+  return `<section class="status-matrix-group" data-status-matrix-group="${group.id}"><header><button type="button" data-status-matrix-toggle="${key}" aria-expanded="${!collapsed}"><span>${collapsed ? '▸' : '▾'}</span><span><b class="matrix-group-title">${escapeHtml(group.name)}</b>${group.description ? `<small>${escapeHtml(group.description)}</small>` : ''}</span>${statusMatrixProgressHtml(metrics)}</button></header>${collapsed ? '' : `<div class="status-matrix-group-body">${directVisible ? `<section class="status-matrix-scope direct">${statusMatrixTableHtml(directRows, group.columns || [], 'Brak punktów bezpośrednio w tej grupie.', `${key}:direct:`)}</section>` : ''}${(group.subgroups || []).map(subgroup => {
     const subgroupRows = rows.filter(item => Number(item.status_subgroup_id) === Number(subgroup.id)); const subKey = `${keyPrefix}subgroup:${subgroup.id}`; const subCollapsed = state.collapsedStatusGroups.has(subKey); const subMetrics = statusMatrixProgress(subgroupRows, subgroup.columns || []);
-    return `<section class="status-matrix-scope subgroup"><header><button type="button" data-status-matrix-toggle="${subKey}" aria-expanded="${!subCollapsed}"><span>${subCollapsed ? '▸' : '▾'}</span><span><b>${escapeHtml(subgroup.name)}</b>${subgroup.description ? `<small>${escapeHtml(subgroup.description)}</small>` : ''}</span>${statusMatrixProgressHtml(subMetrics)}</button></header>${subCollapsed ? '' : statusMatrixTableHtml(subgroupRows, subgroup.columns || [], 'Brak punktów w tej podgrupie.', `${subKey}:`)}</section>`;
+    if (!subgroupRows.length && !state.statusShowEmptyGroups) return '';
+    return `<section class="status-matrix-scope subgroup" data-status-matrix-subgroup="${subgroup.id}"><header><button type="button" data-status-matrix-toggle="${subKey}" aria-expanded="${!subCollapsed}"><span>${subCollapsed ? '▸' : '▾'}</span><span><b>${escapeHtml(subgroup.name)}</b>${subgroup.description ? `<small>${escapeHtml(subgroup.description)}</small>` : ''}</span>${statusMatrixProgressHtml(subMetrics)}</button></header>${subCollapsed ? '' : statusMatrixTableHtml(subgroupRows, subgroup.columns || [], 'Brak punktów w tej podgrupie.', `${subKey}:`)}</section>`;
   }).join('')}</div>`}</section>`;
 }
 

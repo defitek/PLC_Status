@@ -1573,6 +1573,81 @@ test('konfigurator importuje grupy statusu z tekstu z tabulatorami', async ({ pa
   await expectViewportContained(page);
 });
 
+test('Status ukrywa puste sekcje i grupuje wybór kolumn bez zamykania listy', async ({ page }, testInfo) => {
+  const fixture = await page.evaluate(async suffix => {
+    const request = async (path, body) => {
+      const response = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error);
+      return result;
+    };
+    const controller = (await request('/api/controllers'))[0];
+    const group = await request('/api/status-groups', { name: `Widok statusu ${suffix}` });
+    const empty = await request('/api/status-groups', { name: `Pusta sekcja ${suffix}` });
+    const text = await request(`/api/status-groups/${group.id}/columns`, { name: 'Nazwa urządzenia', column_role: 'basic', field_type: 'text' });
+    const check = await request(`/api/status-groups/${group.id}/columns`, { name: 'Sprawdzenie', column_role: 'subpoint', field_type: 'status', include_in_progress: 1 });
+    const usedSubgroup = await request(`/api/status-groups/${group.id}/subgroups`, { name: 'Z punktami' });
+    const emptySubgroup = await request(`/api/status-groups/${group.id}/subgroups`, { name: 'Bez punktów' });
+    const base = { hierarchy_target: `controller:${controller.code}`, status_group_id: group.id, matrix_values: { [text.id]: `Punkt ${suffix}`, [check.id]: 'Ready to test' } };
+    await request('/api/status', base);
+    await request('/api/status', { ...base, status_subgroup_id: usedSubgroup.id });
+    return { group, empty, text, check, usedSubgroup, emptySubgroup, query: `Punkt ${suffix}` };
+  }, `${testInfo.project.name}-${Date.now()}`);
+  await page.reload(); await openView(page, 'status');
+  const group = page.locator(`[data-status-matrix-group="${fixture.group.id}"]`);
+  const empty = page.locator(`[data-status-matrix-group="${fixture.empty.id}"]`);
+  const emptySubgroup = page.locator(`[data-status-matrix-subgroup="${fixture.emptySubgroup.id}"]`);
+  await expect(page.locator('#status-show-empty')).toHaveAttribute('aria-pressed', 'false');
+  await expect(group).toBeVisible();
+  await expect(empty).toHaveCount(0);
+  await expect(emptySubgroup).toHaveCount(0);
+  await expect(group.locator(':scope > header .matrix-progress')).toBeVisible();
+  await expect(page.locator(`[data-status-matrix-subgroup="${fixture.usedSubgroup.id}"]`)).toBeVisible();
+  await expect(page.locator('.status-main-toolbar #bulk-status-open')).toBeVisible();
+  await expect(page.locator('.status-main-toolbar [data-module-primary-action]')).toBeVisible();
+  await expect(page.locator('.status-table-view-tools #status-group-functional')).toBeVisible();
+  await page.locator('#status-show-empty').click();
+  await expect(empty).toBeVisible();
+  await expect(emptySubgroup).toBeVisible();
+  await expect(empty.locator('.matrix-progress')).toHaveCount(0);
+  await expect(emptySubgroup.locator('.matrix-progress')).toHaveCount(0);
+  await page.locator('#status-show-empty').click();
+  await page.locator('#status-matrix-search').fill(fixture.query);
+  await expect(group).toBeVisible();
+  await expect(page.locator('[data-status-matrix-group]')).toHaveCount(1);
+  await page.locator('#status-matrix-search').fill('NIEISTNIEJĄCY-PUNKT-001');
+  await expect(page.locator('[data-status-matrix-group]')).toHaveCount(0);
+  await expect(page.locator('#status-matrix-content')).toContainText('Brak punktów');
+  await page.locator('#status-matrix-search').fill(fixture.query);
+  const picker = page.locator('#status-panel .column-picker');
+  await picker.locator(':scope > summary').click();
+  const pickerGroup = picker.locator('.column-picker-group').filter({ has: page.locator('summary > span', { hasText: fixture.group.name }) });
+  await expect(pickerGroup).not.toHaveAttribute('open', '');
+  await pickerGroup.locator(':scope > summary').click();
+  await expect(pickerGroup.locator('[data-column-toggle]')).toHaveCount(2, { timeout: 8000 });
+  const textToggle = pickerGroup.locator(`[data-column-toggle="matrix_${fixture.text.id}"]`);
+  await textToggle.uncheck();
+  await expect(picker).toHaveAttribute('open', '');
+  await expect(pickerGroup).toHaveAttribute('open', '');
+  await expect(pickerGroup.locator('[data-column-group-count]')).toHaveText('1/2');
+  await expect(group.locator(`th[data-status-column-key="column:${fixture.text.id}"]`)).toHaveCount(0);
+  await pickerGroup.locator('[data-column-group-all]').click();
+  await expect(pickerGroup.locator('[data-column-group-count]')).toHaveText('2/2');
+  await expect(picker).toHaveAttribute('open', '');
+  const keys = await picker.locator('[data-column-toggle]').evaluateAll(inputs => inputs.map(input => input.dataset.columnToggle));
+  expect(new Set(keys).size).toBe(keys.length); // Subgroups inherit columns without duplicate options.
+  await expectViewportContained(page);
+  await picker.locator(':scope > summary').click();
+  await page.locator('#status-group-functional').click();
+  await page.locator('#action-fields [name="mode"]').selectOption('global');
+  await page.locator('#action-submit').click();
+  await expect(empty).toHaveCount(0);
+  await page.locator('#status-show-empty').click();
+  await expect(empty).toBeVisible();
+  await expect(empty.locator('.matrix-progress')).toHaveCount(0);
+  await expectViewportContained(page);
+});
+
 test('Status przełącza globalne i wewnętrzne grupowanie funkcyjne', async ({ page }) => {
   await openView(page, 'status');
   await page.locator('#status-group-functional').click();

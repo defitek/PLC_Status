@@ -174,23 +174,60 @@ export function createTableTools(dependencies) {
   function columnVisibilityControl(module, columns) {
     const hidden = state.hiddenColumns[module] || new Set();
     const visible = columns.filter(column => !hidden.has(column.key)).length;
-    return `<details class="multi-user-select column-picker"><summary>Kolumny · ${visible}/${columns.length}</summary><div><div class="column-picker-actions"><button type="button" class="filter-select-all" data-column-select-all>Zaznacz wszystko</button><button type="button" class="filter-clear" data-column-clear>Wyczyść</button></div>${columns.map(column => `<label><input type="checkbox" data-column-toggle="${column.key}" ${hidden.has(column.key) ? '' : 'checked'}><span>${escapeHtml(column.label)}</span></label>`).join('')}</div></details>`;
+    const option = column => `<label><input type="checkbox" data-column-toggle="${escapeHtml(column.key)}" ${hidden.has(column.key) ? '' : 'checked'}><span>${escapeHtml(column.label)}</span></label>`;
+    const grouped = columns.some(column => column.group);
+    let options = columns.map(option).join('');
+    if (grouped) {
+      const groups = new Map();
+      for (const column of columns) {
+        const key = column.group?.key || 'common';
+        if (!groups.has(key)) groups.set(key, { label: column.group?.label || 'Wspólne', columns: [] });
+        groups.get(key).columns.push(column);
+      }
+      options = [...groups.values()].map(group => {
+        const sections = new Map();
+        for (const column of group.columns) {
+          const section = column.section || '';
+          if (!sections.has(section)) sections.set(section, []);
+          sections.get(section).push(column);
+        }
+        return `<details class="column-picker-group"><summary><span>${escapeHtml(group.label)}</span><small data-column-group-count>${group.columns.filter(column => !hidden.has(column.key)).length}/${group.columns.length}</small></summary><div><div class="column-picker-group-actions"><button type="button" class="filter-select-all" data-column-group-all>Zaznacz grupę</button><button type="button" class="filter-clear" data-column-group-clear>Ukryj grupę</button></div>${[...sections.entries()].map(([section, items]) => `${section ? `<h5>${escapeHtml(section)}</h5>` : ''}${items.map(option).join('')}`).join('')}</div></details>`;
+      }).join('');
+    }
+    return `<details class="multi-user-select column-picker ${grouped ? 'column-picker-grouped' : ''}" ${grouped ? 'data-dropdown-width="360"' : ''}><summary>Kolumny · ${visible}/${columns.length}</summary><div><div class="column-picker-actions"><button type="button" class="filter-select-all" data-column-select-all>Zaznacz wszystko</button><button type="button" class="filter-clear" data-column-clear>Wyczyść</button></div>${options}</div></details>`;
+  }
+
+  function syncColumnPicker(picker, module) {
+    const hidden = state.hiddenColumns[module] || new Set();
+    const inputs = [...picker.querySelectorAll('[data-column-toggle]')];
+    inputs.forEach(input => { input.checked = !hidden.has(input.dataset.columnToggle); });
+    picker.querySelector(':scope > summary').textContent = `Kolumny · ${inputs.filter(input => input.checked).length}/${inputs.length}`;
+    picker.querySelectorAll('.column-picker-group').forEach(group => {
+      const options = [...group.querySelectorAll('[data-column-toggle]')];
+      group.querySelector('[data-column-group-count]').textContent = `${options.filter(input => input.checked).length}/${options.length}`;
+    });
   }
 
   function bindColumnVisibility(root, module, columns, redraw) {
     const allowedKeys = new Set(columns.map(column => column.key));
     state.hiddenColumns[module] = new Set([...(state.hiddenColumns[module] || [])].filter(key => allowedKeys.has(key)));
-    const syncPicker = picker => {
-      const hidden = state.hiddenColumns[module] || new Set();
-      const inputs = [...picker.querySelectorAll('[data-column-toggle]')];
-      inputs.forEach(input => { input.checked = !hidden.has(input.dataset.columnToggle); });
-      picker.querySelector('summary').textContent = `Kolumny · ${inputs.filter(input => input.checked).length}/${inputs.length}`;
-    };
+    const syncPicker = picker => syncColumnPicker(picker, module);
     $$(`${root} [data-column-select-all]`).forEach(button => button.addEventListener('click', event => {
       event.preventDefault(); state.hiddenColumns[module] = new Set(); syncPicker(button.closest('.column-picker')); redraw();
     }));
     $$(`${root} [data-column-clear]`).forEach(button => button.addEventListener('click', event => {
       event.preventDefault(); state.hiddenColumns[module] = new Set(columns.slice(1).map(column => column.key)); syncPicker(button.closest('.column-picker')); redraw();
+    }));
+    $$(`${root} [data-column-group-all], ${root} [data-column-group-clear]`).forEach(button => button.addEventListener('click', event => {
+      event.preventDefault();
+      const hidden = new Set(state.hiddenColumns[module]);
+      button.closest('.column-picker-group').querySelectorAll('[data-column-toggle]').forEach(input => {
+        if (button.hasAttribute('data-column-group-all')) hidden.delete(input.dataset.columnToggle);
+        else hidden.add(input.dataset.columnToggle);
+      });
+      if (hidden.size >= columns.length) return toast('Co najmniej jedna kolumna musi pozostać widoczna.', true);
+      state.hiddenColumns[module] = hidden;
+      syncPicker(button.closest('.column-picker')); redraw();
     }));
     $$(`${root} [data-column-toggle]`).forEach(input => input.addEventListener('change', () => {
       const hidden = state.hiddenColumns[module] || new Set();
@@ -218,6 +255,8 @@ export function createTableTools(dependencies) {
       search: module === 'tasks' ? ($('#task-search')?.value || '') : module === 'status' ? ($('#status-matrix-search')?.value || '') : '',
       status_function_group: module === 'status' ? ($('#status-function-group-filter')?.value || '') : undefined,
       status_group_by_function: module === 'status' ? state.statusGroupByFunction : undefined,
+      status_function_grouping_mode: module === 'status' ? state.statusFunctionGroupingMode : undefined,
+      status_show_empty_groups: module === 'status' ? state.statusShowEmptyGroups : undefined,
       hidden_columns: state.hiddenColumns[module] ? [...state.hiddenColumns[module]] : [],
       text: {}, filters: {}
     };
@@ -244,15 +283,23 @@ export function createTableTools(dependencies) {
       state.hiddenColumns[module] = new Set((config.hidden_columns || []).filter(key => !available.size || available.has(key)));
     }
     $$(`${root} [data-column-toggle]`).forEach(input => { input.checked = !state.hiddenColumns[module]?.has(input.dataset.columnToggle); });
-    $$(`${root} .column-picker`).forEach(picker => { const inputs = [...picker.querySelectorAll('[data-column-toggle]')]; picker.querySelector('summary').textContent = `Kolumny · ${inputs.filter(input => input.checked).length}/${inputs.length}`; });
+    $$(`${root} .column-picker`).forEach(picker => syncColumnPicker(picker, module));
     if (module === 'tasks' && $('#task-search')) $('#task-search').value = config.search || '';
     if (module === 'status' && $('#status-matrix-search')) {
       $('#status-matrix-search').value = config.search || ''; state.statusMatrixQuery = config.search || '';
       state.statusFunctionGroupFilter = config.status_function_group || '';
       if ($('#status-function-group-filter')) $('#status-function-group-filter').value = state.statusFunctionGroupFilter;
       state.statusGroupByFunction = Boolean(config.status_group_by_function);
-      $('#status-group-functional')?.classList.toggle('active-toggle', state.statusGroupByFunction);
-      $('#status-group-functional')?.setAttribute('aria-pressed', String(state.statusGroupByFunction));
+      state.statusFunctionGroupingMode = ['global', 'within'].includes(config.status_function_grouping_mode) ? config.status_function_grouping_mode : state.statusGroupByFunction ? 'within' : '';
+      const grouping = $('#status-group-functional');
+      if (grouping) {
+        grouping.classList.toggle('active-toggle', Boolean(state.statusFunctionGroupingMode));
+        grouping.setAttribute('aria-pressed', String(Boolean(state.statusFunctionGroupingMode)));
+        grouping.textContent = { global: 'Grupowanie: globalne', within: 'Grupowanie: wewnątrz grup' }[state.statusFunctionGroupingMode] || 'Grupuj wg grupy funkcyjnej';
+      }
+      state.statusShowEmptyGroups = Boolean(config.status_show_empty_groups);
+      $('#status-show-empty')?.classList.toggle('active-toggle', state.statusShowEmptyGroups);
+      $('#status-show-empty')?.setAttribute('aria-pressed', String(state.statusShowEmptyGroups));
     }
     $$(selector('[data-filter-text]')).forEach(input => { input.value = config.text?.[input.dataset.filterText] || ''; });
     $$(selector('[data-filter-kind][data-filter-key]')).forEach(widget => {

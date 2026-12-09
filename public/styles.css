@@ -517,7 +517,6 @@ dialog::backdrop { background:#101827a3; }
 
 /* Configurable status matrices */
 .status-matrix-panel { overflow:hidden; }
-.status-table-view-tools { display:flex; gap:8px; align-items:center; justify-content:flex-end; flex-wrap:wrap; }.status-table-view-tools .status-symbol-legend { padding:2px 4px; background:transparent; }.status-table-view-tools .column-picker { margin-right:auto; }
 .status-symbol-legend { display:flex; gap:6px 14px; align-items:center; flex-wrap:wrap; padding:7px 10px; color:var(--muted); background:var(--panel-alt); }
 .status-symbol-legend>b { color:var(--text); font-size:9px; text-transform:uppercase; letter-spacing:.06em; }
 .status-symbol-legend>span { display:grid; grid-template-columns:24px minmax(0,auto); gap:5px; align-items:center; }
@@ -671,7 +670,7 @@ dialog::backdrop { background:#101827a3; }
 .planner-table td { width:88px; height:46px; padding:2px; }.planner-table tbody th { padding:4px 6px; font-size:10px; }.plan-chip { margin-bottom:2px; padding:2px 3px; font-size:8px; }.workload { right:2px; bottom:2px; padding:1px 3px; font-size:7px; }.planner-scroll { max-height:calc(100vh - 235px); }
 .history-entry { grid-template-columns:25px minmax(0,1fr) auto; gap:7px; padding:6px 9px; }.history-icon { width:23px; height:23px; border-radius:5px; font-size:9px; }.history-entry header span,.history-entry p { font-size:8px; }
 .config-window { max-height:350px; }
-.multi-user-select { overflow:hidden; background:var(--input); border:1px solid var(--line); border-radius:7px; }.multi-user-select summary { padding:8px 10px; overflow:hidden; cursor:pointer; font-size:10px; font-weight:650; list-style-position:inside; text-overflow:ellipsis; white-space:nowrap; }.multi-user-select[open] summary { color:var(--blue); background:var(--blue-soft); border-bottom:1px solid var(--line); }.multi-user-select .mentions { max-height:190px; padding:8px; overflow:auto; background:var(--surface); }
+.multi-user-select { overflow:hidden; background:var(--input); border:1px solid var(--line); border-radius:7px; }.multi-user-select>summary { padding:8px 10px; overflow:hidden; cursor:pointer; font-size:10px; font-weight:650; list-style-position:inside; text-overflow:ellipsis; white-space:nowrap; }.multi-user-select[open]>summary { color:var(--blue); background:var(--blue-soft); border-bottom:1px solid var(--line); }.multi-user-select .mentions { max-height:190px; padding:8px; overflow:auto; background:var(--surface); }
 
 /* Denser hierarchy, readable audit trails and grouped pickers */
 .compact-kpis { grid-template-columns:repeat(4,minmax(0,1fr)); }
