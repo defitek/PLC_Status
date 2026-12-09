@@ -507,17 +507,6 @@ async function handleProjectApi(request, response, url, user) {
   }
   if (method === 'PATCH' && path === '/api/status/batch') return json(response, 200, repository.batchUpdateStatus(await readJson(request), user));
   if (method === 'POST' && path === '/api/status/bulk-create') return json(response, 201, repository.bulkCreateStatus(await readJson(request), user));
-  if (path === '/api/status-templates' && method === 'POST') { requireRole(user,'moderator'); return json(response,201,repository.createStatusTemplate(await readJson(request))); }
-  const templateSync = path.match(/^\/api\/status-templates\/(\d+)\/sync$/);
-  if(templateSync && method === 'POST') { requireRole(user,'moderator');return json(response,200,repository.syncStatusTemplateSource(Number(templateSync[1]),await readJson(request))); }
-  const statusTemplateMatch = path.match(/^\/api\/status-templates\/(\d+)(\/compare)?$/);
-  if (statusTemplateMatch) {
-    requireRole(user,'moderator');
-    if(method === 'GET' && statusTemplateMatch[2]) return json(response,200,repository.compareStatusTemplate(Number(statusTemplateMatch[1])));
-    if(method === 'PATCH' && !statusTemplateMatch[2]) return json(response,200,repository.renameStatusTemplate(Number(statusTemplateMatch[1]),await readJson(request)));
-  }
-  if(path === '/api/status-template-assignments/preview' && method === 'POST') { requireRole(user,'moderator');return json(response,200,repository.previewStatusTemplateAssignment(await readJson(request))); }
-  if(path === '/api/status-template-assignments' && method === 'PUT') { requireRole(user,'moderator');return json(response,200,repository.assignStatusTemplate(await readJson(request,2_000_000),user)); }
   if (method === 'POST' && path === '/api/status-layout/import') { requireRole(user, 'moderator'); return json(response, 200, repository.importStatusLayout(await readJson(request, 2_000_000))); }
   if (method === 'POST' && path === '/api/status-layout/copy') { requireRole(user, 'moderator'); return json(response, 200, repository.copyStatusLayoutElements(await readJson(request))); }
   const statusCellMatch = path.match(/^\/api\/status\/(\d+)\/cells\/(\d+)$/);

@@ -1,4 +1,3 @@
-import { createStatusTemplateUI, resolveStatusTemplate } from './modules/status-template-ui.js?v=1.0.0';
 import { createTableTools } from './modules/table-tools.js?v=1.7.0';
 import {
   DEFAULT_STATUS_WORKFLOW_STATES,
@@ -37,11 +36,9 @@ const state = {
   sort: { status: { key: '', direction: 1 }, tasks: { key: '', direction: 1 }, points: { key: '', direction: 1 }, external: { key: 'next_followup', direction: 1 } }
 };
 
-
 const $ = selector => document.querySelector(selector);
 const $$ = selector => [...document.querySelectorAll(selector)];
 const escapeHtml = value => String(value ?? '').replace(/[&<>'"]/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', "'": '&#39;', '"': '&quot;' })[char]);
-const statusTemplateUI = createStatusTemplateUI({state,api,form:uiForm,confirm:uiConfirm,toast,reload:loadData,refresh:refreshConfigPanel,escape:escapeHtml,options:selectOptions,tree:(selected,options)=>hierarchyTargetTreeHtml(selected,{...options,allowProject:true}),bindTree:bindHierarchyTargetTrees});
 const today = () => new Date().toISOString().slice(0, 10);
 const twoWeeksAgo = () => { const value = new Date(); value.setDate(value.getDate() - 13); return value.toISOString().slice(0, 10); };
 const addDays = (value, days) => { const date = new Date(`${value}T12:00:00Z`); date.setUTCDate(date.getUTCDate() + days); return date.toISOString().slice(0, 10); };
@@ -222,7 +219,7 @@ function cachedDataRequest(key, path, maxAge = Infinity) {
 function invalidateCacheForMutation(path) {
   const pathname = String(path || '').split('?')[0];
   invalidateDataCache('notifications', 'navigationCounts', 'meetingSummaries');
-  if (/^\/api\/(?:settings|options|categories|subcategories|task-categories|task-subcategories|function-groups|status-groups|status-subgroups|status-columns|status-workflow-states|status-layout|status-templates|status-template-assignments|completion-requirements|announcement-labels|export-templates)(?:\/|$)/.test(pathname) || /^\/api\/planner\/(?:holidays|vehicles)(?:\/|$)/.test(pathname)) invalidateDataCache('config');
+  if (/^\/api\/(?:settings|options|categories|subcategories|task-categories|task-subcategories|function-groups|status-groups|status-subgroups|status-columns|status-workflow-states|status-layout|completion-requirements|announcement-labels|export-templates)(?:\/|$)/.test(pathname) || /^\/api\/planner\/(?:holidays|vehicles)(?:\/|$)/.test(pathname)) invalidateDataCache('config');
   if (/^\/api\/(?:controllers|controller-groups)(?:\/|$)/.test(pathname)) invalidateDataCache('controllers', 'controllerGroups', 'config');
   if (/^\/api\/(?:users|projects|project-memberships|project-users)(?:\/|$)/.test(pathname)) invalidateDataCache('users');
   if (/^\/api\/saved-views(?:\/|$)/.test(pathname)) invalidateDataCache('savedViews');
@@ -245,14 +242,6 @@ function statusCategories() { return state.config.categories.map(item => item.na
 function taskCategories() { return state.config.task_categories.map(item => item.name); }
 function functionGroups(controllerCode) { return (state.config.function_groups || []).filter(item => !controllerCode || item.controller === controllerCode); }
 function statusGroups() { return state.config.status_groups || []; }
-function effectiveStatusTemplate(target) { return resolveStatusTemplate(state.config,state.controllers,state.controllerGroups,target); }
-function availableStatusGroups(target, legacyGroupId = null) {
-  const effective = effectiveStatusTemplate(target);
-  const pinned = legacyGroupId ? statusGroups().find(group=>Number(group.id)===Number(legacyGroupId)) : null;
-  return statusGroups().filter(group => Number(group.template_id || 0) === Number(pinned?.template_id ?? effective.template_id));
-}
-function statusConfigGroups() { return statusGroups().filter(group=>Number(group.template_id||0)===Number(state.statusConfigTemplateId||0)); }
-function statusGroupChoiceLabel(group) { return `${group.name}${state.config.status_templates?.length>1 ? ` · ${group.template_name || 'Domyślny układ projektu'}` : ''}`; }
 function statusSubgroups(groupId) { return statusGroups().find(item => item.id === Number(groupId))?.subgroups || []; }
 function statusInheritanceValue(item, subgroup = false) {
   if (item?.inherit_from_subgroup_id) return `subgroup:${item.inherit_from_subgroup_id}`;
@@ -263,7 +252,7 @@ function statusInheritanceOptions(targetGroupId = null, targetSubgroupId = null,
   const result = subgroup
     ? [{ value: 'parent', label: 'Automatycznie z grupy nadrzędnej (gdy brak własnych kolumn)' }, { value: 'own', label: 'Własny układ kolumn' }]
     : [{ value: 'own', label: 'Własny układ kolumn' }];
-  statusGroups().filter(group => Number(group.template_id||0) === Number(statusGroups().find(item=>Number(item.id)===Number(targetGroupId))?.template_id ?? state.statusConfigTemplateId ?? 0)).forEach(group => {
+  statusGroups().forEach(group => {
     if (!(Number(group.id) === Number(targetGroupId) && !subgroup)) result.push({ value: `group:${group.id}`, label: `Dziedzicz: ${group.name}` });
     (group.subgroups || []).forEach(item => {
       if (Number(item.id) !== Number(targetSubgroupId)) result.push({ value: `subgroup:${item.id}`, label: `Dziedzicz: ${group.name} → ${item.name}` });
@@ -5152,7 +5141,7 @@ function drawDependencyQueue(type, rows, targetSelector) {
 function renderStatus() {
   const d = state.dashboard;
   if (state.statusMode !== 'list') state.statusMode = 'list';
-  const visibilityColumns = [...statusGroups().flatMap(group => [...(group.columns || []).map(column => ({ key: `matrix_${column.id}`, label: `${statusGroupChoiceLabel(group)} · ${column.name}` })), ...(group.subgroups || []).flatMap(subgroup => (subgroup.columns || []).map(column => ({ key: `matrix_${column.id}`, label: `${statusGroupChoiceLabel(group)} / ${subgroup.name} · ${column.name}` }))) ]), { key: 'progress_updated', label: 'Ostatnia aktualizacja' }];
+  const visibilityColumns = [...statusGroups().flatMap(group => [...(group.columns || []).map(column => ({ key: `matrix_${column.id}`, label: `${group.name} · ${column.name}` })), ...(group.subgroups || []).flatMap(subgroup => (subgroup.columns || []).map(column => ({ key: `matrix_${column.id}`, label: `${group.name} / ${subgroup.name} · ${column.name}` }))) ]), { key: 'progress_updated', label: 'Ostatnia aktualizacja' }];
   state.statusColumns = visibilityColumns;
   const functionGroupsInStatus = [...new Map(state.status.filter(item => item.function_group_id).map(item => [Number(item.function_group_id), { id: Number(item.function_group_id), name: item.function_group_name || `Grupa ${item.function_group_id}` }])).values()].sort((a, b) => a.name.localeCompare(b.name, 'pl', { numeric: true }));
   if (state.statusFunctionGroupFilter && !functionGroupsInStatus.some(item => Number(item.id) === Number(state.statusFunctionGroupFilter))) state.statusFunctionGroupFilter = '';
@@ -5195,10 +5184,8 @@ function drawStatusRows() {
   state.statusColumnResizeCleanup?.();
   const query = String(state.statusMatrixQuery || '').trim().toLocaleLowerCase('pl');
   const matches = item => (!state.statusFunctionGroupFilter || Number(item.function_group_id) === Number(state.statusFunctionGroupFilter)) && (!query || `${item.function_detail} ${item.function_group_name || ''} ${controllerLabel(item)} ${item.current_note || ''} ${Object.values(item.matrix_values || {}).join(' ')}`.toLocaleLowerCase('pl').includes(query));
+  const groups = state.config.status_groups || [];
   const matchedRows = state.status.filter(matches);
-  const targets = state.controller === 'all' ? ['all',...state.controllers.map(controller=>`controller:${controller.code}`),...state.controllerGroups.map(area=>`group:${area.id}`)] : [state.controller.startsWith('group:')?state.controller:`controller:${state.controller}`];
-  const effectiveIds = new Set(targets.map(target=>Number(effectiveStatusTemplate(target).template_id)));
-  const groups = (state.config.status_groups || []).filter(group=>effectiveIds.has(Number(group.template_id||0))||matchedRows.some(row=>Number(row.status_group_id)===Number(group.id)));
   state.statusShowControllerColumn = state.statusFunctionGroupingMode !== 'global' && new Set(matchedRows.map(item => Number(item.controller_id)).filter(Boolean)).size > 1;
   if (state.statusFunctionGroupingMode === 'global') root.innerHTML = statusFunctionalGlobalHtml(matchedRows, groups);
   else {
@@ -5388,7 +5375,7 @@ function statusMatrixGroupHtml(group, rows, keyPrefix = '') {
   const key = `${keyPrefix}group:${group.id}`; const collapsed = state.collapsedStatusGroups.has(key); const metrics = statusMatrixGroupMetrics(group, rows);
   const directRows = rows.filter(item => !item.status_subgroup_id);
   const directVisible = directRows.length || (group.columns || []).length;
-  return `<section class="status-matrix-group"><header><button type="button" data-status-matrix-toggle="${key}" aria-expanded="${!collapsed}"><span>${collapsed ? '▸' : '▾'}</span><span><b class="matrix-group-title">${escapeHtml(group.name)}</b>${state.config.status_templates?.length>1?`<small class="status-template-badge">Szablon: ${escapeHtml(group.template_name)}</small>`:''}${group.description ? `<small>${escapeHtml(group.description)}</small>` : ''}</span>${statusMatrixProgressHtml(metrics)}</button></header>${collapsed ? '' : `<div class="status-matrix-group-body">${directVisible ? `<section class="status-matrix-scope direct">${statusMatrixTableHtml(directRows, group.columns || [], 'Brak punktów bezpośrednio w tej grupie.', `${key}:direct:`)}</section>` : ''}${(group.subgroups || []).map(subgroup => {
+  return `<section class="status-matrix-group"><header><button type="button" data-status-matrix-toggle="${key}" aria-expanded="${!collapsed}"><span>${collapsed ? '▸' : '▾'}</span><span><b class="matrix-group-title">${escapeHtml(group.name)}</b>${group.description ? `<small>${escapeHtml(group.description)}</small>` : ''}</span>${statusMatrixProgressHtml(metrics)}</button></header>${collapsed ? '' : `<div class="status-matrix-group-body">${directVisible ? `<section class="status-matrix-scope direct">${statusMatrixTableHtml(directRows, group.columns || [], 'Brak punktów bezpośrednio w tej grupie.', `${key}:direct:`)}</section>` : ''}${(group.subgroups || []).map(subgroup => {
     const subgroupRows = rows.filter(item => Number(item.status_subgroup_id) === Number(subgroup.id)); const subKey = `${keyPrefix}subgroup:${subgroup.id}`; const subCollapsed = state.collapsedStatusGroups.has(subKey); const subMetrics = statusMatrixProgress(subgroupRows, subgroup.columns || []);
     return `<section class="status-matrix-scope subgroup"><header><button type="button" data-status-matrix-toggle="${subKey}" aria-expanded="${!subCollapsed}"><span>${subCollapsed ? '▸' : '▾'}</span><span><b>${escapeHtml(subgroup.name)}</b>${subgroup.description ? `<small>${escapeHtml(subgroup.description)}</small>` : ''}</span>${statusMatrixProgressHtml(subMetrics)}</button></header>${subCollapsed ? '' : statusMatrixTableHtml(subgroupRows, subgroup.columns || [], 'Brak punktów w tej podgrupie.', `${subKey}:`)}</section>`;
   }).join('')}</div>`}</section>`;
@@ -5535,9 +5522,9 @@ function setBulkStatusMode(mode) {
 
 function openBulkStatus() {
   const hierarchyTarget = defaultValue('hierarchy_target');
-  const statusGroup = availableStatusGroups(hierarchyTarget)[0];
+  const statusGroup = statusGroups()[0];
   $('#bulk-status-fields').innerHTML = `<div class="field full hierarchy-target-field required-field"><label>Zakres w hierarchii projektu *</label>${hierarchyTargetTreeHtml(hierarchyTarget, { inputId: 'bulk-status-hierarchy-target' })}</div>
-    <label class="field required-field"><span>Grupa statusu *</span><select name="status_group_id" id="bulk-status-matrix-group" required>${selectOptions(availableStatusGroups(hierarchyTarget).map(item => ({ value: item.id, label: statusGroupChoiceLabel(item) })), statusGroup?.id || '', 'Wybierz grupę')}</select></label>
+    <label class="field required-field"><span>Grupa statusu *</span><select name="status_group_id" id="bulk-status-matrix-group" required>${selectOptions(statusGroups().map(item => ({ value: item.id, label: item.name })), statusGroup?.id || '', 'Wybierz grupę')}</select></label>
     <label class="field"><span>Podgrupa</span><select name="status_subgroup_id" id="bulk-status-matrix-subgroup">${selectOptions((statusGroup?.subgroups || []).map(item => ({ value: item.id, label: item.name })), '', 'Bezpośrednio w grupie')}</select></label>
     <label class="field"><span>Krytyczność</span><select name="criticality">${selectOptions(PRIORITY_DEFINITIONS, 'Medium', '')}</select></label>
     <label class="field"><span>Status początkowy</span><select name="status">${selectOptions(statusWorkflowOptions(), 'Never checked', '')}</select></label>
@@ -5545,7 +5532,6 @@ function openBulkStatus() {
   bindHierarchyTargetTrees($('#bulk-status-fields'));
   $('#bulk-status-matrix-group').addEventListener('change', event => { $('#bulk-status-matrix-subgroup').innerHTML = selectOptions(statusSubgroups(event.target.value).map(item => ({ value: item.id, label: item.name })), '', 'Bezpośrednio w grupie'); renderBulkStatusInput(); });
   $('#bulk-status-matrix-subgroup').addEventListener('change', () => renderBulkStatusInput());
-  $('#bulk-status-hierarchy-target').addEventListener('change',event=>{const choices=availableStatusGroups(event.target.value);$('#bulk-status-matrix-group').innerHTML=selectOptions(choices.map(group=>({value:group.id,label:statusGroupChoiceLabel(group)})),choices[0]?.id||'','Wybierz grupę');$('#bulk-status-matrix-group').dispatchEvent(new Event('change'));});
   $$('#bulk-status-mode-switch button').forEach(button => button.addEventListener('click', () => setBulkStatusMode(button.dataset.mode)));
   $('#bulk-status-add-row').addEventListener('click', () => { appendBulkStatusTableRow(); $('#bulk-status-table-body tr:last-child input')?.focus(); });
   renderBulkStatusInput();
@@ -6041,9 +6027,7 @@ function functionGroupConfig(admin) {
 }
 
 function statusMatrixConfig(canEdit) {
-  if(!(state.config.status_templates||[{id:0}]).some(template=>Number(template.id)===Number(state.statusConfigTemplateId||0)))state.statusConfigTemplateId=0;
-  const groups = statusConfigGroups();
-  if (state.statusTemplateView === 'assignments') return statusTemplateUI.html();
+  const groups = statusGroups();
   const columnRows = (group, subgroup) => {
     const scope = subgroup || group;
     const inherited = Boolean(scope.inheritance);
@@ -6053,8 +6037,7 @@ function statusMatrixConfig(canEdit) {
     const basic = columns.filter(column => statusColumnRole(column) === 'basic');
     const subpoints = columns.filter(column => statusColumnRole(column) === 'subpoint');
     const note = inherited ? `<p class="status-inheritance-note">Dziedziczony układ: <b>${escapeHtml(scope.inheritance.label || 'grupa nadrzędna')}</b>${scope.inheritance.implicit ? ' · automatycznie, ponieważ podgrupa nie ma własnych kolumn' : ''}</p>` : '';
-    const archived = (scope.archived_columns || []).map(column=>`<div class="status-archived-column"><span>${escapeHtml(column.name)}</span><button type="button" class="mini restore-status-column" data-id="${column.id}" data-group="${group.id}" data-subgroup="${subgroup?.id||''}">Przywróć pole</button></div>`).join('');
-    return `${note}<div class="status-column-kinds"><section><h5>Kolumny podstawowe</h5>${basic.length ? rows(basic) : '<div class="empty compact-empty">Brak kolumn opisowych.</div>'}</section><section><h5>Podpunkty statusowe</h5>${subpoints.length ? rows(subpoints) : '<div class="empty compact-empty">Brak podpunktów do weryfikacji.</div>'}</section></div>${archived?`<details class="status-archived-fields"><summary>Wycofane pola (${scope.archived_columns.length})</summary>${archived}</details>`:''}`;
+    return `${note}<div class="status-column-kinds"><section><h5>Kolumny podstawowe</h5>${basic.length ? rows(basic) : '<div class="empty compact-empty">Brak kolumn opisowych.</div>'}</section><section><h5>Podpunkty statusowe</h5>${subpoints.length ? rows(subpoints) : '<div class="empty compact-empty">Brak podpunktów do weryfikacji.</div>'}</section></div>`;
   };
   const addColumnButtons = (groupId, subgroupId = '', scope = null) => scope?.inheritance && !scope.inheritance.implicit ? '' : `<button class="mini add-status-column" data-column-role="basic" data-group="${groupId}" data-subgroup="${subgroupId}">+ Kolumna podstawowa</button><button class="mini add-status-column" data-column-role="subpoint" data-group="${groupId}" data-subgroup="${subgroupId}">+ Podpunkt statusowy</button>`;
   const layoutActions = canEdit ? '<div class="status-layout-actions"><div class="status-layout-action-group" role="group" aria-label="Import i eksport"><span>Import / eksport</span><button type="button" class="mini" id="status-layout-text-import">Importuj TXT</button><button type="button" class="mini" id="status-layout-text-export">Eksportuj TXT</button><label class="mini button-file">Importuj JSON<input type="file" id="status-layout-import" accept="application/json,.json"></label><button type="button" class="mini" id="status-layout-export">Eksportuj JSON</button></div><div class="status-layout-action-group" role="group" aria-label="Modyfikacja tabel"><span>Edycja tabel</span><button class="secondary" id="new-status-group">+ Dodaj grupę</button><button class="secondary" id="status-states-open">Stany punktów statusowych</button></div></div>' : '';
@@ -6063,7 +6046,7 @@ function statusMatrixConfig(canEdit) {
     const subgroups = (group.subgroups || []).map((subgroup, subgroupIndex, siblings) => `<section class="status-config-subgroup"><header>${canEdit ? orderControls('status_subgroups', siblings, subgroupIndex) : ''}<span><b>${escapeHtml(subgroup.name)}</b>${subgroup.description ? `<small>${escapeHtml(subgroup.description)}</small>` : ''}</span>${canEdit ? `<button class="mini edit-status-subgroup" data-group="${group.id}" data-id="${subgroup.id}">Edytuj</button>${addColumnButtons(group.id, subgroup.id, subgroup)}<button class="mini danger-outline delete-status-subgroup" data-group="${group.id}" data-id="${subgroup.id}">Usuń</button>` : ''}</header>${columnRows(group, subgroup)}</section>`).join('') || '<div class="empty compact-empty">Ta grupa nie ma podgrup. Punkty mogą znajdować się bezpośrednio w grupie.</div>';
     return `<article class="status-config-group" data-status-config-group="${group.id}"><header>${canEdit ? orderControls('status_groups', groups, groupIndex) : ''}<button type="button" class="mini status-config-group-toggle" data-id="${group.id}" aria-expanded="${!collapsed}" title="${collapsed ? 'Rozwiń grupę' : 'Zwiń grupę'}">${collapsed ? '▸' : '▾'}</button><span><b class="status-config-group-title">${escapeHtml(group.name)}</b>${group.description ? `<small>${escapeHtml(group.description)}</small>` : ''}</span>${canEdit ? `<button class="mini edit-status-group" data-id="${group.id}">Edytuj</button><button class="mini copy-status-layout" data-group="${group.id}">Kopiuj</button><button class="mini add-status-subgroup" data-group="${group.id}">+ Podgrupa</button>${addColumnButtons(group.id, '', group)}<button class="mini danger-outline delete-status-group" data-id="${group.id}">Usuń</button>` : ''}</header><div class="status-config-group-body ${collapsed ? 'hidden' : ''}"><section class="status-config-direct"><h4>Punkty bezpośrednio w grupie</h4>${columnRows(group, null)}</section><div class="status-config-subgroups">${subgroups}</div></div></article>`;
   }).join('');
-  return `${statusTemplateUI.html()}<section class="config-panel-body status-matrix-config"><header class="status-config-intro"><div><h3>Układ tabel statusowych</h3><p class="sub">Kolumny podstawowe opisują element, np. typ i nazwę urządzenia. Grupa lub podgrupa może korzystać z układu innej sekcji. Podgrupa bez własnych kolumn automatycznie korzysta z układu grupy nadrzędnej.</p></div>${layoutActions}</header>${groupCards || '<div class="empty">Nie skonfigurowano jeszcze tabel statusowych.</div>'}</section>`;
+  return `<section class="config-panel-body status-matrix-config"><header class="status-config-intro"><div><h3>Układ tabel statusowych</h3><p class="sub">Kolumny podstawowe opisują element, np. typ i nazwę urządzenia. Grupa lub podgrupa może korzystać z układu innej sekcji. Podgrupa bez własnych kolumn automatycznie korzysta z układu grupy nadrzędnej.</p></div>${layoutActions}</header>${groupCards || '<div class="empty">Nie skonfigurowano jeszcze tabel statusowych.</div>'}</section>`;
 }
 
 function statusLayoutTreeHtml(groups) {
@@ -6117,7 +6100,7 @@ async function chooseStatusLayout(groups, mode) {
   if (!groups.length) return toast('Brak grup statusowych do wybrania', true), null;
   const formPromise = uiForm({
     title: mode === 'export' ? 'Wybierz zakres eksportu' : 'Wybierz zakres importu',
-    description: `Szablon ${mode==='export'?'źródłowy':'docelowy'}: ${(state.config.status_templates||[]).find(template=>Number(template.id)===Number(state.statusConfigTemplateId||0))?.name||'Domyślny układ projektu'}. Wybierz grupy i podgrupy. Import aktualizuje elementy o zgodnych nazwach tylko w tym szablonie i nie zmienia przypisań hierarchii.`,
+    description: 'Wybierz gałęzie układu od góry do dołu. Podgrupa zawsze dołącza swoją grupę nadrzędną.',
     submitLabel: mode === 'export' ? 'Eksportuj wybrane' : 'Importuj wybrane',
     fields: [{ type: 'html', html: statusLayoutTreeHtml(groups), full: true }]
   });
@@ -6129,10 +6112,10 @@ async function chooseStatusLayout(groups, mode) {
   return selected;
 }
 
-function statusLayoutPayload(groups = statusConfigGroups()) {
+function statusLayoutPayload(groups = statusGroups()) {
   const column = item => ({ name: item.name, description: item.description || '', column_role: statusColumnRole(item), field_type: item.field_type, include_in_progress: Number(item.include_in_progress || 0) });
   return {
-    format: 'plc-status-layout', version: 1, exported_at: new Date().toISOString(), template: {name:(state.config.status_templates||[]).find(template=>Number(template.id)===Number(state.statusConfigTemplateId||0))?.name||'Domyślny układ projektu', inheritance:'materialized'},
+    format: 'plc-status-layout', version: 1, exported_at: new Date().toISOString(),
     groups: groups.map(group => ({
       name: group.name, description: group.description || '', columns: (group.columns || []).map(column),
       subgroups: (group.subgroups || []).map(subgroup => ({ name: subgroup.name, description: subgroup.description || '', columns: (subgroup.columns || []).map(column) }))
@@ -6141,12 +6124,10 @@ function statusLayoutPayload(groups = statusConfigGroups()) {
 }
 
 async function exportStatusLayout(format = 'json') {
-  const groups = await chooseStatusLayout(statusConfigGroups(), 'export');
+  const groups = await chooseStatusLayout(statusGroups(), 'export');
   if (!groups) return;
-  const templateName=(state.config.status_templates||[]).find(template=>Number(template.id)===Number(state.statusConfigTemplateId||0))?.name||'wariant';
-  const code = `${state.me.current_project?.code || 'projekt'}${Number(state.statusConfigTemplateId||0)?`-${templateName}`:''}`.replace(/[^\p{L}\p{N}._-]+/gu,'-');
+  const code = state.me.current_project?.code || 'projekt';
   if (format === 'txt') {
-    if(groups.some(group=>[...(group.columns||[]),...(group.subgroups||[]).flatMap(sub=>sub.columns||[])].some(column=>statusColumnRole(column)==='subpoint'&&column.field_type==='text')))return toast('Format TXT nie obsługuje tekstowych podpunktów. Użyj eksportu JSON, aby zachować typy pól.',true);
     const cleanCell = value => String(value || '').replace(/[\t\r\n]+/g, ' ').trim();
     const lines = [];
     const appendColumns = columns => {
@@ -6171,7 +6152,7 @@ async function importStatusLayoutFile(event) {
     if (!layout || layout.format !== 'plc-status-layout' || !Array.isArray(layout.groups)) throw new Error('Plik nie zawiera prawidłowego układu tabel statusowych');
     const groups = await chooseStatusLayout(layout.groups, 'import');
     if (!groups) return;
-    const result = await api('/api/status-layout/import', { method: 'POST', body: JSON.stringify({ ...layout, groups, template_id:Number(state.statusConfigTemplateId||0) }) });
+    const result = await api('/api/status-layout/import', { method: 'POST', body: JSON.stringify({ ...layout, groups }) });
     toast(`Zaimportowano: ${result.groups} grup, ${result.subgroups} podgrup i ${result.columns} kolumn`);
     await loadData(true);
   } catch (error) { toast(error instanceof SyntaxError ? 'Plik nie zawiera poprawnego JSON' : error.message, true); }
@@ -6241,7 +6222,7 @@ async function importStatusLayoutText() {
   const example = "Hardware\n\tDevice Type\n\tDevice Name\n\t\t+24V\tCzy urządzenie jest zasilone +24V?\tNIE\n\t\tGreen\tCzy urządzenie jest w pełni skonfigurowane?\tTAK";
   const formPromise = uiForm({
     title: 'Import konfiguracji statusu z tekstu',
-    description: `Szablon docelowy: ${(state.config.status_templates||[]).find(template=>Number(template.id)===Number(state.statusConfigTemplateId||0))?.name||'Domyślny układ projektu'}. Każda grupa zaczyna się bez tabulatora. Jeden tabulator oznacza kolumnę podstawową, a dwa — podpunkt statusowy z opisem i flagą TAK/NIE. Nagłówek podgrupy: nazwa grupy, tabulator, nazwa podgrupy. Import nie zmienia przypisań hierarchii.`,
+    description: 'Każda grupa zaczyna się bez tabulatora. Jeden tabulator oznacza kolumnę podstawową, a dwa — podpunkt statusowy z opisem i flagą TAK/NIE. Nagłówek podgrupy: nazwa grupy, tabulator, nazwa podgrupy.',
     submitLabel: 'Importuj konfigurację',
     fields: [
       { name: 'layout_text', label: 'Konfiguracja do importu', type: 'textarea', rows: 15, full: true, hint: 'Istniejące grupy i kolumny o tych samych nazwach zostaną zaktualizowane; pozostałe elementy nie zostaną usunięte.' },
@@ -6260,7 +6241,7 @@ async function importStatusLayoutText() {
   const parsed = parseStatusLayoutText(result.layout_text);
   if (parsed.errors.length) { toast(parsed.errors[0], true); return; }
   try {
-    const imported = await api('/api/status-layout/import', { method: 'POST', body: JSON.stringify({...parsed.layout,template_id:Number(state.statusConfigTemplateId||0)}) });
+    const imported = await api('/api/status-layout/import', { method: 'POST', body: JSON.stringify(parsed.layout) });
     toast(`Zaimportowano: ${imported.groups} grup i ${imported.columns} kolumn`);
     await loadData(true);
   } catch (error) { toast(error.message, true); }
@@ -6501,8 +6482,6 @@ function bindHolidayCalendar() {
 
 function bindSettings() {
   bindHolidayCalendar();
-  statusTemplateUI.bind();
-  $$('.restore-status-column').forEach(button=>button.onclick=async()=>{const group=statusGroups().find(group=>group.id===Number(button.dataset.group));const scope=Number(button.dataset.subgroup)?group?.subgroups.find(sub=>sub.id===Number(button.dataset.subgroup)):group;const column=scope?.archived_columns?.find(column=>column.id===Number(button.dataset.id));if(!column)return;try{await api(`/api/status-groups/${group.id}${Number(button.dataset.subgroup)?`/subgroups/${button.dataset.subgroup}`:''}/columns/${column.id}`,{method:'PATCH',body:JSON.stringify(column)});await loadData(true);}catch(e){toast(e.message,true);}});
   $('#status-states-open')?.addEventListener('click', () => { state.configPanel = 'status_states'; state.configScroll = 0; refreshConfigPanel(); });
   $('#status-states-back')?.addEventListener('click', () => { state.configPanel = 'status_matrix'; state.configScroll = 0; refreshConfigPanel(); });
   $('#waiting-for-open')?.addEventListener('click', () => { state.configPanel = 'waiting_for'; state.configScroll = 0; refreshConfigPanel(); });
@@ -6528,7 +6507,7 @@ function bindSettings() {
   $$('.edit-status-subgroup').forEach(button => button.addEventListener('click', () => editStatusSubgroup(Number(button.dataset.group), Number(button.dataset.id))));
   $$('.add-status-column').forEach(button => button.addEventListener('click', () => editStatusColumn(Number(button.dataset.group), Number(button.dataset.subgroup) || null, null, button.dataset.columnRole)));
   $$('.edit-status-column').forEach(button => button.addEventListener('click', () => editStatusColumn(Number(button.dataset.group), Number(button.dataset.subgroup) || null, Number(button.dataset.id))));
-  $$('.delete-status-column').forEach(button => button.addEventListener('click', async () => { if (!await uiConfirm('Usuń kolumnę', 'Pole zostanie wycofane z aktywnego układu i kalkulacji postępu. Zapisane wartości pozostaną w archiwum punktów.', 'Usuń kolumnę', true)) return; const base = `/api/status-groups/${button.dataset.group}${button.dataset.subgroup ? `/subgroups/${button.dataset.subgroup}` : ''}/columns/${button.dataset.id}`; try { await api(base, { method: 'DELETE' }); await loadData(true); toast('Kolumna została usunięta'); } catch (error) { toast(error.message, true); } }));
+  $$('.delete-status-column').forEach(button => button.addEventListener('click', async () => { if (!await uiConfirm('Usuń kolumnę', 'Wartości zapisane w tej kolumnie zostaną usunięte.', 'Usuń kolumnę', true)) return; const base = `/api/status-groups/${button.dataset.group}${button.dataset.subgroup ? `/subgroups/${button.dataset.subgroup}` : ''}/columns/${button.dataset.id}`; try { await api(base, { method: 'DELETE' }); await loadData(true); toast('Kolumna została usunięta'); } catch (error) { toast(error.message, true); } }));
   $$('.delete-status-subgroup').forEach(button => button.addEventListener('click', async () => { if (!await uiConfirm('Usuń podgrupę', 'Punkty zostaną przeniesione bezpośrednio do grupy, a wartości kolumn podgrupy usunięte.', 'Usuń podgrupę', true)) return; try { await api(`/api/status-groups/${button.dataset.group}/subgroups/${button.dataset.id}`, { method: 'DELETE' }); await loadData(true); toast('Podgrupa została usunięta'); } catch (error) { toast(error.message, true); } }));
   $$('.delete-status-group').forEach(button => button.addEventListener('click', async () => { if (!await uiConfirm('Usuń grupę statusu', 'Punkty pozostaną w systemie jako nieprzypisane. Układ kolumn i jego wartości zostaną usunięte.', 'Usuń grupę', true)) return; try { await api(`/api/status-groups/${button.dataset.id}`, { method: 'DELETE' }); await loadData(true); toast('Grupa została usunięta'); } catch (error) { toast(error.message, true); } }));
   $$('.select-hierarchy-node').forEach(button => button.addEventListener('click', () => { state.hierarchySelection = button.dataset.node; state.configScroll = $('#config-full-content')?.scrollTop || 0; refreshConfigPanel(); }));
@@ -6982,7 +6961,7 @@ async function moveConfigItem(kind, id, direction) {
     const group = state.config.function_groups.find(entry => entry.subcategories?.some(item => item.id === id));
     items = group?.subcategories || [];
   }
-  else if (kind === 'status_groups') items = statusConfigGroups();
+  else if (kind === 'status_groups') items = statusGroups();
   else if (kind === 'status_subgroups') {
     const group = statusGroups().find(entry => entry.subgroups?.some(item => item.id === id));
     items = group?.subgroups || [];
@@ -7021,7 +7000,7 @@ async function editStatusGroup(id = null) {
     { name: 'description', label: 'Opis (opcjonalnie)', type: 'textarea', value: item?.description || '', rows: 3, full: true }
   ] });
   if (!result) return;
-  try { await api('/api/status-groups' + (item ? `/${item.id}` : ''), { method: item ? 'PATCH' : 'POST', body: JSON.stringify({...result,template_id:Number(state.statusConfigTemplateId||0)}) }); toast('Grupa statusu została zapisana'); await loadData(true); }
+  try { await api('/api/status-groups' + (item ? `/${item.id}` : ''), { method: item ? 'PATCH' : 'POST', body: JSON.stringify(result) }); toast('Grupa statusu została zapisana'); await loadData(true); }
   catch (error) { toast(error.message, true); }
 }
 
@@ -7057,7 +7036,7 @@ function renderStatusCopyScope(group) {
 async function copyStatusLayout(groupId) {
   let group = statusGroups().find(item => Number(item.id) === Number(groupId));
   if (!group) return;
-  const sourceOptions = statusGroups().map(item => ({ value: item.id, label: statusGroupChoiceLabel(item) }));
+  const sourceOptions = statusGroups().map(item => ({ value: item.id, label: item.name }));
   const formPromise = uiForm({
     title: 'Kopiuj grupę tabeli statusowej',
     description: 'Powstanie nowa, niezależna grupa. Zaznacz dokładnie te kolumny i podpunkty, które mają zostać skopiowane.',
@@ -7624,7 +7603,7 @@ function statusMatrixEditorField(record, groupId = record?.status_group_id, subg
     : `<label class="status-subpoint-field text" title="${escapeHtml(column.description || '')}"><span><i class="status-text-marker">Aa</i><b>${escapeHtml(column.name)}</b></span><input type="text" data-matrix-value data-column="${column.id}" data-column-type="text" value="${escapeHtml(value(column))}"></label>`).join('');
   const scope = statusGroups().find(item => Number(item.id) === Number(groupId));
   const scopeName = [scope?.name, scope?.subgroups?.find(item => Number(item.id) === Number(subgroupId))?.name].filter(Boolean).join(' → ');
-  return `<section class="field full status-item-matrix-editor" id="status-item-matrix-editor"><header><span><b>Dane punktu statusowego</b><small>${scopeName ? `${escapeHtml(scopeName)} · ${escapeHtml(scope?.template_name||'Domyślny układ projektu')} · ` : ''}Kolumny podstawowe opisują element, a każdy podpunkt przechowuje własną wartość.</small></span></header>${columns.length ? `${basic.length ? `<div class="status-basic-fields"><h4>Kolumny podstawowe</h4><div>${basicHtml}</div></div>` : ''}${subpoints.length ? `<div class="status-subpoint-fields"><div class="status-subpoint-heading"><h4>Podpunkty statusowe</h4>${workflowSubpoints.length ? statusSymbolLegend(true) : ''}</div><div>${subpointsHtml}</div></div>` : ''}` : '<div class="empty compact-empty">Ta grupa nie ma jeszcze zdefiniowanych kolumn podstawowych ani podpunktów statusowych.</div>'}${record?.archived_matrix_values?.length?`<details class="status-archived-fields"><summary>Archiwum wartości (${record.archived_matrix_values.length}) — poza aktywnym układem</summary>${record.archived_matrix_values.map(value=>`<div class="status-archived-column"><span>${escapeHtml(value.name)}</span><span>${escapeHtml(value.field_type==='status'?workflowLabel(value.value,'status'):value.value||'—')}</span></div>`).join('')}</details>`:''}</section>`;
+  return `<section class="field full status-item-matrix-editor" id="status-item-matrix-editor"><header><span><b>Dane punktu statusowego</b><small>${scopeName ? `${escapeHtml(scopeName)} · ` : ''}Kolumny podstawowe opisują element, a każdy podpunkt przechowuje własną wartość.</small></span></header>${columns.length ? `${basic.length ? `<div class="status-basic-fields"><h4>Kolumny podstawowe</h4><div>${basicHtml}</div></div>` : ''}${subpoints.length ? `<div class="status-subpoint-fields"><div class="status-subpoint-heading"><h4>Podpunkty statusowe</h4>${workflowSubpoints.length ? statusSymbolLegend(true) : ''}</div><div>${subpointsHtml}</div></div>` : ''}` : '<div class="empty compact-empty">Ta grupa nie ma jeszcze zdefiniowanych kolumn podstawowych ani podpunktów statusowych.</div>'}</section>`;
 }
 
 function fieldHtml([name, label, type = 'text', extra], record, formType = '') {
@@ -7663,7 +7642,7 @@ function fieldHtml([name, label, type = 'text', extra], record, formType = '') {
     input = `<select name="${name}" id="form-note-hierarchy-target">${selectOptions([{ value: 'all', label: 'Cały projekt' }, ...taskHierarchyOptions()], selected, null)}</select>`;
   }
   else if (type === 'controller-group') input = `<select name="${name}">${selectOptions(hierarchyGroupOptions(), value, 'Bez grupy')}</select>`;
-  else if (type === 'status-group') input = `<select name="${name}" id="form-status-group" ${required ? 'required' : ''}>${selectOptions(availableStatusGroups(record?.hierarchy_target || (record?.controller_group_id?`group:${record.controller_group_id}`:record?.controller?`controller:${record.controller}`:defaultValue('hierarchy_target')),record?.status_group_id).map(item => ({ value: item.id, label: statusGroupChoiceLabel(item) })), value, 'Wybierz grupę')}</select>`;
+  else if (type === 'status-group') input = `<select name="${name}" id="form-status-group" ${required ? 'required' : ''}>${selectOptions(statusGroups().map(item => ({ value: item.id, label: item.name })), value, 'Wybierz grupę')}</select>`;
   else if (type === 'status-subgroup') {
     const groupId = record?.status_group_id || $('#form-status-group')?.value || '';
     input = `<select name="${name}" id="form-status-subgroup">${selectOptions(statusSubgroups(groupId).map(item => ({ value: item.id, label: item.name })), value, 'Punkty bezpośrednio w grupie')}</select>`;
@@ -7969,7 +7948,6 @@ function bindDynamicFields(type) {
       }
       if ($('#form-function-element')) { $('#form-function-element').innerHTML = selectOptions([], '', 'Bez elementu'); if (type === 'status') $('#form-function-element').disabled = areaSelected; }
       if ($('#form-function-subcategory')) { $('#form-function-subcategory').innerHTML = selectOptions([], '', 'Bez podkategorii grupy'); if (type === 'status') $('#form-function-subcategory').disabled = areaSelected; }
-      if(type === 'status' && $('#form-status-group')) { const previous=$('#form-status-group').value;const choices=availableStatusGroups(target,state.dialog?.record?.status_group_id);$('#form-status-group').innerHTML=selectOptions(choices.map(group=>({value:group.id,label:statusGroupChoiceLabel(group)})),choices.some(group=>String(group.id)===previous)?previous:'','Wybierz grupę');$('#form-status-group').dispatchEvent(new Event('change')); }
       if (type === 'tasks') syncTaskHierarchyTarget();
       else syncTaskObjectFields();
     });
@@ -8319,7 +8297,7 @@ function auditAction(action) { return ({ create: 'utworzenie', update: 'edycja',
 function fieldLabel(field) { return ({
   created: 'Utworzenie elementu', migrated: 'Migracja danych', controller_id: 'Sterownik', controller_group_id: 'Zakres hierarchii',
   title: 'Tytuł', description: 'Opis', status: 'Status', priority: 'Priorytet', category: 'Kategoria', subcategory: 'Podkategoria',
-  station: 'Stacja / obiekt', function_detail: 'Dane identyfikujące', function_group_id: 'Grupa funkcyjna', function_group_element_id: 'Element grupy', function_group_subcategory_id: 'Podkategoria grupy funkcyjnej', status_template: 'Szablon tabeli statusowej', status_group_id: 'Grupa tabeli statusowej', status_subgroup_id: 'Podgrupa tabeli statusowej', matrix_values: 'Wartości tabeli statusowej',
+  station: 'Stacja / obiekt', function_detail: 'Dane identyfikujące', function_group_id: 'Grupa funkcyjna', function_group_element_id: 'Element grupy', function_group_subcategory_id: 'Podkategoria grupy funkcyjnej', status_group_id: 'Grupa tabeli statusowej', status_subgroup_id: 'Podgrupa tabeli statusowej', matrix_values: 'Wartości tabeli statusowej',
   other_object: 'Inny obiekt', owner: 'Odpowiedzialny (opis)', owner_user_id: 'Odpowiedzialny', responsible: 'Odpowiedzialny (opis)', responsible_user_id: 'Odpowiedzialny', responsible_user_ids: 'Osoby odpowiedzialne', direct_assignee_user_ids: 'Odpowiedzialni', mentioned_user_ids: 'Wspomniane osoby',
   due_date: 'Deadline', reminder_date: 'Przypomnienie', start_date: 'Planowany start', note_date: 'Data wpisu', checked_on: 'Data sprawdzenia', checked_by: 'Sprawdził', recurrence_interval: 'Czas cyklu', recurrence_unit: 'Jednostka cyklu', recurrence_next_task_id: 'Następne zadanie cykliczne',
   current_note: 'Aktualna notatka', environment: 'Środowisko', criticality: 'Krytyczność', evidence_link: 'Dowód / link', info_link: 'Dodatkowe informacje / link',

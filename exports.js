@@ -22,7 +22,7 @@ function filterAndSort(rows, options = {}) {
 const statusColumns = [
   ['controller', 'Sterownik', 18], ['function_group_name', 'Grupa funkcyjna', 22],
   ['function_group_subcategory_name', 'Podkategoria grupy', 22], ['function_group_element_name', 'Element grupy', 20],
-  ['category', 'Kategoria', 20], ['subcategory', 'Podkategoria', 24], ['status_template_name', 'Szablon tabeli statusowej', 28],
+  ['category', 'Kategoria', 20], ['subcategory', 'Podkategoria', 24],
   ['status', 'Status', 18], ['related_work_progress', 'Prace powiązane [%]', 19], ['criticality', 'Krytyczność', 15],
   ['responsible_name', 'Odpowiedzialny', 22], ['checked_by', 'Sprawdził', 20], ['checked_on', 'Data sprawdzenia', 16],
   ['function_detail', 'Test / funkcja', 42], ['current_note', 'Notatka', 46], ['links_text', 'Powiązania', 34],
@@ -59,7 +59,7 @@ function taskRows(rows) {
 }
 
 function statusSummary(rows, level) {
-  const keyFor = row => level === 'controller' ? [row.controller_label || row.controller] : level === 'category' ? [row.controller_label || row.controller, row.status_template_name ? `${row.category} · ${row.status_template_name}` : row.category] : [row.controller_label || row.controller, row.function_group_name || 'Bez grupy'];
+  const keyFor = row => level === 'controller' ? [row.controller_label || row.controller] : level === 'category' ? [row.controller_label || row.controller, row.category] : [row.controller_label || row.controller, row.function_group_name || 'Bez grupy'];
   const groups = new Map();
   for (const row of rows) {
     const parts = keyFor(row);

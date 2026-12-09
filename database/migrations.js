@@ -1,9 +1,9 @@
-import { migrateStatusTemplates } from './status-templates-migration.js';
 import { seedDemoData } from '../demo-data.js';
 import { ENTITY_TABLES as TABLES } from './constants.js';
 import { hashPassword, validPassword } from './security.js';
 import { DEFAULT_STATUS_WORKFLOW_STATES, PRIORITY_VALUES, statusValues } from '../public/modules/workflow-model.js';
 import { nextProjectColor } from './project-colors.js';
+import { rollbackStatusTemplates } from './status-template-rollback.js';
 
 const clean = value => typeof value === 'string' ? value.trim() : '';
 
@@ -159,7 +159,7 @@ export function prepareDatabase(db, { seedDemo, demoLimit = 100 }) {
         UPDATE ${table} SET activity_order=(SELECT position FROM ordered WHERE ordered.id=${table}.id)`);
     }
   });
-  runMigration(db, '069-status-layout-templates', () => migrateStatusTemplates(db));
+  runMigration(db, '070-rollback-status-templates', () => rollbackStatusTemplates(db));
   return defaultProjectId;
 }
 
@@ -551,7 +551,7 @@ function migrateStatusMatrix(db, onlyProjectId = null) {
   const allowedStatuses = new Set(statusValues('status').filter(value => value !== 'Never checked'));
   const rows = db.prepare(`SELECT id,project_id,trim(COALESCE(category,'')) category,trim(COALESCE(subcategory,'')) subcategory,status
     FROM status_items ${onlyProjectId ? 'WHERE project_id=?' : ''} ORDER BY project_id,id`).all(...(onlyProjectId ? [onlyProjectId] : []));
-  const findGroup = db.prepare(`SELECT id FROM status_groups WHERE project_id=? AND name=? COLLATE NOCASE${columnNames(db,'status_groups').has('template_id')?' AND template_id=0':''}`);
+  const findGroup = db.prepare('SELECT id FROM status_groups WHERE project_id=? AND name=? COLLATE NOCASE');
   const insertGroup = db.prepare('INSERT INTO status_groups(project_id,name,sort_order) VALUES(?,?,?)');
   const nextGroupOrder = db.prepare('SELECT COALESCE(MAX(sort_order),-1)+1 value FROM status_groups WHERE project_id=?');
   const findSubgroup = db.prepare('SELECT id FROM status_subgroups WHERE status_group_id=? AND name=? COLLATE NOCASE');

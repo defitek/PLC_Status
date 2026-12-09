@@ -208,7 +208,6 @@ CREATE TABLE IF NOT EXISTS function_group_check_subcategories (
 CREATE TABLE IF NOT EXISTS status_groups (
   id INTEGER PRIMARY KEY,
   project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-  template_id INTEGER NOT NULL DEFAULT 0,
   name TEXT NOT NULL COLLATE NOCASE,
   description TEXT NOT NULL DEFAULT '',
   inherit_from_group_id INTEGER REFERENCES status_groups(id) ON DELETE SET NULL,
@@ -217,7 +216,7 @@ CREATE TABLE IF NOT EXISTS status_groups (
   active INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  UNIQUE(project_id,template_id,name)
+  UNIQUE(project_id,name)
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS status_subgroups (
@@ -1271,23 +1270,3 @@ CREATE INDEX IF NOT EXISTS idx_note_sections_note ON daily_note_sections(note_id
 CREATE INDEX IF NOT EXISTS idx_meetings_project ON project_meetings(project_id,meeting_date DESC);
 CREATE INDEX IF NOT EXISTS idx_external_dependencies_entity ON external_dependencies(project_id,entity_type,entity_id,dependency_status);
 CREATE INDEX IF NOT EXISTS idx_entity_edit_locks_project ON entity_edit_locks(project_id,entity_type,entity_id);
-
--- Template 0 denotes the original, project-default status layout.
-CREATE TABLE IF NOT EXISTS status_layout_templates (
-  id INTEGER PRIMARY KEY,project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-  name TEXT NOT NULL COLLATE NOCASE,source_template_id INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,UNIQUE(project_id,name)
-) STRICT;
-CREATE TABLE IF NOT EXISTS status_layout_assignments (
-  project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-  target_type TEXT NOT NULL CHECK(target_type IN ('project','area','controller')),
-  target_id INTEGER NOT NULL,template_id INTEGER NOT NULL DEFAULT 0,
-  PRIMARY KEY(project_id,target_type,target_id)
-) STRICT;
-
-CREATE TRIGGER IF NOT EXISTS status_template_area_deleted AFTER DELETE ON controller_groups BEGIN
-  DELETE FROM status_layout_assignments WHERE project_id=OLD.project_id AND target_type='area' AND target_id=OLD.id;
-END;
-CREATE TRIGGER IF NOT EXISTS status_template_controller_deleted AFTER DELETE ON controllers BEGIN
-  DELETE FROM status_layout_assignments WHERE project_id=OLD.project_id AND target_type='controller' AND target_id=OLD.id;
-END;
