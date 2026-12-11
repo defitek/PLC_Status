@@ -638,6 +638,8 @@ async function handleProjectApi(request, response, url, user) {
   if (id !== null) { requireRole(user, 'moderator'); if (method === 'PATCH') return json(response, 200, repository.saveFunctionGroup(id, await readJson(request), user)); if (method === 'DELETE') { repository.deleteFunctionGroup(id, user); response.writeHead(204); return response.end(); } }
 
   if (path === '/api/status-groups' && method === 'POST') { requireRole(user, 'moderator'); return json(response, 201, repository.saveStatusGroup(null, await readJson(request))); }
+  match = path.match(/^\/api\/status-groups\/(\d+)(?:\/subgroups\/(\d+))?\/columns\/batch$/);
+  if (match && method === 'PATCH') { requireRole(user, 'moderator'); return json(response, 200, repository.saveStatusColumns(Number(match[1]), Number(match[2]) || null, await readJson(request, 1_000_000))); }
   match = path.match(/^\/api\/status-groups\/(\d+)\/subgroups\/(\d+)\/columns(?:\/(\d+))?$/);
   if (match) {
     requireRole(user, 'moderator'); const groupId = Number(match[1]); const subgroupId = Number(match[2]); const columnId = match[3] ? Number(match[3]) : null;

@@ -5803,6 +5803,34 @@ function createRepository(db, defaultProjectId) {
       db.prepare('DELETE FROM status_subgroups WHERE id=?').run(subgroup.id);
       refreshAllStatusCells(null, group.board_id);
     },
+    saveStatusColumns(groupId, subgroupId, input) {
+      if (!input || typeof input !== 'object' || Array.isArray(input)) throw appError('Nieprawidłowa konfiguracja kolumn');
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const { group, subgroup } = statusMatrixScope(groupId, subgroupId);
+        if (statusColumnLayout(group.id, subgroup?.id).inherited) throw appError('Edytuj kolumny w źródle dziedziczonego układu', 409);
+        const current = all('SELECT * FROM status_columns WHERE status_group_id=? AND COALESCE(status_subgroup_id,0)=? AND active=1 ORDER BY id', group.id, subgroup?.id || 0);
+        const snapshot = column => [column.id, column.name, column.description || '', column.column_role, column.field_type, Number(column.include_in_progress)];
+        if (!Array.isArray(input.expected_columns) || input.expected_columns.some(column => !column || typeof column !== 'object') || JSON.stringify(current.map(snapshot)) !== JSON.stringify([...input.expected_columns].sort((a, b) => a.id - b.id).map(snapshot))) throw appError('Konfiguracja została zmieniona. Anuluj zmiany, aby wczytać najnowszą wersję.', 409);
+        if (!Array.isArray(input.columns) || !input.columns.length || input.columns.length > 100) throw appError('Wybierz od 1 do 100 kolumn do zapisania');
+        const ids = new Set();
+        const changes = input.columns.map(column => {
+          const previous = current.find(item => item.id === column?.id);
+          if (!previous || ids.has(column.id)) throw appError('Nieprawidłowa lub powtórzona kolumna w wybranym zakresie');
+          ids.add(column.id);
+          if (column.column_role !== previous.column_role || !['text', 'status'].includes(column.field_type) || previous.column_role === 'basic' && column.field_type !== 'text') throw appError('Nieprawidłowy rodzaj kolumny');
+          if (!clean(column.name) || clean(column.name).length > 160 || typeof column.description !== 'string' || column.description.length > 2000) throw appError('Uzupełnij nazwę (do 160 znaków) i opis (do 2000 znaków)');
+          return { ...column, name: clean(column.name) };
+        });
+        const finalNames = current.map(column => (changes.find(item => item.id === column.id) || column).name.toLocaleLowerCase('pl-PL'));
+        if (new Set(finalNames).size !== finalNames.length) throw appError('Kolumna o tej nazwie już istnieje w tej tabeli', 409);
+        // Release changed names together so swapping two names is a valid atomic edit.
+        for (const column of changes) db.prepare('UPDATE status_columns SET name=? WHERE id=?').run(`__pending_${randomBytes(16).toString('hex')}`, column.id);
+        for (const column of changes) repository.saveStatusColumn(group.id, subgroup?.id || null, column.id, column);
+        db.exec('COMMIT');
+        return { saved: changes.length };
+      } catch (error) { db.exec('ROLLBACK'); throw error; }
+    },
     saveStatusColumn(groupId, subgroupId, id, input) {
       const { group, subgroup } = statusMatrixScope(groupId, subgroupId);
       const name = clean(input.name);

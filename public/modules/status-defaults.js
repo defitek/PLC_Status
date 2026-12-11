@@ -1,4 +1,4 @@
-export function createStatusDefaultUI({ state, $, escapeHtml: esc, api, toast, loadData }) {
+export function createStatusDefaultUI({ state, $, escapeHtml: esc, api, toast, loadData, hasOtherDirty = () => false }) {
   const drafts = new Map();
   let saving = false;
   const project = () => state.me.current_project?.id;
@@ -6,7 +6,7 @@ export function createStatusDefaultUI({ state, $, escapeHtml: esc, api, toast, l
   const hasDirty = () => [...drafts].some(([key, draft]) => key.startsWith(`${project()}:`) && draft.dirty);
   function syncDirty() {
     const dialog = $('#config-full-dialog');
-    if (dialog?.dataset.panel === 'status_matrix') dialog.dataset.dirty = hasDirty() ? '1' : '';
+    if (dialog?.dataset.panel === 'status_matrix') dialog.dataset.dirty = hasDirty() || hasOtherDirty() ? '1' : '';
   }
   function reset() {
     for (const key of drafts.keys()) if (key.startsWith(`${project()}:`)) drafts.delete(key);

@@ -1,5 +1,6 @@
-import { createStatusConfiguratorUI } from './modules/status-configurator.js?v=1.0.0';
-import { createStatusDefaultUI } from './modules/status-defaults.js?v=2.0.0';
+import { createStatusColumnUI } from './modules/status-columns.js?v=1.0.0';
+import { createStatusConfiguratorUI } from './modules/status-configurator.js?v=1.1.0';
+import { createStatusDefaultUI } from './modules/status-defaults.js?v=2.1.0';
 import { createStatusBoardUI } from './modules/status-boards.js?v=1.2.0';
 import { parseStatusLayoutText, serializeStatusLayoutText } from './modules/status-layout-text.js?v=1.0.0';
 import { createTableTools } from './modules/table-tools.js?v=1.8.0';
@@ -248,11 +249,12 @@ function statusCategories() { return state.config.categories.map(item => item.na
 function taskCategories() { return state.config.task_categories.map(item => item.name); }
 function functionGroups(controllerCode) { return (state.config.function_groups || []).filter(item => !controllerCode || item.controller === controllerCode); }
 const statusBoardsUI = createStatusBoardUI({ state, $, $$, escapeHtml, api, uiForm, toast, loadData, renderStatus, refreshConfigPanel, downloadBlob });
-const statusDefaultsUI = createStatusDefaultUI({ state, $, escapeHtml, api, toast, loadData });
+const statusColumnsUI = createStatusColumnUI({ state, $, escapeHtml, api, toast, loadData, reloadConfig: () => { invalidateDataCache('config'); return loadData(true); }, onDirty: () => statusDefaultsUI.syncDirty() });
+const statusDefaultsUI = createStatusDefaultUI({ state, $, escapeHtml, api, toast, loadData, hasOtherDirty: () => statusColumnsUI.hasDirty() });
 const currentStatusBoard = () => statusBoardsUI.current();
 const boardStatusGroups = () => statusGroups().filter(group => group.board_id === currentStatusBoard()?.id);
 const boardStatusRows = () => state.status.filter(item => item.board_id === currentStatusBoard()?.id);
-const statusConfiguratorUI = createStatusConfiguratorUI({ state, $, escapeHtml, currentBoard: currentStatusBoard, groupsForBoard: boardStatusGroups, defaults: statusDefaultsUI, uiForm, uiConfirm, api, toast, loadData, refresh: refreshConfigPanel });
+const statusConfiguratorUI = createStatusConfiguratorUI({ state, $, escapeHtml, currentBoard: currentStatusBoard, groupsForBoard: boardStatusGroups, defaults: statusDefaultsUI, columnsUI: statusColumnsUI, uiForm, uiConfirm, api, toast, loadData, refresh: refreshConfigPanel });
 function statusGroups() { return state.config.status_groups || []; }
 function statusSubgroups(groupId) { return statusGroups().find(item => item.id === Number(groupId))?.subgroups || []; }
 function statusInheritanceValue(item, subgroup = false) {
@@ -654,8 +656,8 @@ function bindShell() {
   $('#calendar-filter-cancel').addEventListener('click', () => $('#calendar-filter-dialog').close());
   $('#calendar-filter-form').addEventListener('submit', applyCalendarFilters);
   $('#config-full-close').addEventListener('click', closeConfigPanel);
-  $('#config-full-dialog').addEventListener('cancel', event => { if ((state.configPanel === 'status_matrix' || statusDefaultsUI.hasDirty())) { event.preventDefault(); closeConfigPanel(); } });
-  $('#config-full-dialog').addEventListener('close', () => { if (!$('#config-full-dialog').dataset.refreshing) { statusDefaultsUI.reset(); state.configPanel = null; } });
+  $('#config-full-dialog').addEventListener('cancel', event => { if ((state.configPanel === 'status_matrix' || statusConfiguratorUI.hasDirty())) { event.preventDefault(); closeConfigPanel(); } });
+  $('#config-full-dialog').addEventListener('close', () => { if (!$('#config-full-dialog').dataset.refreshing) { statusConfiguratorUI.reset(); state.configPanel = null; } });
   $('#entity-selection-close').addEventListener('click', closeEntitySelection);
   $('#entity-selection-cancel').addEventListener('click', closeEntitySelection);
   $('#entity-selection-search').addEventListener('input', renderEntitySelection);
@@ -847,7 +849,7 @@ function installDialogOutsideClose() {
       if (event.target !== dialog || !startedOutside.get(dialog)) return;
       startedOutside.set(dialog, false);
       if (dialog.id === 'project-dialog' && !state.me.current_project) return;
-      if (dialog.id === 'config-full-dialog' && (state.configPanel === 'status_matrix' || statusDefaultsUI.hasDirty())) { closeConfigPanel(); return; }
+      if (dialog.id === 'config-full-dialog' && (state.configPanel === 'status_matrix' || statusConfiguratorUI.hasDirty())) { closeConfigPanel(); return; }
       if (dialog.dataset.dirty === '1' && dialog.dataset.outsideWarning !== '1') {
         dialog.dataset.outsideWarning = '1'; dialog.classList.add('dirty-warning'); setTimeout(() => dialog.classList.remove('dirty-warning'), 600);
         toast('Masz niezapisane zmiany. Kliknij poza oknem ponownie, aby je odrzucić.', true); return;
@@ -6343,7 +6345,7 @@ function configPanelDefinition(key) {
 }
 
 async function closeConfigPanel() {
-  if ((state.configPanel === 'status_matrix' || statusDefaultsUI.hasDirty()) && !await statusConfiguratorUI.canClose()) return;
+  if ((state.configPanel === 'status_matrix' || statusConfiguratorUI.hasDirty()) && !await statusConfiguratorUI.canClose()) return;
   $('#config-full-dialog').close();
 }
 
@@ -6386,7 +6388,7 @@ function refreshConfigPanel() {
     $$('#config-full-content h3').forEach(heading=>{if(heading.textContent.trim()===title||(state.configPanel==='global_users'&&heading.textContent.trim()==='Konta użytkowników systemu'))heading.remove();});
   }
   bindSettings();
-  requestAnimationFrame(() => { $('#config-full-content').scrollTop = state.configScroll || 0; dialog.dataset.dirty = state.configPanel === 'status_matrix' && statusDefaultsUI.hasDirty() ? '1' : ''; dialog.dataset.refreshing = ''; });
+  requestAnimationFrame(() => { $('#config-full-content').scrollTop = state.configScroll || 0; dialog.dataset.dirty = state.configPanel === 'status_matrix' && statusConfiguratorUI.hasDirty() ? '1' : ''; dialog.dataset.refreshing = ''; });
 }
 
 function bindProjectUsersEditor() {
@@ -6493,10 +6495,9 @@ function bindSettings() {
   $$('.add-status-subgroup').forEach(button => button.addEventListener('click', () => editStatusSubgroup(Number(button.dataset.group))));
   $$('.edit-status-subgroup').forEach(button => button.addEventListener('click', () => editStatusSubgroup(Number(button.dataset.group), Number(button.dataset.id))));
   $$('.add-status-column').forEach(button => button.addEventListener('click', () => editStatusColumn(Number(button.dataset.group), Number(button.dataset.subgroup) || null, null, button.dataset.columnRole)));
-  $$('.edit-status-column').forEach(button => button.addEventListener('click', () => editStatusColumn(Number(button.dataset.group), Number(button.dataset.subgroup) || null, Number(button.dataset.id))));
-  $$('.delete-status-column').forEach(button => button.addEventListener('click', async () => { if (!await uiConfirm('Usuń kolumnę', 'Wartości zapisane w tej kolumnie zostaną usunięte.', 'Usuń kolumnę', true)) return; const base = `/api/status-groups/${button.dataset.group}${button.dataset.subgroup ? `/subgroups/${button.dataset.subgroup}` : ''}/columns/${button.dataset.id}`; try { await api(base, { method: 'DELETE' }); await loadData(true); toast('Kolumna została usunięta'); } catch (error) { toast(error.message, true); } }));
-  $$('.delete-status-subgroup').forEach(button => button.addEventListener('click', async () => { if (!await uiConfirm('Usuń podgrupę', 'Punkty zostaną przeniesione bezpośrednio do grupy, a wartości kolumn podgrupy usunięte.', 'Usuń podgrupę', true)) return; try { await api(`/api/status-groups/${button.dataset.group}/subgroups/${button.dataset.id}`, { method: 'DELETE' }); statusDefaultsUI.forget(Number(button.dataset.group), Number(button.dataset.id)); await loadData(true); toast('Podgrupa została usunięta'); } catch (error) { toast(error.message, true); } }));
-  $$('.delete-status-group').forEach(button => button.addEventListener('click', async () => { if (!await uiConfirm('Usuń grupę statusu', 'Punkty pozostaną w systemie jako nieprzypisane. Układ kolumn i jego wartości zostaną usunięte.', 'Usuń grupę', true)) return; try { await api(`/api/status-groups/${button.dataset.id}`, { method: 'DELETE' }); statusDefaultsUI.forget(Number(button.dataset.id)); await loadData(true); toast('Grupa została usunięta'); } catch (error) { toast(error.message, true); } }));
+  $$('.delete-status-column').forEach(button => button.addEventListener('click', async () => { if (!await uiConfirm('Usuń kolumnę', 'Wartości zapisane w tej kolumnie zostaną usunięte.', 'Usuń kolumnę', true)) return; const base = `/api/status-groups/${button.dataset.group}${button.dataset.subgroup ? `/subgroups/${button.dataset.subgroup}` : ''}/columns/${button.dataset.id}`; try { await api(base, { method: 'DELETE' }); statusColumnsUI.forgetColumn(Number(button.dataset.group), Number(button.dataset.subgroup) || null, Number(button.dataset.id)); await loadData(true); toast('Kolumna została usunięta'); } catch (error) { toast(error.message, true); } }));
+  $$('.delete-status-subgroup').forEach(button => button.addEventListener('click', async () => { if (!await uiConfirm('Usuń podgrupę', 'Punkty zostaną przeniesione bezpośrednio do grupy, a wartości kolumn podgrupy usunięte.', 'Usuń podgrupę', true)) return; try { await api(`/api/status-groups/${button.dataset.group}/subgroups/${button.dataset.id}`, { method: 'DELETE' }); statusConfiguratorUI.forget(Number(button.dataset.group), Number(button.dataset.id)); await loadData(true); toast('Podgrupa została usunięta'); } catch (error) { toast(error.message, true); } }));
+  $$('.delete-status-group').forEach(button => button.addEventListener('click', async () => { if (!await uiConfirm('Usuń grupę statusu', 'Punkty pozostaną w systemie jako nieprzypisane. Układ kolumn i jego wartości zostaną usunięte.', 'Usuń grupę', true)) return; try { await api(`/api/status-groups/${button.dataset.id}`, { method: 'DELETE' }); statusConfiguratorUI.forget(Number(button.dataset.id)); await loadData(true); toast('Grupa została usunięta'); } catch (error) { toast(error.message, true); } }));
   $$('.select-hierarchy-node').forEach(button => button.addEventListener('click', () => { state.hierarchySelection = button.dataset.node; state.configScroll = $('#config-full-content')?.scrollTop || 0; refreshConfigPanel(); }));
   $$('.select-category-node').forEach(button => button.addEventListener('click', () => { state.categorySelection[button.dataset.scope] = Number(button.dataset.id); state.configScroll = $('#config-full-content')?.scrollTop || 0; refreshConfigPanel(); }));
   $('#new-root-group')?.addEventListener('click', () => saveControllerGroup(null, null));

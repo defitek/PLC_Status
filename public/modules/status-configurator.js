@@ -12,7 +12,7 @@ const paths = {
 };
 const icon = name => `<svg class="sc-icon" viewBox="0 0 24 24" aria-hidden="true">${paths[name] || paths.board}</svg>`;
 
-export function createStatusConfiguratorUI({ state, $, escapeHtml: esc, currentBoard, groupsForBoard, defaults, uiForm, uiConfirm, api, toast, loadData, refresh }) {
+export function createStatusConfiguratorUI({ state, $, escapeHtml: esc, currentBoard, groupsForBoard, defaults, columnsUI, uiForm, uiConfirm, api, toast, loadData, refresh }) {
   const workspaces = new Map();
   const workspace = () => {
     const key = `${state.me.current_project?.id}:${currentBoard()?.id}`;
@@ -43,11 +43,12 @@ export function createStatusConfiguratorUI({ state, $, escapeHtml: esc, currentB
     const scope = subgroup || group; const inherited = Boolean(scope.inheritance);
     const columns = inherited ? scope.columns || [] : scope.own_columns || scope.columns || [];
     const editable = canEdit && !inherited;
+    const editor = columnsUI.prepare(group, subgroup, columns, editable);
     const section = (role, title, description) => {
       const items = columns.filter(column => column.column_role === role);
-      return `<section class="sc-column-section"><header><span class="sc-section-index">${role === 'basic' ? '01' : '02'}</span><div><h3>${title}</h3><p>${description}</p></div><div class="sc-section-tools">${canEdit && (!inherited || scope.inheritance.implicit) ? `<button type="button" class="secondary add-status-column" data-column-role="${role}" data-group="${group.id}" data-subgroup="${subgroup?.id || ''}">${icon('plus')}${role === 'basic' ? 'Dodaj kolumnę' : 'Dodaj podpunkt'}</button>` : ''}${editable && items.length > 1 ? `<button type="button" class="mini sc-icon-button" data-sc-order="${role}" title="Kolejność ${role === 'basic' ? 'kolumn podstawowych' : 'podpunktów'}" aria-label="Kolejność ${role === 'basic' ? 'kolumn podstawowych' : 'podpunktów'}">${icon('sort')}</button>` : ''}</div></header>${items.length ? `<div class="tablewrap sc-column-table"><table><thead><tr><th>${role === 'basic' ? 'Nazwa kolumny' : 'Podpunkt'}</th><th>Typ pola</th><th>Opis dla pracownika</th>${role === 'basic' ? '' : '<th class="sc-progress-cell">Wliczaj do postępu</th>'}<th><span class="sr-only">Opcje</span></th></tr></thead><tbody>${items.map(column => `<tr data-status-config-column="${column.id}"><td>${editable ? `<button type="button" class="sc-column-name edit-status-column" data-group="${group.id}" data-subgroup="${subgroup?.id || ''}" data-id="${column.id}">${esc(column.name)}</button>` : `<span class="sc-column-name">${esc(column.name)}</span>`}</td><td><span class="sc-field-type">${icon(column.field_type === 'text' ? 'text' : 'status')}${column.field_type === 'text' ? 'Tekst' : 'Status'}</span></td><td class="sc-column-description" title="${esc(column.description || '')}">${esc(column.description || '—')}</td>${role === 'basic' ? '' : `<td class="sc-progress-cell"><span class="sc-progress-value ${Number(column.include_in_progress) && column.field_type === 'status' ? 'yes' : ''}">${Number(column.include_in_progress) && column.field_type === 'status' ? `${icon('check')}Tak` : '—'}</span></td>`}<td class="sc-row-options">${editable ? menu(`<span class="sr-only">Opcje ${esc(column.name)}</span>${icon('more')}`, `<button type="button" class="edit-status-column" data-group="${group.id}" data-subgroup="${subgroup?.id || ''}" data-id="${column.id}">Edytuj</button><button type="button" class="danger-text delete-status-column" data-group="${group.id}" data-subgroup="${subgroup?.id || ''}" data-id="${column.id}">Usuń kolumnę…</button>`, 'sc-row-menu') : ''}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty compact-empty">Brak elementów. Dodaj pierwszy przyciskiem powyżej.</div>'}</section>`;
+      return `<section class="sc-column-section"><header><span class="sc-section-index">${role === 'basic' ? '01' : '02'}</span><div><h3>${title}</h3><p>${description}</p></div><div class="sc-section-tools">${canEdit && (!inherited || scope.inheritance.implicit) ? `<button type="button" class="secondary add-status-column" data-column-role="${role}" data-group="${group.id}" data-subgroup="${subgroup?.id || ''}">${icon('plus')}${role === 'basic' ? 'Dodaj kolumnę' : 'Dodaj podpunkt'}</button>` : ''}${editable && items.length > 1 ? `<button type="button" class="mini sc-icon-button" data-sc-order="${role}" title="Kolejność ${role === 'basic' ? 'kolumn podstawowych' : 'podpunktów'}" aria-label="Kolejność ${role === 'basic' ? 'kolumn podstawowych' : 'podpunktów'}">${icon('sort')}</button>` : ''}</div></header>${items.length ? `<div class="tablewrap sc-column-table"><table><thead><tr><th>${role === 'basic' ? 'Nazwa kolumny' : 'Podpunkt'}</th><th>Typ pola</th><th>Opis dla pracownika</th>${role === 'basic' ? '' : '<th class="sc-progress-cell">Wliczaj do postępu</th>'}<th><span class="sr-only">Opcje</span></th></tr></thead><tbody>${items.map(editor.row).join('')}</tbody></table></div>` : '<div class="empty compact-empty">Brak elementów. Dodaj pierwszy przyciskiem powyżej.</div>'}</section>`;
     };
-    return `<div class="sc-layout-hint">${icon('link')}<div><strong>${inherited ? 'Układ dziedziczony' : `Własny układ ${subgroup ? 'podgrupy' : 'grupy'}`}</strong><small>${inherited ? `${esc(scope.inheritance.label || group.name)}${scope.inheritance.implicit ? ' · pierwsza własna kolumna zastąpi automatyczne dziedziczenie' : ''}` : subgroup ? 'Kolumny są niezależne od grupy nadrzędnej.' : 'Ten układ jest dostępny dla podgrup dziedziczących.'}</small></div>${canEdit ? `<button type="button" class="sc-source-button ${subgroup ? 'edit-status-subgroup' : 'edit-status-group'}" data-group="${group.id}" data-id="${scope.id}">Zmień źródło układu${icon('chevron')}</button>` : ''}${inherited ? `<button type="button" class="sc-source-button" data-sc-source="${scope.inheritance.group_id}:${scope.inheritance.subgroup_id || 0}">Przejdź do źródła${icon('chevron')}</button>` : ''}</div>${section('basic', 'Kolumny podstawowe', 'Opisują element, który kontrolujesz.')}${section('subpoint', 'Podpunkty statusowe', 'Określają, co pracownik powinien sprawdzić.')}<footer class="sc-layout-footer">Kolumny podstawowe: ${columns.filter(column => column.column_role === 'basic').length} · Podpunkty statusowe: ${columns.filter(column => column.column_role !== 'basic').length}<span>Edytujesz: ${esc(group.name)}${subgroup ? ` / ${esc(subgroup.name)}` : ' / bezpośrednio w grupie'}</span></footer>`;
+    return `<form data-sc-column-form><fieldset><div class="sc-layout-hint">${icon('link')}<div><strong>${inherited ? 'Układ dziedziczony' : `Własny układ ${subgroup ? 'podgrupy' : 'grupy'}`}</strong><small>${inherited ? `${esc(scope.inheritance.label || group.name)}${scope.inheritance.implicit ? ' · pierwsza własna kolumna zastąpi automatyczne dziedziczenie' : ''}` : subgroup ? 'Kolumny są niezależne od grupy nadrzędnej.' : 'Ten układ jest dostępny dla podgrup dziedziczących.'}</small></div>${canEdit ? `<button type="button" class="sc-source-button ${subgroup ? 'edit-status-subgroup' : 'edit-status-group'}" data-group="${group.id}" data-id="${scope.id}">Zmień źródło układu${icon('chevron')}</button>` : ''}${inherited ? `<button type="button" class="sc-source-button" data-sc-source="${scope.inheritance.group_id}:${scope.inheritance.subgroup_id || 0}">Przejdź do źródła${icon('chevron')}</button>` : ''}</div>${section('basic', 'Kolumny podstawowe', 'Opisują element, który kontrolujesz.')}${section('subpoint', 'Podpunkty statusowe', 'Określają, co pracownik powinien sprawdzić.')}</fieldset><footer class="sc-layout-footer">Kolumny podstawowe: ${columns.filter(column => column.column_role === 'basic').length} · Podpunkty statusowe: ${columns.filter(column => column.column_role !== 'basic').length}<span>Edytujesz: ${esc(group.name)}${subgroup ? ` / ${esc(subgroup.name)}` : ' / bezpośrednio w grupie'}</span></footer>${editor.footer}</form>`;
   }
   function render(manager) {
     const { current, groups, group, subgroup, scope } = selection();
@@ -84,15 +85,6 @@ export function createStatusConfiguratorUI({ state, $, escapeHtml: esc, currentB
     root.querySelectorAll('[data-sc-order]').forEach(button => button.onclick = () => reorder(button.dataset.scOrder));
     root.addEventListener('click', event => { if (!event.target.closest('summary')) root.querySelectorAll('.sc-menu[open]').forEach(menu => { if (!menu.contains(event.target) || event.target.closest('button,label.button-file')) menu.open = false; }); });
     root.querySelectorAll('.sc-menu').forEach(menu => menu.addEventListener('toggle', () => { if (menu.open) root.querySelectorAll('.sc-menu[open]').forEach(other => { if (other !== menu) other.open = false; }); }));
-    root.querySelectorAll('.sc-row-menu').forEach(menu => menu.addEventListener('toggle', () => {
-      if (!menu.open) return;
-      const popup = menu.querySelector('.sc-menu-items');
-      const button = menu.querySelector('summary').getBoundingClientRect();
-      const bounds = $('#config-full-dialog').getBoundingClientRect();
-      const left = Math.max(bounds.left + 10, Math.min(button.right - popup.offsetWidth, bounds.right - popup.offsetWidth - 10));
-      const top = button.bottom + popup.offsetHeight + 10 > bounds.bottom ? Math.max(bounds.top + 10, button.top - popup.offsetHeight - 5) : button.bottom + 5;
-      popup.style.left = `${left}px`; popup.style.top = `${top}px`; popup.style.right = 'auto';
-    }));
     root.addEventListener('keydown', event => { if (event.key === 'Escape' && root.querySelector('.sc-menu[open]')) { event.preventDefault(); event.stopPropagation(); const opened = root.querySelector('.sc-menu[open]'); opened.open = false; opened.querySelector('summary').focus(); } });
     filter();
     const tree = root.querySelector('.sc-tree');
@@ -107,12 +99,16 @@ export function createStatusConfiguratorUI({ state, $, escapeHtml: esc, currentB
       else if (box.bottom > viewport.bottom) tree.scrollTop += box.bottom - viewport.bottom;
     });
     if (current.view === 'defaults' && group) defaults.mount($('#status-default-inline'), group.id, subgroup?.id || null, root.dataset.scEditable === 'true');
+    if (group) columnsUI.bind(root, group.id, subgroup?.id || null);
     defaults.syncDirty();
   }
   async function canClose() {
-    if (defaults.isSaving()) { toast('Trwa zapisywanie punktów domyślnych. Poczekaj na zakończenie.'); return false; }
-    if (defaults.hasDirty() && !await uiConfirm('Odrzuć niezapisane punkty domyślne?', 'Masz niezapisane wiersze lub zakresy. Zamknięcie konfiguratora odrzuci szkice ze wszystkich edytowanych grup.', 'Odrzuć i zamknij', true)) return false;
-    defaults.reset(); return true;
+    if (defaults.isSaving() || columnsUI.isSaving()) { toast('Trwa zapisywanie konfiguracji. Poczekaj na zakończenie.'); return false; }
+    if (hasDirty() && !await uiConfirm('Odrzuć niezapisane zmiany konfiguracji?', 'Masz niezapisane zmiany kolumn, punktów domyślnych lub zakresów. Zamknięcie konfiguratora odrzuci szkice ze wszystkich edytowanych grup.', 'Odrzuć i zamknij', true)) return false;
+    reset(); return true;
   }
-  return { render, bind, open, select, canClose };
+  const hasDirty = () => defaults.hasDirty() || columnsUI.hasDirty();
+  const reset = () => { columnsUI.reset(); defaults.reset(); };
+  const forget = (groupId, subgroupId) => { columnsUI.forget(groupId, subgroupId); defaults.forget(groupId, subgroupId); };
+  return { render, bind, open, select, canClose, hasDirty, reset, forget };
 }

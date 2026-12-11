@@ -174,6 +174,11 @@ test('API protects manager data, project directory and account sessions', async 
   const managerStatusGroup = await managerStatusGroupResponse.json();
   const managerStatusColumn = await request(baseUrl, `/api/status-groups/${managerStatusGroup.id}/columns`, { cookie: managerLogin.cookie, method: 'POST', body: { name: 'Test result', field_type: 'status', include_in_progress: 1 } });
   assert.equal(managerStatusColumn.status, 201);
+  const savedColumn = await managerStatusColumn.json();
+  const columnBatch = { expected_columns: [savedColumn], columns: [{ ...savedColumn, description: 'Edycja bezpośrednio w tabeli' }] };
+  const columnBatchPath = `/api/status-groups/${managerStatusGroup.id}/columns/batch`;
+  assert.equal((await request(baseUrl, columnBatchPath, { cookie: workerLogin.cookie, method: 'PATCH', body: columnBatch })).status, 403);
+  assert.equal((await request(baseUrl, columnBatchPath, { cookie: managerLogin.cookie, method: 'PATCH', body: columnBatch })).status, 200);
   const defaultsPath = `/api/status-defaults?group_id=${managerStatusGroup.id}`;
   assert.equal((await request(baseUrl, defaultsPath, { cookie: workerLogin.cookie })).status, 403);
   const defaultConfigResponse = await request(baseUrl, defaultsPath, { cookie: managerLogin.cookie });
