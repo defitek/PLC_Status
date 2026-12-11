@@ -165,6 +165,7 @@ export function prepareDatabase(db, { seedDemo, demoLimit = 100 }) {
   runMigration(db, '071-independent-status-boards', () => migrateStatusBoards(db));
   runMigration(db, '072-status-default-points', () => db.exec('CREATE INDEX IF NOT EXISTS idx_status_default_origin ON status_default_instances(status_item_id)'));
   runMigration(db, '073-status-state-sets', () => { ensureColumn(db, 'status_columns', 'state_set_id', 'INTEGER REFERENCES status_state_sets(id) ON DELETE SET NULL'); ensureStatusStateSets(db); });
+  runMigration(db, '074-status-scope-pivot', () => { for (const table of ['status_groups', 'status_subgroups']) ensureColumn(db, table, 'pivot_view', 'INTEGER NOT NULL DEFAULT 0 CHECK(pivot_view IN (0,1))'); });
   return defaultProjectId;
 }
 

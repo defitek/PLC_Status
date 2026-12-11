@@ -1,10 +1,11 @@
+import { matchesStatusStates, statusPivotTableHtml } from './modules/status-pivot.js?v=1.0.0';
 import { createStatusStateSetUI } from './modules/status-state-sets.js?v=1.0.0';
 import { createStatusColumnUI } from './modules/status-columns.js?v=1.1.0';
-import { createStatusConfiguratorUI } from './modules/status-configurator.js?v=1.2.0';
+import { createStatusConfiguratorUI } from './modules/status-configurator.js?v=1.3.0';
 import { createStatusDefaultUI } from './modules/status-defaults.js?v=2.2.0';
-import { createStatusBoardUI } from './modules/status-boards.js?v=1.3.0';
+import { createStatusBoardUI } from './modules/status-boards.js?v=1.4.0';
 import { parseStatusLayoutText, serializeStatusLayoutText } from './modules/status-layout-text.js?v=1.0.0';
-import { createTableTools } from './modules/table-tools.js?v=1.8.0';
+import { createTableTools } from './modules/table-tools.js?v=1.9.0';
 import {
   DEFAULT_STATUS_WORKFLOW_STATES,
   MEETING_PRIORITY_DEFINITIONS,
@@ -35,7 +36,7 @@ const state = {
   functionListManager: null, bulkChoice: null,
   operationsTab: 'triage', operationsLoading: new Set(), triageSelection: new Set(), savedViewApplying: false, activeSavedView: {}, taskDependencyOptions: [], dependencyOptions: null, dependencyOptionsAll: false,
   dataCache: { projectId: null, entries: new Map(), versions: new Map() },
-  collapsedStatusGroups: new Set(), collapsedTaskGroups: new Set(), statusTransfer: null, overviewHierarchyLevel: 'areas', statusMatrixQuery: '', statusFunctionGroupFilter: '', statusFunctionGroupingMode: '', statusShowControllerColumn: false, statusShowUnassigned: false, statusShowEmptyGroups: false,
+  collapsedStatusGroups: new Set(), collapsedTaskGroups: new Set(), statusTransfer: null, overviewHierarchyLevel: 'areas', statusMatrixQuery: '', statusWorkflowFilter: null, statusWorkflowFilterScope: '', statusFunctionGroupFilter: '', statusFunctionGroupingMode: '', statusShowControllerColumn: false, statusShowUnassigned: false, statusShowEmptyGroups: false,
   statusMatrixSort: { key: '', columnId: null, direction: 1 }, statusColumnWidths: {}, statusColumnWidthProjectId: null, statusColumnResizeCleanup: null,
   hiddenColumns: { status: new Set(), tasks: new Set(), points: new Set(), external: new Set() }, plannerColumnResizeObserver: null,
   grouping: { status: 'category', tasks: '', notes: 'scope', history: 'hierarchy' },
@@ -5181,7 +5182,35 @@ function statusVisibilityColumns() {
   return [...columns.values(), { key: 'progress_updated', label: 'Ostatnia aktualizacja', group: { key: 'common', label: 'Wspólne' } }];
 }
 
+function statusStateFilterOptions() {
+  const known = allStatusWorkflowStates().map(item => ({ value: item.value, label: item.label + (Number(item.included) === 0 ? ' (wyłączony)' : '') }));
+  const available = new Set(known.map(item => item.value));
+  const groups = boardStatusGroups();
+  for (const row of boardStatusRows()) {
+    const group = groups.find(group => group.id === row.status_group_id);
+    const columns = row.status_subgroup_id ? group?.subgroups.find(subgroup => subgroup.id === row.status_subgroup_id)?.columns || [] : group?.columns || [];
+    const values = columns.filter(column => column.field_type === 'status').map(column => row.matrix_values?.[column.id] || row.status);
+    if (!values.length) values.push(row.status);
+    for (const value of values) if (value && !available.has(value)) { known.push({ value, label: value }); available.add(value); }
+  }
+  return known;
+}
+
+function syncStatusStateFilter() {
+  const widget = $('#status-state-filter');
+  if (!widget) return state.statusWorkflowFilter === null ? null : new Set(state.statusWorkflowFilter);
+  const checkboxes = [...widget.querySelectorAll('input[type="checkbox"]')];
+  const selected = checkboxes.filter(input => input.checked).map(input => input.value);
+  state.statusWorkflowFilter = selected.length === checkboxes.length ? null : selected;
+  const all = state.statusWorkflowFilter === null;
+  widget.querySelector('[data-filter-summary]').textContent = all ? 'Stany · wszystkie' : !selected.length ? 'Stany · brak' : selected.length === 1 ? checkboxes.find(input => input.checked).closest('label').textContent.trim() : `Stany · ${selected.length} wybrane`;
+  widget.querySelector('summary').classList.toggle('active-toggle', !all);
+  return all ? null : new Set(selected);
+}
+
 function renderStatus() {
+  const filterScope = `${state.me.current_project?.id}:${currentStatusBoard()?.id}`;
+  if (state.statusWorkflowFilterScope !== filterScope) { state.statusWorkflowFilterScope = filterScope; state.statusWorkflowFilter = null; }
   const rows = boardStatusRows();
   const metrics = boardStatusGroups().map(group => statusMatrixGroupMetrics(group, rows.filter(item => item.status_group_id === group.id)));
   metrics.push(statusMatrixProgress(rows.filter(item => !item.status_group_id), []));
@@ -5206,6 +5235,7 @@ function renderStatus() {
     <div class="table-view-tools status-table-view-tools">
       <div class="status-view-controls" role="group" aria-label="Układ i widoczność">
         <select id="status-function-group-filter" aria-label="Filtr grupy funkcyjnej">${selectOptions(functionGroupsInStatus.map(item => ({ value: item.id, label: item.name })), state.statusFunctionGroupFilter, 'Wszystkie grupy funkcyjne')}</select>
+        <div id="status-state-filter" title="Pokaż punkty, w których przynajmniej jeden podpunkt ma wybrany stan.">${multiFilterControl('workflow_states', statusStateFilterOptions(), 'Stany · wszystkie').replace('>Wyczyść<', '>Odznacz wszystko<')}</div>
         ${columnVisibilityControl('status', visibilityColumns)}
         <button type="button" class="mini ${state.statusFunctionGroupingMode ? 'active-toggle' : ''}" id="status-group-functional" aria-pressed="${Boolean(state.statusFunctionGroupingMode)}">${groupingLabels[state.statusFunctionGroupingMode] || 'Grupuj wg grupy funkcyjnej'}</button>
         <button type="button" class="mini ${state.statusShowEmptyGroups ? 'active-toggle' : ''}" id="status-show-empty" aria-pressed="${state.statusShowEmptyGroups}">Pokaż puste zakładki</button>
@@ -5217,6 +5247,8 @@ function renderStatus() {
       <div class="status-inline-metrics"><span><b>${d.progress || 0}%</b> postęp</span><span><b>${d.in_progress || 0}</b> w trakcie</span><span class="${d.blocked ? 'danger-text' : ''}"><b>${d.blocked || 0}</b> blokady/NOK</span></div>
     </div>
     <div id="status-matrix-content" class="status-matrix-content"></div></div>`;
+  $('#status-state-filter').querySelectorAll('input[type="checkbox"]').forEach(input => { input.checked = state.statusWorkflowFilter === null || state.statusWorkflowFilter.includes(input.value); });
+  bindTableFilters('#status-state-filter', drawStatusRows);
   $('#bulk-status-open').addEventListener('click', openBulkStatus);
   $('#status-matrix-search').addEventListener('input', event => { state.statusMatrixQuery = event.target.value; drawStatusRows(); });
   $('#status-function-group-filter').addEventListener('change', event => { state.statusFunctionGroupFilter = event.target.value; drawStatusRows(); });
@@ -5252,11 +5284,14 @@ function bindStatusModeButtons() {
 
 function drawStatusRows() {
   const root = $('#status-matrix-content'); if (!root) return;
+  const pivotScroll = new Map([...root.querySelectorAll('[data-status-pivot-scroll]')].map(table => [table.dataset.statusPivotScroll, table.scrollLeft]));
   state.statusColumnResizeCleanup?.();
   const query = String(state.statusMatrixQuery || '').trim().toLocaleLowerCase('pl');
-  const matches = item => (!state.statusFunctionGroupFilter || Number(item.function_group_id) === Number(state.statusFunctionGroupFilter)) && (!query || `${item.function_detail} ${item.function_group_name || ''} ${controllerLabel(item)} ${item.current_note || ''} ${Object.values(item.matrix_values || {}).join(' ')}`.toLocaleLowerCase('pl').includes(query));
+  const selectedStates = syncStatusStateFilter();
   const groups = boardStatusGroups();
-  const matchedRows = boardStatusRows().filter(matches);
+  const scopeColumns = new Map(groups.flatMap(group => [[`${group.id}:0`, group.columns || []], ...(group.subgroups || []).map(subgroup => [`${group.id}:${subgroup.id}`, subgroup.columns || []])]));
+  const matches = item => (!state.statusFunctionGroupFilter || Number(item.function_group_id) === Number(state.statusFunctionGroupFilter)) && (!query || `${item.function_detail} ${item.function_group_name || ''} ${controllerLabel(item)} ${item.current_note || ''} ${Object.values(item.matrix_values || {}).join(' ')}`.toLocaleLowerCase('pl').includes(query));
+  const matchedRows = boardStatusRows().filter(item => matches(item) && matchesStatusStates(item, scopeColumns.get(`${item.status_group_id}:${item.status_subgroup_id || 0}`) || [], selectedStates));
   state.statusShowControllerColumn = state.statusFunctionGroupingMode !== 'global' && new Set(matchedRows.map(item => Number(item.controller_id)).filter(Boolean)).size > 1;
   if (state.statusFunctionGroupingMode === 'global') root.innerHTML = statusFunctionalGlobalHtml(matchedRows, groups);
   else {
@@ -5264,6 +5299,7 @@ function drawStatusRows() {
     const unassigned = matchedRows.filter(item => !item.status_group_id);
     root.innerHTML = sections + (state.statusShowUnassigned && unassigned.length ? statusMatrixFallbackHtml(unassigned) : '') || '<div class="empty">Brak punktów statusu w wybranym zakresie.</div>';
   }
+  root.querySelectorAll('[data-status-pivot-scroll]').forEach(table => { table.scrollLeft = pivotScroll.get(table.dataset.statusPivotScroll) || 0; });
   $$('[data-status-matrix-toggle]').forEach(button => button.addEventListener('click', () => { const key = button.dataset.statusMatrixToggle; if (state.collapsedStatusGroups.has(key)) state.collapsedStatusGroups.delete(key); else state.collapsedStatusGroups.add(key); drawStatusRows(); }));
   $$('[data-status-global-toggle]').forEach(button => button.addEventListener('click', () => { const key = button.dataset.statusGlobalToggle; if (state.collapsedStatusGroups.has(key)) state.collapsedStatusGroups.delete(key); else state.collapsedStatusGroups.add(key); drawStatusRows(); }));
   $$('[data-status-sort-column]').forEach(button => button.addEventListener('click', () => {
@@ -5281,6 +5317,7 @@ function drawStatusRows() {
   bindStatusColumnResizers(root);
   $$('[data-status-cell]').forEach(button => button.addEventListener('click', event => { event.stopPropagation(); const item = state.status.find(row => row.id === Number(button.dataset.id)); const column = (state.config.status_groups || []).flatMap(group => [...(group.columns || []), ...(group.subgroups || []).flatMap(subgroup => subgroup.columns || [])]).find(value => value.id === Number(button.dataset.column)); editStatusMatrixCell(item, column, button); }));
   $$('[data-status-open]').forEach(button => button.addEventListener('click', event => { event.stopPropagation(); openRecord('status', state.status.find(item => item.id === Number(button.dataset.statusOpen))); }));
+  $$('#status-matrix-content [data-status-pivot-record]').forEach(cell => cell.addEventListener('contextmenu', event => showStatusContext(event, state.status.find(item => item.id === Number(cell.dataset.statusPivotRecord)))));
   $$('#status-matrix-content tr[data-id]').forEach(row => {
     const item = state.status.find(entry => entry.id === Number(row.dataset.id));
     appendEditLockNote(row, item, 'td');
@@ -5393,7 +5430,12 @@ function statusMatrixProgressHtml(metrics) {
   return `<span class="matrix-progress"><b>${metrics.done}/${metrics.total}</b><i><u style="width:${metrics.progress}%"></u></i><strong>${metrics.progress}%</strong></span>`;
 }
 
-function statusMatrixTableHtml(rows, columns, emptyLabel, keyPrefix = '') {
+function statusMatrixCellButton(item, column) {
+  const value = item.matrix_values?.[column.id] ?? (column.field_type === 'status' ? item.status : '');
+  return `<button type="button" data-status-cell data-id="${item.id}" data-column="${column.id}" aria-label="${escapeHtml(`${item.function_detail} · ${column.name}`)}" title="${escapeHtml(column.description || (column.field_type === 'status' ? `${column.name}: ${badgeMap[value]?.[0] || value}` : `Edytuj: ${column.name}`))}">${column.field_type === 'status' ? statusSymbol(value, true) : `<span class="matrix-text-value">${escapeHtml(value || '—')}</span>`}</button>`;
+}
+
+function statusMatrixTableHtml(rows, columns, emptyLabel, keyPrefix = '', pivot = false) {
   if (!rows.length) return `<div class="empty compact-empty">${escapeHtml(emptyLabel)}</div>`;
   const hidden = state.hiddenColumns.status || new Set();
   const visibleColumns = columns.filter(column => !hidden.has(`matrix_${column.id}`));
@@ -5417,6 +5459,7 @@ function statusMatrixTableHtml(rows, columns, emptyLabel, keyPrefix = '') {
     }
     return controllerHierarchyOrder(a) - controllerHierarchyOrder(b) || Number(a.id) - Number(b.id);
   });
+  if (pivot) return statusPivotTableHtml(sortedRows, visibleColumns, { state, escapeHtml, controllerLabel, cellHtml: statusMatrixCellButton, columnAttributes: statusColumnAttributes, displayDateTime, keyPrefix });
   let previousFunctionGroup = null;
   const body = sortedRows.map(item => {
     const functionGroup = item.function_group_name || 'Bez grupy funkcyjnej';
@@ -5428,8 +5471,7 @@ function statusMatrixTableHtml(rows, columns, emptyLabel, keyPrefix = '') {
     previousFunctionGroup = functionIdentity;
     if (functionCollapsed) return groupHeader;
     return `${groupHeader}<tr data-id="${item.id}">${showController ? `<td class="matrix-controller-cell" ${statusColumnAttributes('controller')}><b>${escapeHtml(controllerLabel(item))}</b></td>` : ''}${visibleColumns.map(column => {
-    const value = item.matrix_values?.[column.id] ?? (column.field_type === 'status' ? item.status : '');
-    return `<td class="matrix-cell ${column.field_type}" ${statusColumnAttributes(`column:${column.id}`)}><button type="button" data-status-cell data-id="${item.id}" data-column="${column.id}" title="${escapeHtml(column.description || (column.field_type === 'status' ? `${column.name}: ${badgeMap[value]?.[0] || value}` : `Edytuj: ${column.name}`))}">${column.field_type === 'status' ? statusSymbol(value, true) : `<span class="matrix-text-value">${escapeHtml(value || '—')}</span>`}</button></td>`;
+    return `<td class="matrix-cell ${column.field_type}" ${statusColumnAttributes(`column:${column.id}`)}>${statusMatrixCellButton(item, column)}</td>`;
   }).join('')}${updateHidden ? '' : `<td class="matrix-last-update" ${statusColumnAttributes('updated')}>${item.progress_updated_at ? `<b>${displayDateTime(item.progress_updated_at)}</b><small>${escapeHtml(item.progress_updated_by_name || 'użytkownik historyczny')}</small>` : '<span>Brak zmian postępu</span>'}</td>`}<td class="matrix-row-action"><button type="button" class="mini" data-status-open="${item.id}" title="Otwórz szczegóły">•••</button></td></tr>`;
   }).join('');
   const resizeHandle = key => `<i class="status-column-resizer" data-status-column-resizer="${escapeHtml(key)}" title="Przeciągnij, aby zmienić szerokość. Kliknij dwukrotnie, aby przywrócić dopasowanie automatyczne."></i>`;
@@ -5448,10 +5490,10 @@ function statusMatrixGroupHtml(group, rows, keyPrefix = '') {
   const key = `${keyPrefix}group:${group.id}`; const collapsed = state.collapsedStatusGroups.has(key); const metrics = statusMatrixGroupMetrics(group, rows);
   const directRows = rows.filter(item => !item.status_subgroup_id);
   const directVisible = directRows.length || (state.statusShowEmptyGroups && ((group.columns || []).length || !(group.subgroups || []).length));
-  return `<section class="status-matrix-group" data-status-matrix-group="${group.id}"><header><button type="button" data-status-matrix-toggle="${key}" aria-expanded="${!collapsed}"><span>${collapsed ? '▸' : '▾'}</span><span><b class="matrix-group-title">${escapeHtml(group.name)}</b>${group.description ? `<small>${escapeHtml(group.description)}</small>` : ''}</span>${statusMatrixProgressHtml(metrics)}</button></header>${collapsed ? '' : `<div class="status-matrix-group-body">${directVisible ? `<section class="status-matrix-scope direct">${statusMatrixTableHtml(directRows, group.columns || [], 'Brak punktów bezpośrednio w tej grupie.', `${key}:direct:`)}</section>` : ''}${(group.subgroups || []).map(subgroup => {
+  return `<section class="status-matrix-group" data-status-matrix-group="${group.id}"><header><button type="button" data-status-matrix-toggle="${key}" aria-expanded="${!collapsed}"><span>${collapsed ? '▸' : '▾'}</span><span><b class="matrix-group-title">${escapeHtml(group.name)}</b>${group.description ? `<small>${escapeHtml(group.description)}</small>` : ''}</span>${statusMatrixProgressHtml(metrics)}</button></header>${collapsed ? '' : `<div class="status-matrix-group-body">${directVisible ? `<section class="status-matrix-scope direct">${statusMatrixTableHtml(directRows, group.columns || [], 'Brak punktów bezpośrednio w tej grupie.', `${key}:direct:`, Boolean(group.pivot_view))}</section>` : ''}${(group.subgroups || []).map(subgroup => {
     const subgroupRows = rows.filter(item => Number(item.status_subgroup_id) === Number(subgroup.id)); const subKey = `${keyPrefix}subgroup:${subgroup.id}`; const subCollapsed = state.collapsedStatusGroups.has(subKey); const subMetrics = statusMatrixProgress(subgroupRows, subgroup.columns || []);
     if (!subgroupRows.length && !state.statusShowEmptyGroups) return '';
-    return `<section class="status-matrix-scope subgroup" data-status-matrix-subgroup="${subgroup.id}"><header><button type="button" data-status-matrix-toggle="${subKey}" aria-expanded="${!subCollapsed}"><span>${subCollapsed ? '▸' : '▾'}</span><span><b>${escapeHtml(subgroup.name)}</b>${subgroup.description ? `<small>${escapeHtml(subgroup.description)}</small>` : ''}</span>${statusMatrixProgressHtml(subMetrics)}</button></header>${subCollapsed ? '' : statusMatrixTableHtml(subgroupRows, subgroup.columns || [], 'Brak punktów w tej podgrupie.', `${subKey}:`)}</section>`;
+    return `<section class="status-matrix-scope subgroup" data-status-matrix-subgroup="${subgroup.id}"><header><button type="button" data-status-matrix-toggle="${subKey}" aria-expanded="${!subCollapsed}"><span>${subCollapsed ? '▸' : '▾'}</span><span><b>${escapeHtml(subgroup.name)}</b>${subgroup.description ? `<small>${escapeHtml(subgroup.description)}</small>` : ''}</span>${statusMatrixProgressHtml(subMetrics)}</button></header>${subCollapsed ? '' : statusMatrixTableHtml(subgroupRows, subgroup.columns || [], 'Brak punktów w tej podgrupie.', `${subKey}:`, Boolean(subgroup.pivot_view))}</section>`;
   }).join('')}</div>`}</section>`;
 }
 
@@ -6170,8 +6212,8 @@ function statusLayoutPayload(groups = boardStatusGroups(), stateSets = undefined
   return {
     format: 'plc-status-layout', version: 1, state_sets: stateSets, board: { name: currentStatusBoard()?.name, description: currentStatusBoard()?.description }, exported_at: new Date().toISOString(),
     groups: groups.map(group => ({
-      name: group.name, description: group.description || '', default_points: group.default_points, columns: (group.columns || []).map(column),
-      subgroups: (group.subgroups || []).map(subgroup => ({ name: subgroup.name, description: subgroup.description || '', default_points: subgroup.default_points, columns: (subgroup.columns || []).map(column) }))
+      name: group.name, description: group.description || '', pivot_view: Number(group.pivot_view || 0), default_points: group.default_points, columns: (group.columns || []).map(column),
+      subgroups: (group.subgroups || []).map(subgroup => ({ name: subgroup.name, description: subgroup.description || '', pivot_view: Number(subgroup.pivot_view || 0), default_points: subgroup.default_points, columns: (subgroup.columns || []).map(column) }))
     }))
   };
 }
@@ -6187,7 +6229,7 @@ async function exportStatusLayout(format = 'json') {
     const selected = groups.map(group => ({ ...full.groups.find(item => item.id === group.id), subgroups: (full.groups.find(item => item.id === group.id)?.subgroups || []).filter(subgroup => group.subgroups.some(item => item.id === subgroup.id)) }));
     downloadBlob(new Blob([JSON.stringify(statusLayoutPayload(selected, full.state_sets), null, 2)], { type: 'application/json' }), `${code}-uklad-statusu.json`);
   }
-  toast(`Wyeksportowano wybrany układ · ${groups.length} grup${format === 'txt' ? '. TXT zawiera sam układ. Zestawy stanów i wiersze domyślne przenosi JSON.' : ''}`);
+  toast(`Wyeksportowano wybrany układ · ${groups.length} grup${format === 'txt' ? '. TXT zawiera sam układ. Zestawy stanów, widok Pivot i wiersze domyślne przenosi JSON.' : ''}`);
 }
 
 async function importStatusLayoutFile(event) {
@@ -6991,6 +7033,7 @@ async function editStatusGroup(id = null) {
   const result = await uiForm({ title: item ? 'Edytuj grupę statusu' : 'Dodaj grupę statusu', description: 'Grupa może mieć własne kolumny albo dziedziczyć układ z dowolnej innej grupy lub podgrupy.', submitLabel: item ? 'Zapisz grupę' : 'Dodaj grupę', fields: [
     { name: 'name', label: 'Nazwa grupy', value: item?.name || '', required: true },
     { name: 'inheritance_source', label: 'Układ kolumn i podpunktów', type: 'select', value: statusInheritanceValue(item), options: statusInheritanceOptions(item?.id), full: true },
+    { name: 'pivot_view', label: 'Pivot — podpunkty w wierszach, punkty w kolumnach', type: 'checkbox', value: Boolean(item?.pivot_view), full: true, hint: 'Tylko punkty bezpośrednio w tej grupie. Podgrupy mają osobne ustawienie. Zmienia wyłącznie widok.' },
     { name: 'description', label: 'Opis (opcjonalnie)', type: 'textarea', value: item?.description || '', rows: 3, full: true }
   ] });
   if (!result) return;
@@ -7062,6 +7105,7 @@ async function editStatusSubgroup(groupId, id = null) {
   const fields = [
     { name: 'name', label: 'Nazwa podgrupy', value: item?.name || '', required: true },
     { name: 'inheritance_source', label: 'Układ kolumn i podpunktów', type: 'select', value: statusInheritanceValue(item, true), options: statusInheritanceOptions(group.id, item?.id, true), full: true },
+    { name: 'pivot_view', label: 'Pivot — podpunkty w wierszach, punkty w kolumnach', type: 'checkbox', value: Boolean(item?.pivot_view), full: true, hint: 'Dotyczy tylko tej podgrupy, niezależnie od widoku grupy nadrzędnej i źródła kolumn.' },
     { name: 'description', label: 'Opis (opcjonalnie)', type: 'textarea', value: item?.description || '', rows: 3, full: true }
   ];
   const result = await uiForm({ title: item ? `Edytuj podgrupę · ${group.name}` : `Dodaj podgrupę · ${group.name}`, submitLabel: item ? 'Zapisz podgrupę' : 'Dodaj podgrupę', fields });

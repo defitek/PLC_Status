@@ -147,7 +147,7 @@ test('upgrade of the previous schema attaches existing data to one board without
   sql.exec(`INSERT INTO status_groups_old SELECT id,project_id,name,description,inherit_from_group_id,inherit_from_subgroup_id,sort_order,active,created_at,updated_at FROM status_groups;
     DROP TABLE status_groups; ALTER TABLE status_groups_old RENAME TO status_groups;
     DROP INDEX idx_status_board; ALTER TABLE status_items DROP COLUMN board_id; DROP TABLE status_boards;
-    DELETE FROM schema_migrations WHERE id='071-independent-status-boards';`);
+    DELETE FROM schema_migrations WHERE id IN ('071-independent-status-boards','074-status-scope-pivot');`);
   sql.close();
   let reopened;
   try {
@@ -157,6 +157,7 @@ test('upgrade of the previous schema attaches existing data to one board without
     assert.equal(point.status_group_id, f.group.id);
     assert.equal(point.matrix_values[f.column.id], 'Device 1');
     assert.equal(point.board_id, reopened.statusBoards()[0].id);
+    assert.equal(reopened.config().status_groups.find(group => group.id === f.group.id).pivot_view, 0);
     reopened.close(); reopened = openDatabase(f.path);
     assert.equal(reopened.statusBoards().length, 1);
   } finally { reopened?.close(); rmSync(join(f.path, '..'), { recursive: true, force: true }); }

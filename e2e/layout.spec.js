@@ -1816,6 +1816,116 @@ test('zestawy stanów można konfigurować i przypisywać podpunktom bez utraty 
   await expectViewportContained(page);
 });
 
+async function createPivotExample(page, suffix) {
+  return page.evaluate(async suffix => {
+    const request = async (path, body) => {
+      const response = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const value = await response.json(); if (!response.ok) throw new Error(value.error); return value;
+    };
+    const board = await request('/api/status-boards', { name: `Dokumentacja ${suffix}` });
+    const group = await request('/api/status-groups', { name: 'Documentation', board_id: board.id });
+    const basic = await request(`/api/status-groups/${group.id}/columns`, { name: 'Type of documentation', field_type: 'text', column_role: 'basic' });
+    const delivered = await request(`/api/status-groups/${group.id}/columns`, { name: 'Delivered', field_type: 'status', include_in_progress: 1 });
+    const checked = await request(`/api/status-groups/${group.id}/columns`, { name: 'Checked', field_type: 'status', include_in_progress: 1 });
+    const subgroup = await request(`/api/status-groups/${group.id}/subgroups`, { name: 'Safety' });
+    const other = await request(`/api/status-groups/${group.id}/subgroups`, { name: 'Other' });
+    const plcs = await fetch('/api/controllers').then(r => r.json());
+    const points = [];
+    for (const [title, plc, scope, first, second] of [
+      ['BFW', plcs[0], null, 'Done', 'In progress'], ['Eplan', plcs[0], null, 'Never checked', 'Never checked'],
+      ['BFW', plcs[1], null, 'Never checked', 'Done'], ['Safety layout', plcs[0], subgroup.id, 'Done', 'Done'],
+      ['Checklist', plcs[0], other.id, 'Never checked', 'Never checked']
+    ]) points.push(await request('/api/status', { controller: plc.code, board_id: board.id, status_group_id: group.id, status_subgroup_id: scope, status: 'Never checked', matrix_values: { [basic.id]: title, [delivered.id]: first, [checked.id]: second } }));
+    return { board, group, basic, delivered, checked, subgroup, other, points, plcs: plcs.slice(0, 2) };
+  }, suffix);
+}
+
+test('Status Pivot ma osobny widok grupy i podgrup oraz edytuje właściwy punkt na właściwym PLC', async ({ page }, testInfo) => {
+  const setup = await createPivotExample(page, `${testInfo.project.name}-${Date.now()}`);
+  await page.reload(); await openView(page, 'settings');
+  await page.locator('[data-config-panel="status_matrix"]').click();
+  await page.locator('[data-status-board-select]').selectOption(String(setup.board.id));
+  await selectStatusConfigScope(page, setup.group.id, setup.subgroup.id);
+  await page.locator('.sc-detail-heading > .sc-menu > summary').click();
+  await page.locator('.sc-detail-heading .edit-status-subgroup').click();
+  await page.locator('#action-fields [name="pivot_view"]').check();
+  await page.locator('#action-submit').click();
+  await expect(page.locator('.sc-pivot-badge')).toHaveText('Pivot');
+  await page.locator('#config-full-close').click(); await openView(page, 'status');
+  await page.locator(`[data-status-board="${setup.board.id}"]`).click();
+  const group = page.locator(`[data-status-matrix-group="${setup.group.id}"]`);
+  await expect(group.locator('.direct .status-pivot-table')).toHaveCount(0);
+  await expect(group.locator(`[data-status-matrix-subgroup="${setup.subgroup.id}"] .status-pivot-table`)).toHaveCount(1);
+  await expect(group.locator(`[data-status-matrix-subgroup="${setup.other.id}"] .status-pivot-table`)).toHaveCount(0);
+  await openView(page, 'settings'); await page.locator('[data-config-panel="status_matrix"]').click();
+  await selectStatusConfigScope(page, setup.group.id);
+  await page.locator('.sc-detail-heading > .sc-menu > summary').click();
+  await page.locator('.sc-detail-heading .edit-status-group').click();
+  await page.locator('#action-fields [name="pivot_view"]').check();
+  await page.locator('#action-cancel').click();
+  await page.locator('.sc-detail-heading > .sc-menu > summary').click();
+  await page.locator('.sc-detail-heading .edit-status-group').click();
+  await expect(page.locator('#action-fields [name="pivot_view"]')).not.toBeChecked();
+  await page.locator('#action-fields [name="pivot_view"]').check(); await page.locator('#action-submit').click();
+  await page.locator('#config-full-close').click(); await openView(page, 'status');
+  await expect(group.locator('.direct .status-pivot-table')).toHaveCount(2);
+  const firstTable = group.locator('.direct .status-pivot-table').first();
+  await expect(firstTable.locator('thead th.status-pivot-record')).toHaveCount(2);
+  await expect(firstTable.locator('thead')).toContainText('BFW'); await expect(firstTable.locator('thead')).toContainText('Eplan');
+  await expect(firstTable.locator('tbody th.status-pivot-label .matrix-sort-button>span')).toHaveText(['Delivered', 'Checked']);
+  const unchanged = await page.evaluate(async board => (await fetch(`/api/status?board_id=${board}`).then(r => r.json())).map(point => ({ id: point.id, values: point.matrix_values, status: point.status, updated_at: point.updated_at })), setup.board.id);
+  expect(unchanged.sort((a,b) => a.id-b.id)).toEqual(setup.points.map(point => ({ id: point.id, values: point.matrix_values, status: point.status, updated_at: point.updated_at })).sort((a,b) => a.id-b.id));
+  await firstTable.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: `/tmp/status-pivot-${testInfo.project.name}.png` });
+  const button = group.locator(`[data-status-cell][data-id="${setup.points[0].id}"][data-column="${setup.checked.id}"]`);
+  await button.click(); await page.locator('[data-matrix-status-value="Done"]').click();
+  await expect(page.locator('.matrix-status-popover')).not.toBeVisible();
+  const edited = await page.evaluate(async id => fetch(`/api/status/${id}`).then(r => r.json()), setup.points[0].id);
+  expect(edited.matrix_values[setup.checked.id]).toBe('Done');
+  const otherPlc = await page.evaluate(async id => fetch(`/api/status/${id}`).then(r => r.json()), setup.points[2].id);
+  expect(otherPlc.matrix_values).toEqual(setup.points[2].matrix_values);
+  await firstTable.locator(`[data-status-cell][data-id="${setup.points[0].id}"][data-column="${setup.basic.id}"]`).click();
+  await page.locator('.matrix-text-popover input').fill('BFW rev. 2');
+  await page.locator('.matrix-text-popover .confirm').click();
+  await expect(firstTable.locator('thead')).toContainText('BFW rev. 2');
+  await firstTable.locator(`[data-status-open="${setup.points[0].id}"]`).click();
+  await expect(page.locator('#modal')).toBeVisible();
+  await expect(page.locator(`#modal [data-matrix-value][data-column="${setup.basic.id}"]`)).toHaveValue('BFW rev. 2');
+  await page.locator('#close').click();
+  await expect(page.locator('#title')).toHaveText('Status');
+  await expectViewportContained(page);
+});
+
+test('filtr stanów Statusu jest wielokrotny, wspólny dla tablicy i zachowuje wybór po odświeżeniu widoku', async ({ page }, testInfo) => {
+  const setup = await createPivotExample(page, `Filtry-${testInfo.project.name}-${Date.now()}`);
+  await page.evaluate(async group => fetch(`/api/status-groups/${group.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...group, pivot_view: 1 }) }), setup.group);
+  await page.reload(); await openView(page, 'status'); await page.locator(`[data-status-board="${setup.board.id}"]`).click();
+  const menu = page.locator('#status-state-filter details');
+  await menu.locator('summary').click(); await menu.locator('[data-filter-clear]').click();
+  await expect(page.locator('#status-matrix-content')).toContainText('Brak punktów');
+  await expect(menu).toHaveAttribute('open', '');
+  await menu.locator('input[value="Done"]').check();
+  const record = id => page.locator(`#status-matrix-content [data-status-open="${id}"]`);
+  await expect(record(setup.points[0].id)).toBeVisible(); await expect(record(setup.points[2].id)).toBeVisible();
+  await expect(record(setup.points[1].id)).toHaveCount(0); await expect(record(setup.points[3].id)).toBeVisible();
+  await menu.locator('input[value="In progress"]').check(); await expect(menu).toHaveAttribute('open', '');
+  await menu.locator('input[value="Done"]').uncheck();
+  await expect(record(setup.points[0].id)).toBeVisible(); await expect(record(setup.points[2].id)).toHaveCount(0);
+  await menu.locator('summary').click();
+  await page.locator('.status-view-menu').filter({ hasText: 'Zapisane widoki' }).locator('summary').first().click();
+  await page.locator('[data-saved-view-save]').click();
+  await page.locator('#action-fields [name="name"]').fill(`Tylko w trakcie ${testInfo.project.name}`);
+  await page.locator('#action-submit').click();
+  await expect(record(setup.points[0].id)).toBeVisible(); await expect(record(setup.points[2].id)).toHaveCount(0);
+  await menu.locator('summary').click(); await menu.locator('[data-filter-select-all]').click();
+  await expect(record(setup.points[1].id)).toBeVisible();
+  await menu.locator('summary').click();
+  await page.locator('.status-view-menu').filter({ hasText: 'Zapisane widoki' }).locator('summary').first().click();
+  await page.locator('[data-saved-view-select]').selectOption({ label: `Mój · Tylko w trakcie ${testInfo.project.name}` });
+  await expect(record(setup.points[1].id)).toHaveCount(0); await expect(record(setup.points[0].id)).toBeVisible();
+  await expectViewportContained(page);
+});
+
 test('konfigurator importuje grupy statusu z tekstu z tabulatorami', async ({ page }, testInfo) => {
   const suffix = `${testInfo.project.name}-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
   const groupName = `Import tekstowy ${suffix}`;

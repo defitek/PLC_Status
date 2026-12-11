@@ -137,6 +137,32 @@
 .column-picker-group-actions { display:flex; align-items:center; gap:5px; padding:3px; }
 .column-picker-group-actions button { flex:1; }
 
+.sc-pivot-badge { display:inline-block; margin-left:9px; padding:3px 7px; color:var(--sc-accent-text); background:var(--blue-soft); border:1px solid var(--line); border-radius:5px; font-size:10px; font-weight:500; vertical-align:middle; }
+.status-pivot-scope { min-width:0; margin-bottom:9px; }
+.status-pivot-scope:last-child { margin-bottom:0; }
+.status-pivot-scope-heading { padding:6px 9px; color:var(--text); background:var(--panel-alt); border-bottom:1px solid var(--line); }
+.status-pivot-scope-heading>button { display:flex; align-items:center; gap:7px; width:100%; min-height:26px; padding:0; text-align:left; color:inherit; background:transparent; border:0; font-size:11px; }
+.status-pivot-scope-heading i { font-style:normal; }
+.status-pivot-scope-heading small { margin-left:auto; color:var(--muted); font-size:10px; }
+.status-pivot-table table { width:100%; table-layout:fixed; border-collapse:separate; border-spacing:0; }
+.status-pivot-table col:first-child { width:175px; }
+.status-pivot-table caption { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+.status-pivot-table :is(th,td) { min-width:125px; vertical-align:middle; border-right:1px solid var(--line); border-bottom:1px solid var(--line); }
+.status-pivot-table th.status-pivot-label { position:sticky; left:0; width:175px; min-width:150px; max-width:280px; z-index:2; color:var(--text); background:var(--panel-alt); text-align:left; padding:7px 10px; }
+.status-pivot-table thead th.status-pivot-label { z-index:4; }
+.status-pivot-table :is(thead th,tfoot th) { top:auto; font-size:11px; font-weight:500; }
+.status-pivot-table th.status-pivot-record { position:relative; left:auto; top:auto; min-width:125px; max-width:300px; padding:4px 8px; background:var(--panel-alt); z-index:1; }
+.status-pivot-record-content { display:flex; align-items:center; gap:5px; min-width:0; }
+.status-pivot-record-content>[data-status-cell] { flex:1; width:0; min-height:30px; text-align:center; justify-items:center; }
+.status-pivot-record-content .matrix-text-value { white-space:normal; overflow-wrap:anywhere; }
+.status-pivot-record-content .status-pivot-details { flex:0 0 25px; width:25px; min-height:25px; padding:0; font-size:12px; }
+.status-pivot-lock { font-size:10px; }
+.status-pivot-table .matrix-cell.text>button { text-align:center; justify-items:center; }
+.status-pivot-table .matrix-last-update { min-width:125px; padding:6px; background:var(--surface); }
+.status-pivot-table .matrix-last-update b,.status-pivot-table .matrix-last-update small { font-size:9px; }
+.status-pivot-table .matrix-sort-button { min-height:28px; font-size:11px; }
+#status-state-filter .table-filter-menu>summary { min-height:30px; }
+
 @media (max-width:700px) {
   .status-board-inline { flex-basis:100%; }
   .status-search-tools { flex-basis:100%; flex-wrap:wrap; }

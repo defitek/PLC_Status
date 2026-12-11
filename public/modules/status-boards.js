@@ -8,7 +8,7 @@ export function createStatusBoardUI({ state, $, $$, escapeHtml: esc, api, uiForm
   }
   function select(id) {
     state.statusBoardId = Number(id);
-    state.statusMatrixQuery = ''; state.statusFunctionGroupFilter = '';
+    state.statusMatrixQuery = ''; state.statusFunctionGroupFilter = ''; state.statusWorkflowFilter = null;
     state.hiddenColumns.status = new Set(); state.statusMatrixSort = { key: '', columnId: null, direction: 1 };
     state.activeSavedView.status = null;
     if (state.configPanel === 'status_matrix') refreshConfigPanel();

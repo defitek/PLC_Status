@@ -317,6 +317,7 @@ export function createTableTools(dependencies) {
         if (widget.querySelector('[data-filter-date]')) widget.querySelector('[data-filter-date]').value = saved.date || '';
       }
     });
+    if (module === 'status' && !config.filters?.workflow_states) $$('#status-state-filter input[type="checkbox"]').forEach(input => { input.checked = true; });
     updateFilterSummaries(root);
     if (module === 'tasks' && root !== '#task-filter-bar') updateFilterSummaries('#task-filter-bar');
     redraw();

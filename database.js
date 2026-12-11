@@ -207,10 +207,12 @@ function createRepository(db, defaultProjectId) {
         const subgroupKey = subgroupName.toLocaleLowerCase('pl-PL');
         if (subgroupNames.has(subgroupKey)) throw appError(`Powtórzona podgrupa „${subgroupName}” w „${name}”`);
         subgroupNames.add(subgroupKey);
-        return { name: subgroupName, description: clean(subgroup.description).slice(0, 2000), columns: normalizedColumns(subgroup.columns || [], `${name} → ${subgroupName}`), default_points: subgroup.default_points };
+        if (subgroup.pivot_view !== undefined && ![0, 1, false, true].includes(subgroup.pivot_view)) throw appError('Nieprawidłowe ustawienie widoku Pivot');
+        return { name: subgroupName, pivot_view: subgroup.pivot_view, description: clean(subgroup.description).slice(0, 2000), columns: normalizedColumns(subgroup.columns || [], `${name} → ${subgroupName}`), default_points: subgroup.default_points };
       });
       if (subgroups.length > 100) throw appError(`Grupa „${name}” zawiera zbyt wiele podgrup`);
-      return { name, description: clean(group.description).slice(0, 2000), columns: normalizedColumns(group.columns || [], name), subgroups, default_points: group.default_points };
+      if (group.pivot_view !== undefined && ![0, 1, false, true].includes(group.pivot_view)) throw appError('Nieprawidłowe ustawienie widoku Pivot');
+      return { name, pivot_view: group.pivot_view, description: clean(group.description).slice(0, 2000), columns: normalizedColumns(group.columns || [], name), subgroups, default_points: group.default_points };
     });
     let importedColumns = 0; let importedSubgroups = 0; let importedSets = new Map();
     const projectId = activeProjectId();
@@ -255,8 +257,8 @@ function createRepository(db, defaultProjectId) {
         let groupId;
         if (storedGroup) {
           groupId = storedGroup.id;
-          db.prepare('UPDATE status_groups SET name=?,description=?,sort_order=?,active=1,updated_at=CURRENT_TIMESTAMP WHERE id=?').run(group.name, group.description, groupIndex, groupId);
-        } else groupId = insertRecord('status_groups', { project_id: projectId, board_id: boardId, name: group.name, description: group.description, sort_order: groupIndex, active: 1 });
+          db.prepare('UPDATE status_groups SET name=?,description=?,pivot_view=?,sort_order=?,active=1,updated_at=CURRENT_TIMESTAMP WHERE id=?').run(group.name, group.description, Number(group.pivot_view ?? storedGroup.pivot_view), groupIndex, groupId);
+        } else groupId = insertRecord('status_groups', { project_id: projectId, board_id: boardId, name: group.name, description: group.description, pivot_view: Number(group.pivot_view || 0), sort_order: groupIndex, active: 1 });
         applyColumns(groupId, null, group.columns);
         if (group.default_points !== undefined) pointDefaults.importPortable(groupId, null, group.default_points);
         db.prepare('UPDATE status_subgroups SET sort_order=sort_order+? WHERE status_group_id=?').run(group.subgroups.length + 1, groupId);
@@ -265,8 +267,8 @@ function createRepository(db, defaultProjectId) {
           let subgroupId;
           if (storedSubgroup) {
             subgroupId = storedSubgroup.id;
-            db.prepare('UPDATE status_subgroups SET name=?,description=?,sort_order=?,active=1,updated_at=CURRENT_TIMESTAMP WHERE id=?').run(subgroup.name, subgroup.description, subgroupIndex, subgroupId);
-          } else subgroupId = insertRecord('status_subgroups', { status_group_id: groupId, name: subgroup.name, description: subgroup.description, sort_order: subgroupIndex, active: 1 });
+            db.prepare('UPDATE status_subgroups SET name=?,description=?,pivot_view=?,sort_order=?,active=1,updated_at=CURRENT_TIMESTAMP WHERE id=?').run(subgroup.name, subgroup.description, Number(subgroup.pivot_view ?? storedSubgroup.pivot_view), subgroupIndex, subgroupId);
+          } else subgroupId = insertRecord('status_subgroups', { status_group_id: groupId, name: subgroup.name, description: subgroup.description, pivot_view: Number(subgroup.pivot_view || 0), sort_order: subgroupIndex, active: 1 });
           importedSubgroups += 1;
           applyColumns(groupId, subgroupId, subgroup.columns);
           if (subgroup.default_points !== undefined) pointDefaults.importPortable(groupId, subgroupId, subgroup.default_points);
@@ -5683,6 +5685,7 @@ function createRepository(db, defaultProjectId) {
       const previousBoard = id ? one('SELECT board_id FROM status_groups WHERE id=? AND project_id=?', id, activeProjectId())?.board_id : null;
       const boardId = boards.get(input.board_id ?? previousBoard, true).id;
       if (previousBoard && previousBoard !== boardId) throw appError('Grupy nie można przenieść między tablicami; skopiuj jej układ');
+      if (Object.hasOwn(input, 'pivot_view') && ![0, 1, false, true, '0', '1'].includes(input.pivot_view)) throw appError('Nieprawidłowe ustawienie widoku Pivot');
       const name = clean(input.name);
       const description = clean(input.description);
       if (!name) throw appError('Nazwa grupy statusu jest wymagana');
@@ -5695,12 +5698,12 @@ function createRepository(db, defaultProjectId) {
           ? parseStatusInheritance(input.inheritance_source, id)
           : { inherit_from_group_id: asId(previous.inherit_from_group_id), inherit_from_subgroup_id: asId(previous.inherit_from_subgroup_id) };
         assertStatusInheritanceAcyclic(`group:${id}`, inheritance);
-        db.prepare(`UPDATE status_groups SET name=?,description=?,inherit_from_group_id=?,inherit_from_subgroup_id=?,updated_at=CURRENT_TIMESTAMP WHERE id=?`)
-          .run(name, description, inheritance.inherit_from_group_id, inheritance.inherit_from_subgroup_id, id);
-        db.prepare('UPDATE status_items SET category=?,updated_at=strftime(\'%Y-%m-%d %H:%M:%f\',\'now\') WHERE project_id=? AND status_group_id=?').run(name, activeProjectId(), id);
+        db.prepare(`UPDATE status_groups SET name=?,description=?,pivot_view=?,inherit_from_group_id=?,inherit_from_subgroup_id=?,updated_at=CURRENT_TIMESTAMP WHERE id=?`)
+          .run(name, description, Number(input.pivot_view ?? previous.pivot_view), inheritance.inherit_from_group_id, inheritance.inherit_from_subgroup_id, id);
+        if (previous.name !== name) db.prepare('UPDATE status_items SET category=?,updated_at=strftime(\'%Y-%m-%d %H:%M:%f\',\'now\') WHERE project_id=? AND status_group_id=?').run(name, activeProjectId(), id);
       } else {
         const sortOrder = one('SELECT COALESCE(MAX(sort_order),-1)+1 value FROM status_groups WHERE project_id=?', activeProjectId()).value;
-        id = insertRecord('status_groups', { project_id: activeProjectId(), board_id: boardId, name, description, sort_order: sortOrder, active: 1 });
+        id = insertRecord('status_groups', { project_id: activeProjectId(), board_id: boardId, name, description, pivot_view: Number(input.pivot_view || 0), sort_order: sortOrder, active: 1 });
         const inheritance = parseStatusInheritance(input.inheritance_source, id);
         assertStatusInheritanceAcyclic(`group:${id}`, inheritance);
         db.prepare('UPDATE status_groups SET inherit_from_group_id=?,inherit_from_subgroup_id=? WHERE id=?').run(inheritance.inherit_from_group_id, inheritance.inherit_from_subgroup_id, id);
@@ -5743,20 +5746,20 @@ function createRepository(db, defaultProjectId) {
           })).filter(item => item.columns.length);
           if (!direct.length && !subgroupCopies.length) throw appError('Wybierz co najmniej jeden element układu do skopiowania');
           const order = Number(one('SELECT COALESCE(MAX(sort_order),-1)+1 value FROM status_groups WHERE project_id=?', activeProjectId())?.value || 0);
-          const newGroupId = insertRecord('status_groups', { project_id: activeProjectId(), board_id: source.group.board_id, name: uniqueGroupName(input.new_group_name), description: source.group.description || '', sort_order: order, active: 1 });
+          const newGroupId = insertRecord('status_groups', { project_id: activeProjectId(), board_id: source.group.board_id, name: uniqueGroupName(input.new_group_name), description: source.group.description || '', pivot_view: source.group.pivot_view, sort_order: order, active: 1 });
           copyColumns(direct, newGroupId, null);
           subgroupCopies.forEach(({ subgroup, columns }, index) => {
-            const newSubgroupId = insertRecord('status_subgroups', { status_group_id: newGroupId, name: subgroup.name, description: subgroup.description || '', sort_order: index, active: 1 });
+            const newSubgroupId = insertRecord('status_subgroups', { status_group_id: newGroupId, name: subgroup.name, description: subgroup.description || '', pivot_view: subgroup.pivot_view, sort_order: index, active: 1 });
             copyColumns(columns, newGroupId, newSubgroupId);
           });
         } else if (mode === 'whole_group') {
           const order = Number(one('SELECT COALESCE(MAX(sort_order),-1)+1 value FROM status_groups WHERE project_id=?', activeProjectId())?.value || 0);
-          const newGroupId = insertRecord('status_groups', { project_id: activeProjectId(), board_id: source.group.board_id, name: uniqueGroupName(input.new_group_name), description: source.group.description || '', sort_order: order, active: 1 });
+          const newGroupId = insertRecord('status_groups', { project_id: activeProjectId(), board_id: source.group.board_id, name: uniqueGroupName(input.new_group_name), description: source.group.description || '', pivot_view: source.group.pivot_view, sort_order: order, active: 1 });
           const direct = statusColumnLayout(source.group.id).columns;
           copyColumns(direct, newGroupId, null);
           const subgroups = all('SELECT * FROM status_subgroups WHERE status_group_id=? AND active=1 ORDER BY sort_order,id', source.group.id);
           for (const subgroup of subgroups) {
-            const newSubgroupId = insertRecord('status_subgroups', { status_group_id: newGroupId, name: subgroup.name, description: subgroup.description || '', sort_order: subgroup.sort_order, active: 1 });
+            const newSubgroupId = insertRecord('status_subgroups', { status_group_id: newGroupId, name: subgroup.name, description: subgroup.description || '', pivot_view: subgroup.pivot_view, sort_order: subgroup.sort_order, active: 1 });
             copyColumns(statusColumnLayout(source.group.id, subgroup.id).columns, newGroupId, newSubgroupId);
           }
         } else {
@@ -5782,6 +5785,7 @@ function createRepository(db, defaultProjectId) {
     },
     saveStatusSubgroup(groupId, id, input) {
       const { group } = statusMatrixScope(groupId);
+      if (Object.hasOwn(input, 'pivot_view') && ![0, 1, false, true, '0', '1'].includes(input.pivot_view)) throw appError('Nieprawidłowe ustawienie widoku Pivot');
       const name = clean(input.name);
       const description = clean(input.description);
       if (!name) throw appError('Nazwa podgrupy statusu jest wymagana');
@@ -5794,12 +5798,12 @@ function createRepository(db, defaultProjectId) {
           ? parseStatusInheritance(input.inheritance_source, group.id, id)
           : { inherit_from_group_id: asId(previous.inherit_from_group_id), inherit_from_subgroup_id: asId(previous.inherit_from_subgroup_id) };
         assertStatusInheritanceAcyclic(`subgroup:${id}`, inheritance);
-        db.prepare(`UPDATE status_subgroups SET name=?,description=?,inherit_from_group_id=?,inherit_from_subgroup_id=?,updated_at=CURRENT_TIMESTAMP WHERE id=?`)
-          .run(name, description, inheritance.inherit_from_group_id, inheritance.inherit_from_subgroup_id, id);
-        db.prepare('UPDATE status_items SET subcategory=?,updated_at=strftime(\'%Y-%m-%d %H:%M:%f\',\'now\') WHERE project_id=? AND status_group_id=? AND status_subgroup_id=?').run(name, activeProjectId(), group.id, id);
+        db.prepare(`UPDATE status_subgroups SET name=?,description=?,pivot_view=?,inherit_from_group_id=?,inherit_from_subgroup_id=?,updated_at=CURRENT_TIMESTAMP WHERE id=?`)
+          .run(name, description, Number(input.pivot_view ?? previous.pivot_view), inheritance.inherit_from_group_id, inheritance.inherit_from_subgroup_id, id);
+        if (previous.name !== name) db.prepare('UPDATE status_items SET subcategory=?,updated_at=strftime(\'%Y-%m-%d %H:%M:%f\',\'now\') WHERE project_id=? AND status_group_id=? AND status_subgroup_id=?').run(name, activeProjectId(), group.id, id);
       } else {
         const sortOrder = one('SELECT COALESCE(MAX(sort_order),-1)+1 value FROM status_subgroups WHERE status_group_id=?', group.id).value;
-        id = insertRecord('status_subgroups', { status_group_id: group.id, name, description, sort_order: sortOrder, active: 1 });
+        id = insertRecord('status_subgroups', { status_group_id: group.id, name, description, pivot_view: Number(input.pivot_view || 0), sort_order: sortOrder, active: 1 });
         const inheritance = parseStatusInheritance(input.inheritance_source || 'parent', group.id, id);
         assertStatusInheritanceAcyclic(`subgroup:${id}`, inheritance);
         db.prepare('UPDATE status_subgroups SET inherit_from_group_id=?,inherit_from_subgroup_id=? WHERE id=?').run(inheritance.inherit_from_group_id, inheritance.inherit_from_subgroup_id, id);

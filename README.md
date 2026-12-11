@@ -84,6 +84,8 @@ Status obsługuje niezależne tablice w jednym projekcie, np. „Programowanie o
 
 Podpunkty mogą używać różnych [zestawów stanów](STATUS_BOARDS.md#zestawy-stanów-podpunktów). JSON przenosi ich definicje i przypisania; TXT zachowuje lokalne przypisania, ale nie eksportuje zestawów.
 
+[Widok Pivot](STATUS_BOARDS.md#widok-pivot-i-filtr-stanów) obraca tabelę osobno dla punktów grupy i każdej podgrupy. Filtr stanów z multiwyborem działa wspólnie dla całej tablicy, także w Pivot.
+
 Konfigurator tabel obsługuje JSON oraz TXT. JSON zachowuje role i typy pól, opisy, flagi postępu oraz definicje punktów domyślnych grup i podgrup. Punkty domyślne konfiguruje się w zakładce wybranej grupy lub podgrupy, wybierając zakres sterowników w hierarchii i zatwierdzając podgląd tworzenia. Import JSON nie tworzy punktów ani nie przenosi przypisań do sterowników — zakres wybiera się w projekcie docelowym. Istniejące punkty pozostają bez zmian. [Szczegółowe zasady](STATUS_BOARDS.md#punkty-domyślne). TXT przenosi wyłącznie układ i używa tabulatorów:
 
 - bez wcięcia: nazwa grupy; nagłówek podgrupy to nazwa grupy i nazwa podgrupy rozdzielone tabulatorem;
