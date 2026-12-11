@@ -1,4 +1,35 @@
-/* Two toolbars: data and creation first, display settings second. */
+/* Group configuration: expand on the left, ordering and editing in separate sections. */
+.status-config-group>header { display:flex; flex-wrap:nowrap; gap:12px; align-items:center; overflow-x:auto; scrollbar-width:thin; padding:7px 9px; background:var(--panel-alt); border-bottom:1px solid var(--line); }
+.status-config-group-toggle { display:flex; flex:1 0 170px; align-items:center; gap:10px; min-width:170px; min-height:38px; padding:3px; color:var(--text); text-align:left; background:transparent; border:0; border-radius:6px; cursor:pointer; }
+.status-config-group-toggle:hover { background:var(--blue-soft); }
+.status-config-group-toggle>span:last-child { min-width:0; overflow:hidden; white-space:nowrap; }
+.status-config-group-toggle .status-config-group-title { display:block; overflow:hidden; text-overflow:ellipsis; }
+.status-config-group-toggle small { display:block; overflow:hidden; text-overflow:ellipsis; margin-top:3px; color:var(--muted); font-size:10px; }
+.status-config-chevron { display:grid; place-items:center; flex:0 0 28px; height:28px; border:1px solid var(--line); border-radius:6px; color:var(--text); background:var(--surface); font-size:17px; }
+.status-config-order { display:flex; flex:0 0 auto; gap:7px; align-items:center; padding-left:12px; border-left:1px solid var(--line); }
+.status-config-order>small { color:var(--muted); font-size:10px; }
+.status-config-actions { display:flex; flex:0 0 auto; gap:5px; flex-wrap:nowrap; }
+.status-config-actions>button,.status-config-subgroup>header>button { flex:0 0 auto; white-space:nowrap; }
+.status-config-views { display:flex; gap:5px; padding:7px 0; border-bottom:1px solid var(--line); }
+.status-default-scope { display:flex; align-items:center; gap:8px; padding:8px; margin:5px 0; border:1px solid var(--line); border-radius:6px; }
+.status-default-scope>span { flex:1; min-width:0; }.status-default-scope small { display:block; color:var(--muted); }
+.status-defaults-dialog { width:min(1100px,96vw); }
+.status-defaults-dialog .ui-form-html { min-width:0; grid-template-columns:minmax(0,1fr); }
+#status-default-editor { min-width:0; max-width:100%; }
+.status-default-editor-tools { display:flex; align-items:end; gap:10px; flex-wrap:wrap; }
+.status-default-scope-picker { flex:1; display:grid; gap:4px; min-width:190px; }
+.status-default-targets .hierarchy-target-menu { max-height:260px; overflow:auto; }
+.status-default-tree-children { padding-left:16px; border-left:1px solid var(--line); }
+.status-default-table { max-height:45vh; overflow:auto; margin:10px 0; }
+.status-default-table table { width:100%; }.status-default-table th small { display:block; color:var(--muted); font-size:9px; font-weight:400; }
+.status-default-table input { width:100%; min-width:150px; padding:6px; color:var(--text); background:var(--input-bg); border:1px solid var(--line); border-radius:5px; }
+.status-default-table td:first-child input { min-width:190px; }.status-default-table th:last-child,.status-default-table td:last-child { width:35px; }
+.status-default-table td:last-child button { display:grid; place-items:center; padding:0!important; width:30px; }
+.status-default-preview { display:flex; align-items:center; gap:10px; margin-top:10px; flex-wrap:wrap; }
+.status-default-preview>span { flex:1; min-width:180px; line-height:1.5; }
+.status-default-paste>summary { cursor:pointer; padding:6px 0; }.status-default-paste textarea { display:block; width:100%; margin:6px 0; }
+.status-default-stale { padding:8px; color:var(--red); border:1px solid var(--red); border-radius:6px; margin-top:8px; }
+/* Status toolbars and board management. */
 .status-board-bar { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-bottom:8px; padding:7px; background:var(--panel-alt); border:1px solid var(--line); border-radius:8px; }
 .status-board-inline { display:flex; flex:1 1 400px; gap:6px; align-items:center; min-width:0; }
 .status-board-tabs { display:flex; gap:5px; flex:1 1 260px; overflow-x:auto; min-width:0; padding:2px; }

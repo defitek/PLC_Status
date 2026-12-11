@@ -174,6 +174,19 @@ test('API protects manager data, project directory and account sessions', async 
   const managerStatusGroup = await managerStatusGroupResponse.json();
   const managerStatusColumn = await request(baseUrl, `/api/status-groups/${managerStatusGroup.id}/columns`, { cookie: managerLogin.cookie, method: 'POST', body: { name: 'Test result', field_type: 'status', include_in_progress: 1 } });
   assert.equal(managerStatusColumn.status, 201);
+  const defaultsPath = `/api/status-defaults?group_id=${managerStatusGroup.id}`;
+  assert.equal((await request(baseUrl, defaultsPath, { cookie: workerLogin.cookie })).status, 403);
+  const defaultConfigResponse = await request(baseUrl, defaultsPath, { cookie: managerLogin.cookie });
+  assert.equal(defaultConfigResponse.status, 200);
+  const defaultConfig = await defaultConfigResponse.json();
+  const defaultInput = { ...defaultConfig, rows: [{ key: 'api-check', title: 'API default point', values: {} }], controller_ids: [] };
+  for (const action of ['preview', 'apply']) {
+    assert.equal((await request(baseUrl, `/api/status-defaults/${action}`, { cookie: workerLogin.cookie, method: 'POST', body: defaultInput })).status, 403);
+    assert.equal((await request(baseUrl, `/api/status-defaults/${action}`, { cookie: managerLogin.cookie, method: 'POST', body: defaultInput })).status, 200);
+  }
+  const exportedDefaults = await request(baseUrl, `/api/status-layout/export?board_id=${managerStatusGroup.board_id}`, { cookie: managerLogin.cookie });
+  assert.equal(exportedDefaults.status, 200);
+  assert.equal((await exportedDefaults.json()).groups.find(group => group.id === managerStatusGroup.id).default_points.rows.length, 1);
   const layout = { format: 'plc-status-layout', version: 1, groups: [{ name: 'Imported API layout', description: '', columns: [{ name: 'Device Name', column_role: 'basic', field_type: 'text' }], subgroups: [] }] };
   assert.equal((await request(baseUrl, '/api/status-layout/import', { cookie: workerLogin.cookie, method: 'POST', body: layout })).status, 403);
   assert.equal((await request(baseUrl, '/api/status-layout/import', { cookie: managerLogin.cookie, method: 'POST', body: layout })).status, 200);

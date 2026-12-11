@@ -348,6 +348,23 @@ CREATE TABLE IF NOT EXISTS tasks (
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 ) STRICT;
 
+CREATE TABLE IF NOT EXISTS status_default_sets (
+  id INTEGER PRIMARY KEY,project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  status_group_id INTEGER NOT NULL REFERENCES status_groups(id) ON DELETE CASCADE,
+  status_subgroup_id INTEGER REFERENCES status_subgroups(id) ON DELETE CASCADE,
+  revision INTEGER NOT NULL DEFAULT 1,rows_json TEXT NOT NULL DEFAULT '[]',columns_json TEXT NOT NULL DEFAULT '[]',
+  controller_ids_json TEXT NOT NULL DEFAULT '[]',updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_status_default_scope ON status_default_sets(status_group_id,COALESCE(status_subgroup_id,0));
+CREATE TABLE IF NOT EXISTS status_default_instances (
+  project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  set_id INTEGER NOT NULL REFERENCES status_default_sets(id) ON DELETE CASCADE,
+  row_key TEXT NOT NULL,controller_id INTEGER NOT NULL REFERENCES controllers(id) ON DELETE CASCADE,
+  status_item_id INTEGER REFERENCES status_items(id) ON DELETE SET NULL,
+  PRIMARY KEY(set_id,row_key,controller_id)
+) STRICT;
+
 CREATE TABLE IF NOT EXISTS task_checklist (
   id INTEGER PRIMARY KEY,
   task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,

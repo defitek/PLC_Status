@@ -1,3 +1,4 @@
+import { createStatusDefaultUI } from './modules/status-defaults.js?v=1.0.0';
 import { createStatusBoardUI } from './modules/status-boards.js?v=1.1.0';
 import { parseStatusLayoutText, serializeStatusLayoutText } from './modules/status-layout-text.js?v=1.0.0';
 import { createTableTools } from './modules/table-tools.js?v=1.8.0';
@@ -220,6 +221,8 @@ function cachedDataRequest(key, path, maxAge = Infinity) {
 
 function invalidateCacheForMutation(path) {
   const pathname = String(path || '').split('?')[0];
+  if (pathname === '/api/status-defaults/preview') return;
+  if (pathname === '/api/status-defaults/apply') invalidateDataCache('config');
   invalidateDataCache('notifications', 'navigationCounts', 'meetingSummaries');
   if (/^\/api\/(?:settings|options|categories|subcategories|task-categories|task-subcategories|function-groups|status-boards|status-groups|status-subgroups|status-columns|status-workflow-states|status-layout|completion-requirements|announcement-labels|export-templates)(?:\/|$)/.test(pathname) || /^\/api\/planner\/(?:holidays|vehicles)(?:\/|$)/.test(pathname)) invalidateDataCache('config');
   if (/^\/api\/(?:controllers|controller-groups)(?:\/|$)/.test(pathname)) invalidateDataCache('controllers', 'controllerGroups', 'config');
@@ -244,6 +247,7 @@ function statusCategories() { return state.config.categories.map(item => item.na
 function taskCategories() { return state.config.task_categories.map(item => item.name); }
 function functionGroups(controllerCode) { return (state.config.function_groups || []).filter(item => !controllerCode || item.controller === controllerCode); }
 const statusBoardsUI = createStatusBoardUI({ state, $, $$, escapeHtml, api, uiForm, toast, loadData, renderStatus, refreshConfigPanel, downloadBlob });
+const statusDefaultsUI = createStatusDefaultUI({ state, $, $$, escapeHtml, api, uiForm, toast, loadData });
 const currentStatusBoard = () => statusBoardsUI.current();
 const boardStatusGroups = () => statusGroups().filter(group => group.board_id === currentStatusBoard()?.id);
 const boardStatusRows = () => state.status.filter(item => item.board_id === currentStatusBoard()?.id);
@@ -6104,7 +6108,7 @@ function statusMatrixConfig(canEdit) {
   const groupCards = groups.map((group, groupIndex) => {
     const collapsed = state.collapsedStatusConfigGroups.has(Number(group.id));
     const subgroups = (group.subgroups || []).map((subgroup, subgroupIndex, siblings) => `<section class="status-config-subgroup"><header>${canEdit ? orderControls('status_subgroups', siblings, subgroupIndex) : ''}<span><b>${escapeHtml(subgroup.name)}</b>${subgroup.description ? `<small>${escapeHtml(subgroup.description)}</small>` : ''}</span>${canEdit ? `<button class="mini edit-status-subgroup" data-group="${group.id}" data-id="${subgroup.id}">Edytuj</button>${addColumnButtons(group.id, subgroup.id, subgroup)}<button class="mini danger-outline delete-status-subgroup" data-group="${group.id}" data-id="${subgroup.id}">Usuń</button>` : ''}</header>${columnRows(group, subgroup)}</section>`).join('') || '<div class="empty compact-empty">Ta grupa nie ma podgrup. Punkty mogą znajdować się bezpośrednio w grupie.</div>';
-    return `<article class="status-config-group" data-status-config-group="${group.id}"><header>${canEdit ? orderControls('status_groups', groups, groupIndex) : ''}<button type="button" class="mini status-config-group-toggle" data-id="${group.id}" aria-expanded="${!collapsed}" title="${collapsed ? 'Rozwiń grupę' : 'Zwiń grupę'}">${collapsed ? '▸' : '▾'}</button><span><b class="status-config-group-title">${escapeHtml(group.name)}</b>${group.description ? `<small>${escapeHtml(group.description)}</small>` : ''}</span>${canEdit ? `<button class="mini edit-status-group" data-id="${group.id}">Edytuj</button><button class="mini copy-status-layout" data-group="${group.id}">Kopiuj</button><button class="mini add-status-subgroup" data-group="${group.id}">+ Podgrupa</button>${addColumnButtons(group.id, '', group)}<button class="mini danger-outline delete-status-group" data-id="${group.id}">Usuń</button>` : ''}</header><div class="status-config-group-body ${collapsed ? 'hidden' : ''}"><section class="status-config-direct"><h4>Punkty bezpośrednio w grupie</h4>${columnRows(group, null)}</section><div class="status-config-subgroups">${subgroups}</div></div></article>`;
+    return `<article class="status-config-group" data-status-config-group="${group.id}"><header><button type="button" class="status-config-group-toggle" data-id="${group.id}" aria-controls="status-config-body-${group.id}" aria-expanded="${!collapsed}" title="${collapsed ? 'Rozwiń grupę' : 'Zwiń grupę'}"><span class="status-config-chevron" aria-hidden="true">${collapsed ? '▸' : '▾'}</span><span><b class="status-config-group-title">${escapeHtml(group.name)}</b>${group.description ? `<small>${escapeHtml(group.description)}</small>` : ''}</span></button>${canEdit ? `<div class="status-config-actions"><button class="mini edit-status-group" data-id="${group.id}">Edytuj</button><button class="mini copy-status-layout" data-group="${group.id}">Kopiuj</button><button class="mini add-status-subgroup" data-group="${group.id}">+ Podgrupa</button>${addColumnButtons(group.id, '', group)}<button class="mini danger-outline delete-status-group" data-id="${group.id}">Usuń</button></div><div class="status-config-order" role="group" aria-label="Kolejność grup"><small>Kolejność</small>${orderControls('status_groups', groups, groupIndex)}</div>` : ''}</header><div id="status-config-body-${group.id}" class="status-config-group-body ${collapsed ? 'hidden' : ''}">${statusDefaultsUI.navigation(group)}<div data-status-layout-panel><section class="status-config-direct"><h4>Punkty bezpośrednio w grupie</h4>${columnRows(group, null)}</section><div class="status-config-subgroups">${subgroups}</div></div>${statusDefaultsUI.overview(group, canEdit)}</div></article>`;
   }).join('');
   return `<section class="config-panel-body status-matrix-config">${statusBoardsUI.tabs(true)}<header class="status-config-intro"><div><h3>Układ tabel statusowych</h3><p class="sub">Kolumny podstawowe opisują element, np. typ i nazwę urządzenia. Grupa lub podgrupa może korzystać z układu innej sekcji. Podgrupa bez własnych kolumn automatycznie korzysta z układu grupy nadrzędnej.</p></div>${layoutActions}</header>${groupCards || '<div class="empty">Nie skonfigurowano jeszcze tabel statusowych.</div>'}</section>`;
 }
@@ -6177,8 +6181,8 @@ function statusLayoutPayload(groups = boardStatusGroups()) {
   return {
     format: 'plc-status-layout', version: 1, board: { name: currentStatusBoard()?.name, description: currentStatusBoard()?.description }, exported_at: new Date().toISOString(),
     groups: groups.map(group => ({
-      name: group.name, description: group.description || '', columns: (group.columns || []).map(column),
-      subgroups: (group.subgroups || []).map(subgroup => ({ name: subgroup.name, description: subgroup.description || '', columns: (subgroup.columns || []).map(column) }))
+      name: group.name, description: group.description || '', default_points: group.default_points, columns: (group.columns || []).map(column),
+      subgroups: (group.subgroups || []).map(subgroup => ({ name: subgroup.name, description: subgroup.description || '', default_points: subgroup.default_points, columns: (subgroup.columns || []).map(column) }))
     }))
   };
 }
@@ -6189,7 +6193,11 @@ async function exportStatusLayout(format = 'json') {
   const code = `${state.me.current_project?.code || 'projekt'}-${currentStatusBoard()?.name || 'status'}`.replace(/[^\p{L}\p{N}_-]+/gu, '-');
   if (format === 'txt') {
     downloadBlob(new Blob([serializeStatusLayoutText(groups)], { type: 'text/plain;charset=utf-8' }), `${code}-uklad-statusu.txt`);
-  } else downloadBlob(new Blob([JSON.stringify(statusLayoutPayload(groups), null, 2)], { type: 'application/json' }), `${code}-uklad-statusu.json`);
+  } else {
+    const full = await api(`/api/status-layout/export?board_id=${currentStatusBoard().id}`);
+    const selected = groups.map(group => ({ ...full.groups.find(item => item.id === group.id), subgroups: (full.groups.find(item => item.id === group.id)?.subgroups || []).filter(subgroup => group.subgroups.some(item => item.id === subgroup.id)) }));
+    downloadBlob(new Blob([JSON.stringify(statusLayoutPayload(selected), null, 2)], { type: 'application/json' }), `${code}-uklad-statusu.json`);
+  }
   toast(`Wyeksportowano wybrany układ · ${groups.length} grup`);
 }
 
@@ -6487,6 +6495,7 @@ function bindSettings() {
   $$('.edit-status-state').forEach(button => button.addEventListener('click', () => editStatusWorkflowState(Number(button.dataset.id))));
   $$('.delete-status-state').forEach(button => button.addEventListener('click', async () => { if (!await uiConfirm('Usuń własny stan', 'Stan można usunąć tylko wtedy, gdy nie jest używany.', 'Usuń', true)) return; try { await api(`/api/status-workflow-states/${button.dataset.id}`, { method: 'DELETE' }); await loadData(true); } catch (error) { toast(error.message, true); } }));
   statusBoardsUI.bind();
+  statusDefaultsUI.bind();
   $('#new-status-group')?.addEventListener('click', () => editStatusGroup());
   $('#status-layout-export')?.addEventListener('click', () => exportStatusLayout());
   $('#status-layout-text-export')?.addEventListener('click', () => exportStatusLayout('txt'));
@@ -6496,7 +6505,7 @@ function bindSettings() {
     const id = Number(button.dataset.id); const card = button.closest('[data-status-config-group]'); const body = card.querySelector('.status-config-group-body');
     const collapsed = !state.collapsedStatusConfigGroups.has(id);
     if (collapsed) state.collapsedStatusConfigGroups.add(id); else state.collapsedStatusConfigGroups.delete(id);
-    body.classList.toggle('hidden', collapsed); button.textContent = collapsed ? '▸' : '▾'; button.title = collapsed ? 'Rozwiń grupę' : 'Zwiń grupę'; button.setAttribute('aria-expanded', String(!collapsed));
+    body.classList.toggle('hidden', collapsed); button.querySelector('.status-config-chevron').textContent = collapsed ? '▸' : '▾'; button.title = collapsed ? 'Rozwiń grupę' : 'Zwiń grupę'; button.setAttribute('aria-expanded', String(!collapsed));
   }));
   $$('.edit-status-group').forEach(button => button.addEventListener('click', () => editStatusGroup(Number(button.dataset.id))));
   $$('.copy-status-layout').forEach(button => button.addEventListener('click', () => copyStatusLayout(Number(button.dataset.group), Number(button.dataset.subgroup) || null)));

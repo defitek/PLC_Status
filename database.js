@@ -1,3 +1,4 @@
+import { createStatusDefaults } from './database/status-defaults.js';
 import { createStatusBoards } from './database/status-boards.js';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, readFileSync } from 'node:fs';
@@ -80,8 +81,11 @@ function createRepository(db, defaultProjectId) {
   const all = (sql, ...params) => db.prepare(sql).all(...params);
   const refreshControllerCodes = () => refreshControllerCodesForProject(db, activeProjectId());
 
+  const pointDefaults = createStatusDefaults({ db, projectId: activeProjectId, error: appError,
+    columnsFor: applicableStatusColumns, writableScope: statusMatrixScope,
+    savePoint: (input, user) => repository.saveStatus(null, input, user) });
   const boards = createStatusBoards({ db, projectId: activeProjectId, error: appError,
-    structure: statusStructureRows, importLayout: importStatusLayout,
+    structure: () => statusStructureRows(true), importLayout: importStatusLayout,
     clonePoint: (point, boardId, user) => {
       const sourceGroup = point.status_group_id ? one('SELECT name FROM status_groups WHERE id=?', point.status_group_id) : null;
       const targetGroup = sourceGroup ? one('SELECT id FROM status_groups WHERE project_id=? AND board_id=? AND name=? COLLATE NOCASE', activeProjectId(), boardId, sourceGroup.name) : null;
@@ -98,6 +102,7 @@ function createRepository(db, defaultProjectId) {
         db.prepare('INSERT INTO status_cell_values(status_item_id,column_id,value,updated_by) VALUES(?,?,?,?)').run(copyId, column.id, oldValues[source?.id] || '', user.id);
       }
       db.prepare('INSERT INTO status_assignees(project_id,status_id,user_id) SELECT project_id,?,user_id FROM status_assignees WHERE status_id=?').run(copyId, point.id);
+      pointDefaults.copyOrigin(point.id, copyId, targetGroup?.id, targetSubgroup?.id, point.controller_id);
       writeAudit('status', copyId, 'create', user, null, baseSnapshot('status', copyId));
     }
   });
@@ -152,14 +157,15 @@ function createRepository(db, defaultProjectId) {
     return { columns: sourceLayout.columns.map(column => ({ ...column, inherited: true })), own_columns: ownColumns, inherited: true, source };
   }
 
-  function statusStructureRows() {
+  function statusStructureRows(includeDefaults = false) {
+    const sets = new Map(all('SELECT status_group_id,status_subgroup_id,json_array_length(rows_json) count FROM status_default_sets WHERE project_id=?', activeProjectId()).map(row => [`${row.status_group_id}:${row.status_subgroup_id || 0}`, row.count]));
     return all('SELECT * FROM status_groups WHERE project_id=? AND active=1 ORDER BY sort_order,name,id', activeProjectId()).map(group => {
       const layout = statusColumnLayout(group.id);
       return {
-        ...group, columns: layout.columns, own_columns: layout.own_columns, inheritance: layout.source,
+        ...group, default_point_count: sets.get(`${group.id}:0`) || 0, ...(includeDefaults ? { default_points: pointDefaults.portable(group.id, null) } : {}), columns: layout.columns, own_columns: layout.own_columns, inheritance: layout.source,
         subgroups: all('SELECT * FROM status_subgroups WHERE status_group_id=? AND active=1 ORDER BY sort_order,name,id', group.id).map(subgroup => {
           const subgroupLayout = statusColumnLayout(group.id, subgroup.id);
-          return { ...subgroup, columns: subgroupLayout.columns, own_columns: subgroupLayout.own_columns, inheritance: subgroupLayout.source };
+          return { ...subgroup, default_point_count: sets.get(`${group.id}:${subgroup.id}`) || 0, ...(includeDefaults ? { default_points: pointDefaults.portable(group.id, subgroup.id) } : {}), columns: subgroupLayout.columns, own_columns: subgroupLayout.own_columns, inheritance: subgroupLayout.source };
         })
       };
     });
@@ -197,10 +203,10 @@ function createRepository(db, defaultProjectId) {
         const subgroupKey = subgroupName.toLocaleLowerCase('pl-PL');
         if (subgroupNames.has(subgroupKey)) throw appError(`Powtórzona podgrupa „${subgroupName}” w „${name}”`);
         subgroupNames.add(subgroupKey);
-        return { name: subgroupName, description: clean(subgroup.description).slice(0, 2000), columns: normalizedColumns(subgroup.columns || [], `${name} → ${subgroupName}`) };
+        return { name: subgroupName, description: clean(subgroup.description).slice(0, 2000), columns: normalizedColumns(subgroup.columns || [], `${name} → ${subgroupName}`), default_points: subgroup.default_points };
       });
       if (subgroups.length > 100) throw appError(`Grupa „${name}” zawiera zbyt wiele podgrup`);
-      return { name, description: clean(group.description).slice(0, 2000), columns: normalizedColumns(group.columns || [], name), subgroups };
+      return { name, description: clean(group.description).slice(0, 2000), columns: normalizedColumns(group.columns || [], name), subgroups, default_points: group.default_points };
     });
     let importedColumns = 0; let importedSubgroups = 0;
     const projectId = activeProjectId();
@@ -241,6 +247,7 @@ function createRepository(db, defaultProjectId) {
           db.prepare('UPDATE status_groups SET name=?,description=?,sort_order=?,active=1,updated_at=CURRENT_TIMESTAMP WHERE id=?').run(group.name, group.description, groupIndex, groupId);
         } else groupId = insertRecord('status_groups', { project_id: projectId, board_id: boardId, name: group.name, description: group.description, sort_order: groupIndex, active: 1 });
         applyColumns(groupId, null, group.columns);
+        if (group.default_points !== undefined) pointDefaults.importPortable(groupId, null, group.default_points);
         db.prepare('UPDATE status_subgroups SET sort_order=sort_order+? WHERE status_group_id=?').run(group.subgroups.length + 1, groupId);
         for (const [subgroupIndex, subgroup] of group.subgroups.entries()) {
           const storedSubgroup = one('SELECT * FROM status_subgroups WHERE status_group_id=? AND name=? COLLATE NOCASE', groupId, subgroup.name);
@@ -251,6 +258,7 @@ function createRepository(db, defaultProjectId) {
           } else subgroupId = insertRecord('status_subgroups', { status_group_id: groupId, name: subgroup.name, description: subgroup.description, sort_order: subgroupIndex, active: 1 });
           importedSubgroups += 1;
           applyColumns(groupId, subgroupId, subgroup.columns);
+          if (subgroup.default_points !== undefined) pointDefaults.importPortable(groupId, subgroupId, subgroup.default_points);
         }
       }
       if (!inTransaction) db.exec('COMMIT');
@@ -1508,7 +1516,7 @@ function createRepository(db, defaultProjectId) {
     ['function_group_check_subcategories', 'check_id IN (SELECT id FROM function_group_checks WHERE function_group_id IN (SELECT id FROM function_groups WHERE project_id=?))'],
     ['status_boards', 'project_id=?'], ['status_groups', 'project_id=?'], ['status_subgroups', 'status_group_id IN (SELECT id FROM status_groups WHERE project_id=?)'],
     ['status_columns', 'status_group_id IN (SELECT id FROM status_groups WHERE project_id=?)'], ['status_workflow_states', 'project_id=?'],
-    ['status_items', 'project_id=?'], ['status_cell_values', 'status_item_id IN (SELECT id FROM status_items WHERE project_id=?)'], ['status_assignees', 'project_id=?'], ['tasks', 'project_id=?'], ['task_images', 'project_id=?'], ['task_dependencies', 'project_id=?'],
+    ['status_items', 'project_id=?'], ['status_cell_values', 'status_item_id IN (SELECT id FROM status_items WHERE project_id=?)'], ['status_assignees', 'project_id=?'], ['status_default_sets', 'project_id=?'], ['status_default_instances', 'project_id=?'], ['tasks', 'project_id=?'], ['task_images', 'project_id=?'], ['task_dependencies', 'project_id=?'],
     ['task_checklist', 'task_id IN (SELECT id FROM tasks WHERE project_id=?)'],
     ['task_scope_checklist', 'task_id IN (SELECT id FROM tasks WHERE project_id=?)'],
     ['task_assignees', 'project_id=?'], ['planner_entries', 'project_id=?'],
@@ -1548,7 +1556,7 @@ function createRepository(db, defaultProjectId) {
   const projectRestoreOrder = [
     'controller_groups', 'controllers', 'categories', 'subcategories', 'task_categories', 'task_subcategories',
     'options', 'settings', 'completion_requirements', 'function_groups', 'function_group_elements', 'function_group_subcategories', 'function_group_checks',
-    'function_group_check_subcategories', 'status_boards', 'status_groups', 'status_subgroups', 'status_columns', 'status_workflow_states', 'status_items', 'status_cell_values', 'status_assignees', 'tasks', 'task_images', 'task_dependencies', 'task_checklist', 'task_scope_checklist', 'task_assignees', 'open_points', 'entity_dependencies',
+    'function_group_check_subcategories', 'status_boards', 'status_groups', 'status_subgroups', 'status_columns', 'status_workflow_states', 'status_items', 'status_cell_values', 'status_assignees', 'status_default_sets', 'status_default_instances', 'tasks', 'task_images', 'task_dependencies', 'task_checklist', 'task_scope_checklist', 'task_assignees', 'open_points', 'entity_dependencies',
     'daily_notes', 'daily_note_sections', 'daily_note_section_scopes', 'daily_note_section_links', 'daily_note_section_recipients', 'goals', 'goal_links', 'entity_mentions', 'entity_links', 'entity_requirements', 'entity_edit_locks', 'entity_comments', 'comment_mentions', 'entity_notification_preferences', 'user_communication_preferences', 'notifications', 'audit_log',
     'export_templates', 'project_sequences', 'planner_entries', 'planner_raw_plans', 'planner_raw_users', 'planner_raw_projects', 'planner_raw_entries', 'planner_raw_absences', 'planner_raw_time_adjustments', 'planner_requirements', 'planner_project_requirements', 'planner_holidays', 'planner_absences', 'planner_overlap_reviews', 'planner_time_adjustments', 'planner_day_history', 'planner_information_queue', 'planner_snapshots',
     'announcements', 'announcement_labels', 'announcement_scopes', 'announcement_users', 'announcement_links', 'announcement_label_links', 'announcement_reads', 'announcement_snoozes', 'calendar_annotations', 'calendar_annotation_scopes', 'calendar_item_dates',
@@ -6204,6 +6212,10 @@ function createRepository(db, defaultProjectId) {
       };
     },
 
+    statusDefaultPoints(groupId, subgroupId) { return pointDefaults.get(groupId, subgroupId); },
+    previewStatusDefaultPoints(groupId, subgroupId, input) { return pointDefaults.preview(groupId, subgroupId, input); },
+    applyStatusDefaultPoints(groupId, subgroupId, input, user) { return pointDefaults.apply(groupId, subgroupId, input, user); },
+    exportStatusLayout(boardId) { boards.get(boardId); return { format: 'plc-status-layout', version: 1, groups: statusStructureRows(true).filter(group => group.board_id === Number(boardId)) }; },
     statusRecord(id, user) { const item = statusRows('all', user, true, Number(id))[0]; if (!item) throw appError('Nie znaleziono punktu statusu', 404); return item; },
     statusBoards() { return boards.list(); },
     reorderStatusBoards(ids) { return boards.reorder(ids); },
@@ -6272,7 +6284,7 @@ function createRepository(db, defaultProjectId) {
         addComment({ entity_type: 'status', entity_id: statusId, content: `${context}:${dependencyContext}\n${statusComment}` }, currentUser);
       }
       if (column.field_type === 'status') refreshDependentStatusItems('status', statusId, currentUser);
-      return statusRows('all', currentUser).find(item => item.id === Number(statusId));
+      return statusRows('all', currentUser, true, Number(statusId))[0];
     },
     saveStatus(id, input, currentUser) {
       const before = id ? baseSnapshot('status', id) : null;
@@ -6391,7 +6403,7 @@ function createRepository(db, defaultProjectId) {
         addComment({ entity_type: 'status', entity_id: recordId, content: `${context}:${dependencyContext}\n${statusComment}` }, currentUser);
       }
       refreshDependentStatusItems('status', recordId, currentUser);
-      return statusRows('all', currentUser).find(item => item.id === recordId);
+      return statusRows('all', currentUser, true, recordId)[0];
     },
     batchUpdateStatus(input, currentUser) {
       const items = Array.isArray(input.items) ? input.items : [];

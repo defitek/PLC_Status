@@ -507,6 +507,12 @@ async function handleProjectApi(request, response, url, user) {
   }
   if (method === 'PATCH' && path === '/api/status/batch') return json(response, 200, repository.batchUpdateStatus(await readJson(request), user));
   if (method === 'POST' && path === '/api/status/bulk-create') return json(response, 201, repository.bulkCreateStatus(await readJson(request), user));
+  if (path === '/api/status-defaults' && method === 'GET') { requireRole(user, 'moderator'); return json(response, 200, repository.statusDefaultPoints(Number(url.searchParams.get('group_id')), Number(url.searchParams.get('subgroup_id')) || null)); }
+  if (['/api/status-defaults/preview','/api/status-defaults/apply'].includes(path) && method === 'POST') {
+    requireRole(user, 'moderator'); const input = await readJson(request, 3_000_000);
+    return json(response, 200, path.endsWith('/preview') ? repository.previewStatusDefaultPoints(input.group_id, input.subgroup_id, input) : repository.applyStatusDefaultPoints(input.group_id, input.subgroup_id, input, user));
+  }
+  if (path === '/api/status-layout/export' && method === 'GET') return json(response, 200, repository.exportStatusLayout(Number(url.searchParams.get('board_id'))));
   if (method === 'POST' && path === '/api/status-layout/import') { requireRole(user, 'moderator'); return json(response, 200, repository.importStatusLayout(await readJson(request, 2_000_000))); }
   if (path === '/api/status-boards' && method === 'GET') return json(response, 200, repository.statusBoards());
   if (path === '/api/status-boards' && method === 'POST') { requireRole(user, 'moderator'); return json(response, 201, repository.saveStatusBoard(null, await readJson(request), user)); }
@@ -847,7 +853,7 @@ async function handleApi(request, response, url) {
   }
   if (!user.current_project || !active.session.projectId) return json(response, 409, { error: 'Najpierw wybierz projekt', code: 'PROJECT_REQUIRED' });
   if (method === 'GET' && path === '/api/events') return openEventStream(request, response, active.session.projectId, user.id, url.searchParams.get('client_id'));
-  if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) {
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(method) && path !== '/api/status-defaults/preview') {
     const projectIdForEvent = active.session.projectId;
     response.once('finish', () => {
       if (response.statusCode < 400) {

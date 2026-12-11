@@ -162,6 +162,7 @@ export function prepareDatabase(db, { seedDemo, demoLimit = 100 }) {
   });
   runMigration(db, '070-rollback-status-templates', () => rollbackStatusTemplates(db));
   runMigration(db, '071-independent-status-boards', () => migrateStatusBoards(db));
+  runMigration(db, '072-status-default-points', () => db.exec('CREATE INDEX IF NOT EXISTS idx_status_default_origin ON status_default_instances(status_item_id)'));
   return defaultProjectId;
 }
 

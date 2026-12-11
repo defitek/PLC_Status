@@ -34,6 +34,21 @@ Przegląd pokazuje oddzielne wyniki tablic liczone po punktach. W Statusie post�
 - Eksport XLSX bieżącego Statusu obejmuje wybraną tablicę. Eksporty zbiorcze zawierają kolumnę z nazwą tablicy, a podsumowania kategorii rozdzielają tablice.
 - Backup projektu w wersji 2 zawiera wszystkie tablice i ich przypisania. Nadal można odtworzyć backupy w wersji 1 i wcześniejsze obsługiwane formaty; brak tablic oznacza odtworzenie jednej tablicy projektu. Odtworzenie backupu wersji 2 wymaga aplikacji obsługującej tablice.
 
+## Punkty domyślne
+
+Konfigurator → Tabele i pola statusu → rozwiń grupę, klikając jej nazwę ze strzałką → Punkty domyślne. Zmiana kolejności ma osobną, opisaną sekcję po prawej stronie nagłówka. Grupy przy otwarciu konfiguratora pozostają zwinięte.
+
+- Manager i wyższe role definiują osobne zestawy rzeczywistych wierszy dla grupy i każdej podgrupy. W edytorze dostępne są efektywne kolumny tekstowe, również dziedziczone. Kolumny podstawowe tworzą temat punktu; przy pustych wartościach można podać sam temat. Pola stanów zaczynają od „Nigdy nie sprawdzone”.
+- Drzewo zakresu obejmuje projekt, obszary, podobszary i sterowniki. Zaznaczenie obszaru wybiera jego obecne sterowniki; można odznaczyć pojedyncze pozycje. Zapisany zakres jest listą sterowników z chwili zapisu, więc nowo dodany sterownik wymaga ponownego wyboru zakresu i zapisu.
+- „Przelicz podgląd” pokazuje liczbę nowych punktów, istniejących punktów zachowanych bez zmian oraz punktów ręcznie usuniętych. Dopiero potem aktywny jest przycisk „Zapisz i utwórz brakujące punkty”. Anulowanie nie zmienia definicji ani danych projektu.
+- Każdy sterownik ma niezależne punkty. Stabilny identyfikator wiersza chroni przed duplikatami po ponownym zapisie, także po zmianie nazwy istniejącego punktu. Istniejący ręczny punkt o tym samym temacie, w tym samym sterowniku, grupie i podgrupie, zostaje powiązany z definicją bez zmiany jego danych.
+- Edycja definicji dotyczy przyszłych utworzeń. Nie nadpisuje istniejących wartości, postępu, przypisań, historii ani komentarzy. Odznaczenie sterownika lub usunięcie wiersza z definicji nie usuwa już utworzonych punktów. Ręcznie usunięty punkt nie jest automatycznie odtwarzany; nowe utworzenie wymaga nowego wiersza definicji.
+- Zmiana układu lub równoległy zapis konfiguracji wymaga ponownego otwarcia edytora. Usunięcie albo zmiana typu wykorzystywanej kolumny jest sygnalizowana; nieaktualne wartości można jawnie usunąć z definicji. Utworzone punkty pozostają objęte zwykłymi zasadami edycji kolumn.
+- Jedna definicja obsługuje do 500 wierszy, pojedynczy zapis tworzy do 2000 nowych punktów. Definicje i punkty zapisują się w jednej transakcji; błąd wycofuje całą operację.
+- JSON pojedynczego układu i zestawu tablic zawiera `default_points` dla grup i podgrup. Wartości odnoszą się do nazw kolumn, a nie lokalnych identyfikatorów. Eksport pomija zakresy sterowników, utworzone rekordy i ich historię. Import przenosi definicje; trzeba wybrać lokalny zakres i osobno zatwierdzić utworzenie punktów. Przy aktualizacji istniejącego zestawu jego lokalny zakres pozostaje zachowany. Starsze JSON bez tego pola nie zmieniają definicji.
+- TXT nadal przenosi wyłącznie układ kolumn i podpunktów. Do przenoszenia wierszy domyślnych należy używać JSON. Kopiowanie całej tablicy przenosi definicje bez lokalnego zakresu; opcja kopiowania punktów zachowuje ich powiązanie z definicją, aby późniejsze zastosowanie nie tworzyło duplikatów.
+- Backup projektu obejmuje definicje, lokalne zakresy i rejestr utworzeń, w tym ręcznych usunięć. Migracja 072 dodaje indeks rejestru; nowe tabele nie zmieniają istniejących punktów.
+
 ## Możliwe dalsze rozszerzenia
 
 Osobny słownik stanów, uprawnienia per tablica, przepływy akceptacji między tablicami oraz historyczne KPI per tablica nie są częścią tego modelu. Tablice są niezależnymi etapami kontroli, a nie powiązanymi automatycznie kopiami tych samych punktów.
