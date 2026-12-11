@@ -7,9 +7,12 @@ async function login(page) {
   await page.locator('input[name="password"]').fill('ui-test-password');
   await page.locator('#login-submit').click();
   await page.waitForURL(url => !url.pathname.endsWith('/login.html'));
+  await page.waitForFunction(() => document.querySelector('#project-dialog')?.open || document.querySelector('#content > :not(.loading)'));
   const projectDialog = page.locator('#project-dialog');
   if (await projectDialog.isVisible().catch(() => false)) await projectDialog.locator('.project-option').first().click();
+  await expect(projectDialog).not.toBeVisible();
   await expect(page.locator('#content')).toBeVisible();
+  await expect(page.locator('#content .loading')).toHaveCount(0);
   const dailySummary = page.locator('#daily-summary-dialog');
   if (await dailySummary.isVisible().catch(() => false)) await page.locator('#daily-summary-close').click();
 }
@@ -1606,6 +1609,53 @@ test('konfigurator importuje grupy statusu z tekstu z tabulatorami', async ({ pa
   await expectViewportContained(page);
 });
 
+test('Status ma wspólną belkę i zapisuje kolejność tablic po zatwierdzeniu', async ({ page }, testInfo) => {
+  const boards = await page.evaluate(async suffix => {
+    for (const name of [`Kolejność A ${suffix}`, `Kolejność B ${suffix}`]) {
+      const response = await fetch('/api/status-boards', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) });
+      if (!response.ok) throw new Error((await response.json()).error);
+    }
+    return fetch('/api/status-boards').then(response => response.json());
+  }, `${testInfo.project.name}-${Date.now()}`);
+  await page.reload(); await openView(page, 'status');
+  await expect(page.locator('#desc')).toBeHidden();
+  const toolbar = page.locator('#status-panel > .status-main-toolbar');
+  await expect(toolbar.locator('.status-board-tabs')).toBeVisible();
+  await expect(toolbar.locator('#status-matrix-search')).toBeVisible();
+  await expect(toolbar.locator('#bulk-status-open')).toBeVisible();
+  await expect(toolbar.locator('[data-module-primary-action]')).toBeVisible();
+  await expect(toolbar).not.toContainText('Tabele statusowe');
+  await expect(toolbar.locator('[data-status-board-order]')).toHaveCount(0);
+  const selected = await toolbar.locator('[data-status-board][aria-pressed="true"]').getAttribute('data-status-board');
+  const moved = boards.at(-1);
+  const moveToStart = async () => {
+    if (!await page.locator('#config-full-dialog').isVisible()) {
+      await openView(page, 'settings');
+      await page.locator('[data-config-panel="status_matrix"]').click();
+    }
+    await page.locator('#config-full-content [data-status-board-order]').click();
+    const row = page.locator(`[data-board-order-id="${moved.id}"]`);
+    for (let index = boards.length - 1; index > 0; index--) await row.locator('[data-board-order-move$=":up"]').click();
+    await expect(page.locator('[data-board-order-id]').first()).toHaveAttribute('data-board-order-id', String(moved.id));
+  };
+  await moveToStart();
+  await page.locator('#action-cancel').click();
+  expect(await page.evaluate(() => fetch('/api/status-boards').then(r => r.json()).then(rows => rows.map(row => row.id)))).toEqual(boards.map(board => board.id));
+  await moveToStart();
+  const saved = page.waitForResponse(response => response.url().endsWith('/api/status-boards/order') && response.request().method() === 'PATCH');
+  await page.locator('#action-submit').click();
+  expect((await saved).ok()).toBe(true);
+  await expect(page.locator('#config-full-content [data-status-board]').first()).toHaveAttribute('data-status-board', String(moved.id));
+  await page.locator('#config-full-close').click();
+  await openView(page, 'status');
+  await expect(toolbar.locator('[data-status-board]').first()).toHaveAttribute('data-status-board', String(moved.id));
+  await expect(toolbar.locator(`[data-status-board="${selected}"]`)).toHaveAttribute('aria-pressed', 'true');
+  await page.reload(); await openView(page, 'status');
+  await expect(toolbar.locator('[data-status-board]').first()).toHaveAttribute('data-status-board', String(moved.id));
+  await expectViewportContained(page);
+  await page.screenshot({ path: testInfo.outputPath('status-toolbar.png') });
+});
+
 test('Status ma niezależne tablice, formularze i odnośniki oraz archiwizację', async ({ page }, testInfo) => {
   const suffix = `${testInfo.project.name}-${Date.now()}`;
   const setup = await page.evaluate(async suffix => {
@@ -1655,16 +1705,23 @@ test('Status ma niezależne tablice, formularze i odnośniki oraz archiwizację'
   await expect(page.locator('#title')).toHaveText('Status');
   await openView(page, 'settings');
   await page.locator('[data-config-panel="status_matrix"]').click();
-  await page.locator('#config-full-content [data-status-board-edit]').click();
-  await page.locator('#action-fields [name="active"]').uncheck();
-  await page.locator('#action-submit').click();
-  await expect(page.locator('.status-board-notice')).toContainText('zarchiwizowana');
-  await page.locator('#config-full-content [data-status-board-edit]').click();
-  await page.locator('#action-fields [name="active"]').check();
-  await page.locator('#action-submit').click();
+  await page.locator('#config-full-content [data-status-board-active]').click();
+  await expect(page.locator('.status-board-notice')).toContainText('nieaktywna');
+  await expect(page.locator('#config-full-content [data-status-board-active]')).toHaveText('Aktywuj tablicę');
+  await page.locator('#config-full-close').click();
+  await openView(page, 'status');
+  await expect(page.locator(`#content [data-status-board="${boardId}"]`)).toHaveCount(0);
+  await expect(page.locator('#status-matrix-content')).not.toContainText(`OFFLINE-${suffix}`);
+  await openView(page, 'settings');
+  await page.locator('[data-config-panel="status_matrix"]').click();
+  await page.locator(`#config-full-content [data-status-board="${boardId}"]`).click();
+  await page.locator('#config-full-content [data-status-board-active]').click();
   await expect(page.locator('.status-board-notice')).toHaveCount(0);
   await expectViewportContained(page);
   await page.locator('#config-full-close').click();
+  await openView(page, 'status');
+  await expect(page.locator(`#content [data-status-board="${boardId}"]`)).toBeVisible();
+  await expect(page.locator('#status-matrix-content')).toContainText(`OFFLINE-${suffix}`);
 });
 
 test('Status ukrywa puste sekcje i grupuje wybór kolumn bez zamykania listy', async ({ page }, testInfo) => {

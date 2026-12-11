@@ -1,22 +1,28 @@
 /* Two toolbars: data and creation first, display settings second. */
 .status-board-bar { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-bottom:8px; padding:7px; background:var(--panel-alt); border:1px solid var(--line); border-radius:8px; }
+.status-board-inline { display:flex; flex:1 1 400px; gap:6px; align-items:center; min-width:0; }
 .status-board-tabs { display:flex; gap:5px; flex:1 1 260px; overflow-x:auto; min-width:0; padding:2px; }
 .status-board-tabs>button { flex:0 0 auto; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .status-board-tabs>button.active-toggle { color:var(--on-accent); background:var(--blue); }
 .status-board-actions { display:flex; align-items:center; gap:5px; flex-wrap:wrap; }
+.status-board-inline .status-board-actions { flex:0 0 auto; }
+.status-board-order { display:grid; gap:5px; max-height:55vh; overflow:auto; }
+.status-board-order-row { display:grid; grid-template-columns:24px minmax(0,1fr) 32px 32px; align-items:center; gap:5px; padding:6px; border:1px solid var(--line); border-radius:6px; }
+.status-board-order-row>span { overflow-wrap:anywhere; }
+.status-board-order-position { color:var(--muted); text-align:center; font-variant-numeric:tabular-nums; }
+.status-board-order-row>button { display:grid; place-items:center; padding:0!important; }
 .status-board-notice { margin:6px 0; padding:8px; color:var(--muted); border:1px solid var(--line); border-radius:6px; }
 .status-board-overview { display:flex; flex-wrap:wrap; gap:8px; margin:10px 0; }
 .status-board-overview>article { display:flex; flex:1 1 200px; align-items:center; gap:8px; padding:10px; background:var(--surface); border:1px solid var(--line); border-radius:7px; }
 .status-board-overview>article>b { flex:1; }.status-board-overview>article>span { color:var(--muted); }
 .status-main-toolbar { gap:8px; }
-.status-main-toolbar>strong { flex:0 0 auto; margin:0; }
-.status-search-tools { display:flex; flex:1 1 340px; align-items:center; gap:6px; min-width:0; }
+.status-search-tools { display:flex; flex:1 1 200px; align-items:center; gap:6px; min-width:0; }
 .status-search-tools input { flex:1 1 180px; width:0; min-width:120px; }
-.status-search-tools select { flex:0 1 220px; min-width:0; max-width:100%; }
 .status-create-actions { display:flex; flex:0 1 auto; gap:5px; align-items:center; flex-wrap:wrap; }
 .status-create-actions .module-primary-action { order:-1; }
 .status-table-view-tools { gap:8px; align-items:center; justify-content:space-between; flex-wrap:wrap; }
 .status-view-controls { display:flex; flex:1 1 auto; align-items:center; gap:5px; flex-wrap:wrap; min-width:0; }
+.status-view-controls>select { max-width:220px; min-width:0; }
 .status-collapse-tools { display:flex; gap:3px; align-items:center; padding-left:6px; margin-left:1px; border-left:1px solid var(--line); }
 .status-table-view-tools .status-inline-metrics { flex:0 0 auto; margin-left:auto; }
 .status-view-menu>div { padding:8px; color:var(--text); background:var(--surface); border:1px solid var(--line); border-radius:var(--control-radius); }
@@ -41,9 +47,9 @@
 .column-picker-group-actions button { flex:1; }
 
 @media (max-width:700px) {
-  .status-main-toolbar>strong { flex-basis:100%; }
+  .status-board-inline { flex-basis:100%; }
   .status-search-tools { flex-basis:100%; flex-wrap:wrap; }
-  .status-search-tools input,.status-search-tools select { flex:1 1 160px; }
+  .status-search-tools input { flex:1 1 160px; }
   .status-create-actions { flex-basis:100%; }
   .status-create-actions>button { flex:1; }
   .status-table-view-tools .status-inline-metrics { margin-left:0; }

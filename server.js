@@ -510,11 +510,14 @@ async function handleProjectApi(request, response, url, user) {
   if (method === 'POST' && path === '/api/status-layout/import') { requireRole(user, 'moderator'); return json(response, 200, repository.importStatusLayout(await readJson(request, 2_000_000))); }
   if (path === '/api/status-boards' && method === 'GET') return json(response, 200, repository.statusBoards());
   if (path === '/api/status-boards' && method === 'POST') { requireRole(user, 'moderator'); return json(response, 201, repository.saveStatusBoard(null, await readJson(request), user)); }
+  if (path === '/api/status-boards/order' && method === 'PATCH') { requireRole(user, 'moderator'); return json(response, 200, repository.reorderStatusBoards((await readJson(request)).ids)); }
   if (path === '/api/status-boards/export' && method === 'GET') return json(response, 200, repository.exportStatusBoards());
   if (path === '/api/status-boards/import' && method === 'POST') { requireRole(user, 'moderator'); return json(response, 200, repository.importStatusBoards(await readJson(request, 2_000_000), user)); }
   const statusBoardId = numericId(path, '/api/status-boards');
   if (statusBoardId !== null && method === 'PATCH') { requireRole(user, 'moderator'); return json(response, 200, repository.saveStatusBoard(statusBoardId, await readJson(request), user)); }
   if (method === 'POST' && path === '/api/status-layout/copy') { requireRole(user, 'moderator'); return json(response, 200, repository.copyStatusLayoutElements(await readJson(request))); }
+  const statusRecordId = numericId(path, '/api/status');
+  if (statusRecordId !== null && method === 'GET') return json(response, 200, repository.statusRecord(statusRecordId, user));
   const statusCellMatch = path.match(/^\/api\/status\/(\d+)\/cells\/(\d+)$/);
   if (statusCellMatch && method === 'PATCH') return json(response, 200, repository.saveStatusCell(Number(statusCellMatch[1]), Number(statusCellMatch[2]), await readJson(request), user));
   const taskRecurrenceSkip = path.match(/^\/api\/tasks\/(\d+)\/skip-recurrence$/);

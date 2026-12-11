@@ -1,4 +1,4 @@
-import { createStatusBoardUI } from './modules/status-boards.js?v=1.0.0';
+import { createStatusBoardUI } from './modules/status-boards.js?v=1.1.0';
 import { parseStatusLayoutText, serializeStatusLayoutText } from './modules/status-layout-text.js?v=1.0.0';
 import { createTableTools } from './modules/table-tools.js?v=1.8.0';
 import {
@@ -57,7 +57,7 @@ const pageCopy = {
   operations: ['Priorytety i odprawy', 'Wspólna kolejka działań oraz opublikowane plany pracy', ''],
   planner: ['Plan', 'Planner manpoweru i kalendarz projektu', ''],
   calendar: ['Plan', 'Planner manpoweru i kalendarz projektu', '+ Adnotacja'],
-  status: ['Status', 'Konfigurowalne grupy, podgrupy i pola weryfikacji', '+ Dodaj punkt'],
+  status: ['Status', '', '+ Dodaj punkt'],
   tasks: ['Praca · Zadania', 'Zadania, punkty, zależności i kamienie milowe w jednym module', '+ Nowe zadanie'],
   goals: ['Praca · Kamienie milowe', 'Najważniejsze rezultaty i daty kontrolne projektu', '+ Nowy kamień milowy'],
   points: ['Praca · Otwarte punkty', 'Problemy, oczekiwania i zależności zewnętrzne', '+ Nowy punkt'],
@@ -1176,7 +1176,10 @@ async function openNotification(item) {
         goal: ['/api/goals?controller=all', 'goals']
       };
       const targetInfo = targets[item.entity_type];
-      if (targetInfo) state[targetInfo[1]] = await api(targetInfo[0]);
+      if (targetInfo) {
+        state[targetInfo[1]] = await api(targetInfo[0]);
+        if (item.entity_type === 'status' && !state.status.some(row => row.id === Number(item.entity_id))) state.status.push(await api(`/api/status/${item.entity_id}`));
+      }
     }
   } catch (error) { toast(`Nie udało się pobrać elementu: ${error.message}`, true); }
   if (item.entity_type === 'announcement') {
@@ -1230,6 +1233,7 @@ function render() {
   const copy = pageCopy[state.view];
   $('#title').textContent = copy[0];
   $('#desc').textContent = copy[1];
+  $('#desc').hidden = !copy[1];
   $('#add').textContent = copy[2];
   $('#add').hidden = !copy[2];
   ({ overview: renderOverview, announcements: renderAnnouncements, mine: renderMine, operations: renderOperations, planner: renderPlanner, calendar: renderCalendar, status: renderStatus, tasks: renderTasks, goals: renderGoals, points: renderPoints, notes: renderNotes, history: renderHistory, settings: renderSettings })[state.view]();
@@ -5175,17 +5179,18 @@ function renderStatus() {
   if (state.statusFunctionGroupFilter && !functionGroupsInStatus.some(item => Number(item.id) === Number(state.statusFunctionGroupFilter))) state.statusFunctionGroupFilter = '';
   const unassignedCount = boardStatusRows().filter(item => !item.status_group_id).length;
   const groupingLabels = { global: 'Grupowanie: globalne', within: 'Grupowanie: wewnątrz grup' };
-  $('#content').innerHTML = `${statusBoardsUI.tabs()}<div class="panel status-matrix-panel" id="status-panel">
+  $('#content').innerHTML = `<div class="panel status-matrix-panel" id="status-panel">
     <div class="toolbar module-toolbar status-main-toolbar">
-      <strong>Tabele statusowe</strong>
+      ${statusBoardsUI.tabs(false, true)}
       <div class="status-search-tools" role="group" aria-label="Wyszukiwanie i filtrowanie">
         <input id="status-matrix-search" class="compact-search" type="search" aria-label="Szukaj punktu lub wartości" placeholder="Szukaj punktu lub wartości…" value="${escapeHtml(state.statusMatrixQuery)}">
-        <select id="status-function-group-filter" aria-label="Filtr grupy funkcyjnej">${selectOptions(functionGroupsInStatus.map(item => ({ value: item.id, label: item.name })), state.statusFunctionGroupFilter, 'Wszystkie grupy funkcyjne')}</select>
+
       </div>
       <div class="status-create-actions" role="group" aria-label="Dodawanie punktów"><button id="bulk-status-open" class="secondary" ${currentStatusBoard()?.active ? '' : 'disabled'}>+ Dodaj wiele punktów</button></div>
     </div>
     <div class="table-view-tools status-table-view-tools">
       <div class="status-view-controls" role="group" aria-label="Układ i widoczność">
+        <select id="status-function-group-filter" aria-label="Filtr grupy funkcyjnej">${selectOptions(functionGroupsInStatus.map(item => ({ value: item.id, label: item.name })), state.statusFunctionGroupFilter, 'Wszystkie grupy funkcyjne')}</select>
         ${columnVisibilityControl('status', visibilityColumns)}
         <button type="button" class="mini ${state.statusFunctionGroupingMode ? 'active-toggle' : ''}" id="status-group-functional" aria-pressed="${Boolean(state.statusFunctionGroupingMode)}">${groupingLabels[state.statusFunctionGroupingMode] || 'Grupuj wg grupy funkcyjnej'}</button>
         <button type="button" class="mini ${state.statusShowEmptyGroups ? 'active-toggle' : ''}" id="status-show-empty" aria-pressed="${state.statusShowEmptyGroups}">Pokaż puste zakładki</button>
@@ -5205,11 +5210,11 @@ function renderStatus() {
   $('#status-show-empty').addEventListener('click', event => { state.statusShowEmptyGroups = !state.statusShowEmptyGroups; event.currentTarget.classList.toggle('active-toggle', state.statusShowEmptyGroups); event.currentTarget.setAttribute('aria-pressed', String(state.statusShowEmptyGroups)); drawStatusRows(); });
   $('#status-collapse-all').addEventListener('click', () => { (state.config.status_groups || []).forEach(group => { state.collapsedStatusGroups.add(`group:${group.id}`); (group.subgroups || []).forEach(subgroup => state.collapsedStatusGroups.add(`subgroup:${subgroup.id}`)); }); drawStatusRows(); });
   $('#status-expand-all').addEventListener('click', () => { state.collapsedStatusGroups.clear(); drawStatusRows(); });
-  statusBoardsUI.bind();
   bindColumnVisibility('#status-panel', 'status', visibilityColumns, drawStatusRows);
   bindSavedViews('status', '#status-panel', drawStatusRows);
   drawStatusRows();
   syncModulePrimaryAction();
+  statusBoardsUI.bind();
 }
 
 async function configureStatusFunctionGrouping() {
@@ -5770,7 +5775,7 @@ function entity(type, id) {
 
 function entityLabel(type, item) {
   if (!item) return 'Nie znaleziono elementu';
-  if (type === 'status') return [item.status_board_name, item.function_detail || item.station || 'Punkt statusu'].filter(Boolean).join(' · ');
+  if (type === 'status') return [item.status_board_name && `${item.status_board_name}${item.status_board_active === 0 ? ' (nieaktywna)' : ''}`, item.function_detail || item.station || 'Punkt statusu'].filter(Boolean).join(' · ');
   if (type === 'task' || type === 'tasks') return item.title;
   if (type === 'point' || type === 'points') return item.title;
   if (type === 'goal' || type === 'goals') return item.title;
@@ -8533,7 +8538,7 @@ async function jumpTo(type, id, projectId = null) {
   let item = entity(type, id);
   if (!item) {
     const endpoint = { status: '/api/status?controller=all', tasks: '/api/tasks?controller=all', points: '/api/open-points?controller=all', notes: '/api/daily-notes?controller=all', goals: '/api/goals?controller=all' }[view];
-    try { item = (await api(endpoint)).find(candidate => Number(candidate.id) === Number(id)); } catch {}
+    try { item = view === 'status' ? await api(`/api/status/${id}`) : (await api(endpoint)).find(candidate => Number(candidate.id) === Number(id)); } catch {}
   }
   if (item) {
     if (view === 'notes') openStatusTransferEditor(item);
@@ -8550,7 +8555,7 @@ async function openEntityOverlay(type, id) {
   }[entityType];
   if (!view || !endpoint) return;
   let item = entity(entityType, id);
-  try { item = (await api(endpoint)).find(candidate => Number(candidate.id) === Number(id)) || item; }
+  try { item = entityType === 'status' ? await api(`/api/status/${id}`) : (await api(endpoint)).find(candidate => Number(candidate.id) === Number(id)) || item; }
   catch (error) { if (!item) return toast(`Nie udało się otworzyć szczegółów: ${error.message}`, true); }
   if (!item) return toast('Element nie jest już dostępny', true);
   if (entityType === 'note') openStatusTransferEditor(item);

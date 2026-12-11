@@ -7,7 +7,7 @@ Każda tablica ma własne grupy, podgrupy, kolumny oraz punkty. Grupy mogą mie�
 - Migracja 071 przypisuje dotychczasowe grupy i punkty do pierwszej tablicy „Status projektu”. Zachowuje identyfikatory, komórki, historię, komentarze i odnośniki. Migracja działa raz.
 - Manager projektu i wyższe role mogą tworzyć tablice, zmieniać ich nazwy, opisy, pozycje i aktywność. Użytkownicy mają dotychczasowe prawa do punktów.
 - Projekt obsługuje do 100 tablic. Automatyczne wpisy starszych modułów bez wskazanej tablicy trafiają do pierwszej aktywnej tablicy według ustawionej kolejności.
-- Archiwizacja zachowuje dane i istniejące odnośniki. Edycja punktów i konfiguracji wymaga przywrócenia tablicy. Co najmniej jedna tablica pozostaje aktywna.
+- Przyciski „Deaktywuj tablicę” i „Aktywuj tablicę” znajdują się w Konfiguratorze → Tabele i pola statusu. Deaktywacja (wcześniej opisana jako archiwizacja) zachowuje dane i istniejące odnośniki. Edycja punktów i konfiguracji wymaga ponownego aktywowania tablicy. Co najmniej jedna tablica pozostaje aktywna.
 - Kopiowanie tablicy domyślnie przenosi sam efektywny układ. Dziedziczone pola są materializowane jako niezależne kolumny. Zmiany źródła nie zmieniają kopii. Dziedziczenie konfiguracji jest dostępne wewnątrz jednej tablicy.
 - Osobny wybór pozwala skopiować aktualne punkty, wartości i przypisania. Kopie mają nowe identyfikatory i nowy wpis utworzenia. Komentarze, wcześniejsza historia, zależności oraz powiązania pozostają w źródle. Powiązanie ze wzorcem automatycznie generowanych kontroli grup funkcyjnych nie jest kopiowane.
 - Przenoszenie istniejących punktów i grup między tablicami jest blokowane; służy do tego jawne kopiowanie.
@@ -15,6 +15,10 @@ Każda tablica ma własne grupy, podgrupy, kolumny oraz punkty. Grupy mogą mie�
 ## Interfejs i odczyt
 
 Zakładki w Statusie i konfiguratorze wybierają tablicę. Zakres hierarchii pozostaje bez zmian. Punkty, grupy, kolumny i postęp widoku pochodzą z wybranej tablicy. Zapisane widoki zawierają identyfikator tablicy; dotychczasowe widoki bez tego identyfikatora pozostają kompatybilne.
+
+Przycisk „Kolejność tablic” w Konfiguratorze → Tabele i pola statusu otwiera listę ze strzałkami góra/dół, dostępną dla Managera projektu i wyższych ról. Kolejność jest wspólna dla projektu i obowiązuje po wybraniu „Zapisz kolejność”. Anulowanie pozostawia dotychczasowy układ. Lista obejmuje również zarchiwizowane tablice; jej zapis nie zmienia punktów ani bieżąco wybranej zakładki.
+
+Nieaktywne tablice pozostają widoczne w konfiguratorze, ale są pomijane w zakładkach Statusu, bieżących listach punktów, wyszukiwaniu, kalendarzu, nowych tematach odpraw, licznikach i podsumowaniach projektu. Istniejące odnośniki i odprawy zachowują dostęp do szczegółów po identyfikatorze punktu. Aktywacja przywraca widoczność z dotychczasowymi punktami, stanami, wartościami i historią; nie tworzy kopii.
 
 Pełne kolekcje projektu pozostają dostępne do zależności, odpraw i odnośników. Otwieranie szczegółów innej tablicy zachowuje źródłowy ekran; nazwa tablicy jest widoczna w szczegółach, tytułach wyników wyszukiwania, zależnościach i odprawach. Wyszukiwanie obejmuje też nazwę tablicy.
 

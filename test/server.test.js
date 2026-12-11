@@ -183,6 +183,12 @@ test('API protects manager data, project directory and account sessions', async 
   const createdBoard = await createdBoardResponse.json();
   const boardsForWorker = await (await request(baseUrl, '/api/status-boards', { cookie: workerLogin.cookie })).json();
   assert.ok(boardsForWorker.some(board => board.id === createdBoard.id));
+  assert.equal((await request(baseUrl, '/api/status-boards/order', { cookie: workerLogin.cookie, method: 'PATCH', body: { ids: boardsForWorker.map(board => board.id) } })).status, 403);
+  const reversedBoards = boardsForWorker.map(board => board.id).reverse();
+  const reorderedBoards = await request(baseUrl, '/api/status-boards/order', { cookie: managerLogin.cookie, method: 'PATCH', body: { ids: reversedBoards } });
+  assert.equal(reorderedBoards.status, 200);
+  assert.deepEqual((await reorderedBoards.json()).map(board => board.id), reversedBoards);
+  assert.equal((await request(baseUrl, '/api/status-boards/order', { cookie: managerLogin.cookie, method: 'PATCH', body: { ids: boardsForWorker.map(board => board.id) } })).status, 200);
   assert.equal((await request(baseUrl, `/api/status-boards/${createdBoard.id}`, { cookie: workerLogin.cookie, method: 'PATCH', body: { active: 0 } })).status, 403);
   const publicConfig = await (await request(baseUrl, '/api/config', { cookie: workerLogin.cookie })).json();
   assert.ok(publicConfig.status_groups.some(group => group.id === managerStatusGroup.id && group.columns.some(column => column.name === 'Test result')));

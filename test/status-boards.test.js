@@ -92,6 +92,47 @@ test('bundle imports are atomic, disambiguate board names and backup restores ev
   } finally { f.close(); }
 });
 
+test('board ordering is atomic, covers the complete project list and does not change its records', () => {
+  const f = fixture();
+  try {
+    f.repo.saveStatusBoard(null, { name: 'Offline' }, f.admin);
+    f.repo.saveStatusBoard(null, { name: 'Commissioning' }, f.admin);
+    const before = f.repo.status('all', f.admin);
+    const ids = f.repo.statusBoards().map(board => board.id).reverse();
+    assert.deepEqual(f.repo.reorderStatusBoards(ids).map(board => board.id), ids);
+    assert.deepEqual(f.repo.status('all', f.admin), before);
+    assert.throws(() => f.repo.reorderStatusBoards(ids.slice(1)), /nieaktualna/);
+    assert.throws(() => f.repo.reorderStatusBoards([ids[0], ids[0], ids[2]]), /nieaktualna/);
+    const other = f.repo.saveProject(null, { name: 'Foreign project', code: 'FORDER', active: 1 });
+    const foreignId = f.repo.withProject(other.id, () => f.repo.statusBoards()[0].id);
+    assert.throws(() => f.repo.reorderStatusBoards([foreignId, ...ids.slice(1)]), /nieaktualna/);
+    assert.deepEqual(f.repo.statusBoards().map(board => board.id), ids);
+  } finally { f.close(); }
+});
+
+test('deactivation hides current project entries and activation restores their values, state and history', () => {
+  const f = fixture();
+  try {
+    const board = f.repo.saveStatusBoard(null, { name: 'Deactivation test', source_board_id: f.board.id, copy_points: 1 }, f.admin);
+    const point = f.repo.status('all', f.admin, board.id)[0];
+    f.repo.addComment({ entity_type: 'status', entity_id: point.id, content: 'Keep comment and state' }, f.admin);
+    const before = f.repo.statusRecord(point.id, f.admin);
+    f.repo.saveStatusBoard(board.id, { active: 0 }, f.admin);
+    assert.ok(!f.repo.status('all', f.admin).some(item => item.id === point.id));
+    assert.ok(!f.repo.globalSearch('Deactivation test', f.admin).some(item => item.id === point.id));
+    assert.equal(f.repo.navigationCounts(f.admin).status, 1);
+    assert.equal(f.repo.overview('all').overall.status.total, 1);
+    const hidden = f.repo.statusRecord(point.id, f.admin);
+    assert.equal(hidden.status_board_active, 0, 'old record references can still open read-only details');
+    for (const key of ['id', 'status', 'matrix_values', 'comments', 'updated_at']) assert.deepEqual(hidden[key], before[key]);
+    f.repo.saveStatusBoard(board.id, { active: 1 }, f.admin);
+    const restored = f.repo.status('all', f.admin).find(item => item.id === point.id);
+    assert.ok(restored);
+    for (const key of ['id', 'status', 'matrix_values', 'comments', 'updated_at']) assert.deepEqual(restored[key], before[key]);
+    assert.equal(f.repo.navigationCounts(f.admin).status, 2);
+  } finally { f.close(); }
+});
+
 test('upgrade of the previous schema attaches existing data to one board without changing record IDs or values', () => {
   const f = fixture();
   f.repo.close();

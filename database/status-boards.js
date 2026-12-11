@@ -88,5 +88,16 @@ export function createStatusBoards({ db, projectId, error, structure, importLayo
       db.exec('COMMIT'); return imported;
     } catch (cause) { db.exec('ROLLBACK'); throw cause; }
   }
-  return { list, get, layout, save, importBoards };
+  function reorder(ids) {
+    const expected = list().map(board => board.id);
+    if (!Array.isArray(ids) || ids.length !== expected.length || new Set(ids).size !== ids.length || ids.some(id => !Number.isSafeInteger(id) || !expected.includes(id))) throw error('Lista tablic jest nieaktualna lub zawiera nieprawidłowe tablice. Otwórz kolejność ponownie.', 409);
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const update = db.prepare('UPDATE status_boards SET sort_order=? WHERE id=? AND project_id=?');
+      ids.forEach((id, index) => update.run(index, id, projectId()));
+      db.exec('COMMIT');
+    } catch (cause) { db.exec('ROLLBACK'); throw cause; }
+    return list();
+  }
+  return { list, get, layout, save, importBoards, reorder };
 }

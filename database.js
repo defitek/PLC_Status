@@ -1199,7 +1199,7 @@ function createRepository(db, defaultProjectId) {
     const selectedGroups = hierarchy.groups.filter(group => controllersInGroup(group.id).some(item => selected.has(Number(item.id)))).map(group => group.id);
     const directPlaceholders = [...selected].map(() => '?').join(',');
     const groupClause = selectedGroups.length ? ` OR controller_group_id IN (${selectedGroups.map(() => '?').join(',')})` : '';
-    return all(`SELECT ${columns} FROM ${table} WHERE project_id=? AND ((controller_group_id IS NULL AND controller_id IN (${directPlaceholders}))${groupClause})`, activeProjectId(), ...selected, ...selectedGroups);
+    return all(`SELECT ${columns} FROM ${table} WHERE project_id=? ${table === 'status_items' ? 'AND board_id IN (SELECT id FROM status_boards WHERE active=1)' : ''} AND ((controller_group_id IS NULL AND controller_id IN (${directPlaceholders}))${groupClause})`, activeProjectId(), ...selected, ...selectedGroups);
   }
 
   function filterRowsByHierarchyScope(rows, code) {
@@ -1264,7 +1264,7 @@ function createRepository(db, defaultProjectId) {
     dependentStatusIds.forEach(statusId => syncStatusDependencyState(statusId, user, true));
   }
 
-  function statusRows(code, currentUser) {
+  function statusRows(code, currentUser, includeInactive = false, recordId = null) {
     return filterRowsByHierarchyScope(all(`SELECT s.*,sb.name status_board_name,sb.active status_board_active,c.code controller,c.sort_order controller_order,
       creator.display_name created_by_name,responsible.display_name responsible_name,
       fg.name function_group_name,COALESCE(fg.sort_order,9999) function_group_order,
@@ -1286,8 +1286,8 @@ function createRepository(db, defaultProjectId) {
       LEFT JOIN status_subgroups ssg ON ssg.id=s.status_subgroup_id
       LEFT JOIN categories cat ON cat.project_id=s.project_id AND cat.name=s.category
       LEFT JOIN subcategories sub ON sub.category_id=cat.id AND sub.name=s.subcategory
-      WHERE s.project_id=?
-      ORDER BY status_group_order,status_subgroup_order,c.sort_order,function_group_order,category_order,function_check_order,subcategory_order,s.id`, activeProjectId()), code).map(row => decorateStatus(attachControllerMeta(row), currentUser));
+      WHERE s.project_id=? AND (? OR sb.active=1) AND (? IS NULL OR s.id=?)
+      ORDER BY status_group_order,status_subgroup_order,c.sort_order,function_group_order,category_order,function_check_order,subcategory_order,s.id`, activeProjectId(), Number(includeInactive), recordId, recordId), code).map(row => decorateStatus(attachControllerMeta(row), currentUser));
   }
 
   function taskRows(code, currentUser) {
@@ -4033,7 +4033,7 @@ function createRepository(db, defaultProjectId) {
     };
     const results = [];
     const append = (type, rows, title, detail = row => row.description || '', status = row => row.status || '') => rows.forEach(row => results.push({ type, id: row.id, title: title(row), detail: detail(row), status: status(row), scope: scopeLabel(row), updated_at: row.updated_at || row.created_at || '' }));
-    append('status', all(`SELECT s.*,sb.name status_board_name FROM status_items s LEFT JOIN status_boards sb ON sb.id=s.board_id WHERE s.project_id=? AND (function_detail LIKE ? COLLATE NOCASE OR current_note LIKE ? COLLATE NOCASE OR station LIKE ? COLLATE NOCASE OR sb.name LIKE ? COLLATE NOCASE) ORDER BY s.updated_at DESC LIMIT 20`, activeProjectId(), like, like, like, like), row => [row.status_board_name, row.function_detail || 'Punkt statusu'].filter(Boolean).join(' · '), row => row.current_note || row.station);
+    append('status', all(`SELECT s.*,sb.name status_board_name FROM status_items s LEFT JOIN status_boards sb ON sb.id=s.board_id WHERE s.project_id=? AND sb.active=1 AND (function_detail LIKE ? COLLATE NOCASE OR current_note LIKE ? COLLATE NOCASE OR station LIKE ? COLLATE NOCASE OR sb.name LIKE ? COLLATE NOCASE) ORDER BY s.updated_at DESC LIMIT 20`, activeProjectId(), like, like, like, like), row => [row.status_board_name, row.function_detail || 'Punkt statusu'].filter(Boolean).join(' · '), row => row.current_note || row.station);
     append('task', all(`SELECT * FROM tasks WHERE project_id=? AND (title LIKE ? COLLATE NOCASE OR description LIKE ? COLLATE NOCASE) ORDER BY updated_at DESC LIMIT 20`, activeProjectId(), like, like), row => row.title);
     append('point', all(`SELECT * FROM open_points WHERE project_id=? AND (title LIKE ? COLLATE NOCASE OR description LIKE ? COLLATE NOCASE OR next_action LIKE ? COLLATE NOCASE) ORDER BY updated_at DESC LIMIT 20`, activeProjectId(), like, like, like), row => row.title, row => row.description || row.next_action);
     append('goal', all(`SELECT * FROM goals WHERE project_id=? AND (title LIKE ? COLLATE NOCASE OR description LIKE ? COLLATE NOCASE) ORDER BY updated_at DESC LIMIT 20`, activeProjectId(), like, like), row => row.title);
@@ -4562,7 +4562,7 @@ function createRepository(db, defaultProjectId) {
         (SELECT GROUP_CONCAT(u.display_name, ', ') FROM status_assignees sa JOIN users u ON u.id=sa.user_id WHERE sa.project_id=s.project_id AND sa.status_id=s.id) owner_name
         FROM status_items s JOIN controllers c ON c.id=s.controller_id LEFT JOIN users responsible ON responsible.id=s.responsible_user_id
         LEFT JOIN status_groups sg ON sg.id=s.status_group_id LEFT JOIN status_subgroups ssg ON ssg.id=s.status_subgroup_id
-        WHERE s.project_id=? ORDER BY s.id`, projectId).filter(item => !completedStatusValues.has(item.status)).map(item => ({ ...attach(item), matrix_values: statusValues.get(item.id) || {} })),
+        WHERE s.project_id=? AND s.board_id IN (SELECT id FROM status_boards WHERE active=1) ORDER BY s.id`, projectId).filter(item => !completedStatusValues.has(item.status)).map(item => ({ ...attach(item), matrix_values: statusValues.get(item.id) || {} })),
       task: all(`SELECT t.*,c.code controller,fg.name function_group_name,fge.name function_group_element_name,
         CASE WHEN ((SELECT COALESCE(SUM(tc.weight),0) FROM task_checklist tc WHERE tc.task_id=t.id)+(SELECT COUNT(*) FROM task_scope_checklist tsc WHERE tsc.task_id=t.id))>0
           THEN ROUND(100.0*((SELECT COALESCE(SUM(tc.weight),0) FROM task_checklist tc WHERE tc.task_id=t.id AND tc.done=1)+(SELECT COUNT(*) FROM task_scope_checklist tsc WHERE tsc.task_id=t.id AND tsc.done=1))/
@@ -6204,11 +6204,13 @@ function createRepository(db, defaultProjectId) {
       };
     },
 
+    statusRecord(id, user) { const item = statusRows('all', user, true, Number(id))[0]; if (!item) throw appError('Nie znaleziono punktu statusu', 404); return item; },
     statusBoards() { return boards.list(); },
+    reorderStatusBoards(ids) { return boards.reorder(ids); },
     exportStatusBoards() { return { format: 'plc-status-boards', version: 1, boards: boards.list().map(board => ({ name: board.name, description: board.description, ...boards.layout(board.id) })) }; },
     importStatusBoards(input, user) { return boards.importBoards(input, user); },
     saveStatusBoard(id, input, user) { return boards.save(id, input, user); },
-    status(code, currentUser, boardId = null) { const selected = boardId == null ? null : boards.get(boardId).id; return statusRows(code, currentUser).filter(row => selected == null || row.board_id === selected); },
+    status(code, currentUser, boardId = null) { const selected = boardId == null ? null : boards.get(boardId).id; return statusRows(code, currentUser, selected != null).filter(row => selected == null || row.board_id === selected); },
     saveStatusCell(statusId, columnId, input, currentUser) {
       const before = baseSnapshot('status', asId(statusId));
       if (!before) throw appError('Nie znaleziono punktu statusu', 404);
@@ -6836,7 +6838,7 @@ function createRepository(db, defaultProjectId) {
     navigationCounts(currentUser) {
       return {
         announcements: announcementRows(currentUser).length,
-        status: Number(one('SELECT COUNT(*) count FROM status_items WHERE project_id=?', activeProjectId())?.count || 0),
+        status: Number(one('SELECT COUNT(*) count FROM status_items WHERE project_id=? AND board_id IN (SELECT id FROM status_boards WHERE active=1)', activeProjectId())?.count || 0),
         tasks: Number(one("SELECT COUNT(*) count FROM tasks WHERE project_id=? AND status!='Done'", activeProjectId())?.count || 0),
         goals: Number(one("SELECT COUNT(*) count FROM goals WHERE project_id=? AND status!='Done'", activeProjectId())?.count || 0),
         points: Number(one("SELECT COUNT(*) count FROM open_points WHERE project_id=? AND status!='Closed'", activeProjectId())?.count || 0),
