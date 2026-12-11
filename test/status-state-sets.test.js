@@ -159,3 +159,63 @@ test('migration seeds the original default pack once without changing records an
     check.close();
   } finally { rmSync(join(f.path, '..'), { recursive: true, force: true }); }
 });
+
+test('changing completion flags recalculates existing matrix records and their dependency state', () => {
+  const f = fixture(); const { repo, user } = f;
+  try {
+    let custom = repo.saveStatusWorkflowState(null, { label: 'Zweryfikowane', icon: '✓', counts_as_done: 1 });
+    const point = f.point({ [f.check.id]: custom.value });
+    assert.equal(repo.statusRecord(point.id, user).status, 'Done');
+    const dependent = repo.saveStatus(null, { controller: f.plc.code, status_group_id: f.group.id, matrix_values: { [f.text.id]: 'Dependent' }, status: 'Never checked', dependency_refs: [{ entity_type: 'status', entity_id: point.id }] }, user);
+    custom = repo.saveStatusWorkflowState(custom.id, { ...custom, counts_as_done: 0 }, user);
+    assert.equal(repo.statusRecord(point.id, user).status, custom.value);
+    assert.equal(repo.statusRecord(point.id, user).matrix_values[f.check.id], custom.value);
+    assert.equal(repo.statusRecord(dependent.id, user).status, 'Blocked');
+    repo.saveStatusWorkflowState(custom.id, { ...custom, counts_as_done: 1 }, user);
+    assert.equal(repo.statusRecord(point.id, user).status, 'Done');
+    assert.equal(repo.statusRecord(dependent.id, user).status, 'Ready to test');
+  } finally { f.close(); }
+});
+
+test('retained cells from an earlier layout cannot affect the current aggregate status', () => {
+  const f = fixture(); const { repo, user } = f;
+  try {
+    const point = f.point({ [f.check.id]: 'Blocked' });
+    const source = repo.saveStatusGroup(null, { name: 'New layout' });
+    const check = repo.saveStatusColumn(source.id, null, null, { name: 'New check', field_type: 'status', include_in_progress: 1 });
+    repo.saveStatusGroup(f.group.id, { ...f.group, inheritance_source: `group:${source.id}` });
+    repo.saveStatusCell(point.id, check.id, { value: 'Done' }, user);
+    assert.equal(repo.statusRecord(point.id, user).status, 'Done');
+    repo.saveStatusColumn(source.id, null, check.id, { ...check, description: 'Updated description' });
+    const after = repo.statusRecord(point.id, user);
+    assert.equal(after.status, 'Done');
+    assert.equal(after.matrix_values[f.check.id], 'Blocked', 'old data remains available for a later layout rollback');
+  } finally { f.close(); }
+});
+
+test('changing Pivot or descriptions never recalculates statuses or history after dependency release', () => {
+  const f = fixture(); const { repo, user } = f;
+  try {
+    const task = repo.saveTask(null, { controller: f.plc.code, title: 'Prerequisite', status: 'To do' }, user);
+    const point = repo.saveStatus(null, { controller: f.plc.code, status_group_id: f.group.id, matrix_values: { [f.text.id]: 'Dependent' }, status: 'Never checked', dependency_refs: [{ entity_type: 'task', entity_id: task.id }] }, user);
+    repo.saveTask(task.id, { ...task, controller: f.plc.code, status: 'Done' }, user);
+    const before = repo.statusRecord(point.id, user);
+    assert.equal(before.status, 'Ready to test');
+    repo.saveStatusGroup(f.group.id, { ...f.group, pivot_view: 1, description: 'View only' });
+    repo.saveStatusGroup(f.group.id, { ...f.group, pivot_view: 0 });
+    const textTwin = repo.saveStatusWorkflowState(null, { label: 'Dependent', icon: '◆', counts_as_done: 1 });
+    repo.saveStatusWorkflowState(textTwin.id, { ...textTwin, counts_as_done: 0 }, user);
+    assert.deepEqual(repo.statusRecord(point.id, user), before);
+  } finally { f.close(); }
+});
+
+test('invalid inheritance cannot leave a half-created group or subgroup', () => {
+  const f = fixture(); const { repo } = f;
+  try {
+    const before = repo.config().status_groups;
+    assert.throws(() => repo.saveStatusGroup(null, { name: 'Invalid group', inheritance_source: 'group:99999999' }));
+    assert.deepEqual(repo.config().status_groups, before);
+    assert.throws(() => repo.saveStatusSubgroup(f.group.id, null, { name: 'Invalid subgroup', inheritance_source: 'group:99999999' }));
+    assert.deepEqual(repo.config().status_groups, before);
+  } finally { f.close(); }
+});

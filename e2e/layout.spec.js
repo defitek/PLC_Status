@@ -1893,6 +1893,57 @@ test('Status Pivot ma osobny widok grupy i podgrup oraz edytuje właściwy punkt
   await expect(page.locator(`#modal [data-matrix-value][data-column="${setup.basic.id}"]`)).toHaveValue('BFW rev. 2');
   await page.locator('#close').click();
   await expect(page.locator('#title')).toHaveText('Status');
+  await openView(page, 'settings'); await page.locator('[data-config-panel="status_matrix"]').click();
+  for (const subgroupId of [null, setup.subgroup.id]) {
+    await selectStatusConfigScope(page, setup.group.id, subgroupId);
+    await page.locator('.sc-detail-heading > .sc-menu > summary').click();
+    await page.locator(`.sc-detail-heading .edit-status-${subgroupId ? 'subgroup' : 'group'}`).click();
+    await expect(page.locator('#action-fields [name="pivot_view"]')).toBeChecked();
+    await page.locator('#action-fields [name="pivot_view"]').uncheck();
+    await page.locator('#action-submit').click();
+    await expect(page.locator('.sc-pivot-badge')).toHaveCount(0);
+  }
+  await page.locator('#config-full-close').click();
+  await page.reload(); await openView(page, 'status'); await page.locator(`[data-status-board="${setup.board.id}"]`).click();
+  await expect(group.locator('.status-pivot-table')).toHaveCount(0);
+  await expect(group.locator('tr[data-id]')).toHaveCount(5);
+  await expectViewportContained(page);
+});
+
+test('własne stany można ukrywać i porządkować, a zmiana ukończenia przelicza postęp Statusu', async ({ page }, testInfo) => {
+  const setup = await page.evaluate(async suffix => {
+    const request = async (path, body) => {
+      const response = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const data = await response.json(); if (!response.ok) throw new Error(data.error); return data;
+    };
+    const custom = await request('/api/status-workflow-states', { label: `Zaakceptowane ${suffix}`, icon: '✓', counts_as_done: 1 });
+    const board = await request('/api/status-boards', { name: `Postęp ${suffix}` });
+    const group = await request('/api/status-groups', { name: 'Testy', board_id: board.id });
+    const check = await request(`/api/status-groups/${group.id}/columns`, { name: 'Weryfikacja', field_type: 'status', include_in_progress: 1 });
+    const plcs = await fetch('/api/controllers').then(r => r.json());
+    const point = await request('/api/status', { controller: plcs[0].code, board_id: board.id, status_group_id: group.id, status: 'Never checked', matrix_values: { [check.id]: custom.value } });
+    const config = await fetch('/api/config').then(r => r.json());
+    return { custom, board, group, point, index: config.status_workflow_states.findIndex(state => state.id === custom.id) };
+  }, `${testInfo.project.name}-${Date.now()}`);
+  await page.reload(); await openView(page, 'status'); await page.locator(`[data-status-board="${setup.board.id}"]`).click();
+  const progress = page.locator(`[data-status-matrix-group="${setup.group.id}"] .matrix-progress strong`).first();
+  await expect(progress).toHaveText('100%');
+  await openView(page, 'settings'); await page.locator('[data-config-panel="status_matrix"]').click();
+  await openStatusBoardOptions(page); await page.locator('#status-states-open').click();
+  const row = page.locator(`[data-state-edit="${setup.custom.id}"]`).locator('..');
+  const reordered = page.waitForResponse(response => response.url().endsWith('/api/reorder') && response.request().method() === 'PATCH');
+  await row.locator('[data-direction="-1"]').click();
+  expect((await reordered).status()).toBe(200);
+  await expect.poll(() => page.evaluate(async id => (await fetch('/api/config').then(r => r.json())).status_workflow_states.findIndex(state => state.id === id), setup.custom.id)).toBe(setup.index - 1);
+  await row.locator('[data-state-edit]').click();
+  await page.locator('#action-fields [name="included"]').uncheck(); await page.locator('#action-submit').click();
+  await expect.poll(() => page.evaluate(async id => (await fetch('/api/config').then(r => r.json())).status_workflow_states.find(state => state.id === id).included, setup.custom.id)).toBe(0);
+  await row.locator('[data-state-edit]').click();
+  await expect(page.locator('#action-fields [name="included"]')).not.toBeChecked();
+  await page.locator('#action-fields [name="counts_as_done"]').uncheck(); await page.locator('#action-submit').click();
+  await expect.poll(() => page.evaluate(async id => fetch(`/api/status/${id}`).then(r => r.json()).then(point => point.status), setup.point.id)).toBe(setup.custom.value);
+  await page.locator('#config-full-close').click(); await openView(page, 'status');
+  await expect(progress).toHaveText('0%');
   await expectViewportContained(page);
 });
 

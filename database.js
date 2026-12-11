@@ -398,8 +398,12 @@ function createRepository(db, defaultProjectId) {
   }
 
   function aggregateMatrixStatus(statusId, fallback = 'Ready to test') {
-    const values = all(`SELECT scv.value FROM status_cell_values scv JOIN status_columns sc ON sc.id=scv.column_id
-      WHERE scv.status_item_id=? AND sc.active=1 AND sc.field_type='status' AND sc.include_in_progress=1`, statusId).map(item => item.value);
+    const item = one('SELECT status_group_id,status_subgroup_id FROM status_items WHERE id=? AND project_id=?', statusId, activeProjectId());
+    if (!item) return fallback;
+    const cells = statusCellValues(statusId);
+    const values = applicableStatusColumns(item.status_group_id, item.status_subgroup_id)
+      .filter(column => column.field_type === 'status' && Number(column.include_in_progress))
+      .map(column => cells[column.id] ?? fallback);
     return aggregateWorkflowValues(values, fallback);
   }
 
@@ -5682,6 +5686,7 @@ function createRepository(db, defaultProjectId) {
     },
 
     saveStatusGroup(id, input) {
+      let layoutChanged = false;
       const previousBoard = id ? one('SELECT board_id FROM status_groups WHERE id=? AND project_id=?', id, activeProjectId())?.board_id : null;
       const boardId = boards.get(input.board_id ?? previousBoard, true).id;
       if (previousBoard && previousBoard !== boardId) throw appError('Grupy nie można przenieść między tablicami; skopiuj jej układ');
@@ -5691,25 +5696,31 @@ function createRepository(db, defaultProjectId) {
       if (!name) throw appError('Nazwa grupy statusu jest wymagana');
       const duplicate = one('SELECT id FROM status_groups WHERE project_id=? AND board_id=? AND name=? COLLATE NOCASE AND id!=?', activeProjectId(), boardId, name, asId(id) || 0);
       if (duplicate) throw appError('Grupa o tej nazwie już istnieje', 409);
-      if (id) {
-        const previous = one('SELECT * FROM status_groups WHERE id=? AND project_id=?', id, activeProjectId());
-        if (!previous) throw appError('Nie znaleziono grupy statusu', 404);
-        const inheritance = Object.hasOwn(input, 'inheritance_source')
-          ? parseStatusInheritance(input.inheritance_source, id)
-          : { inherit_from_group_id: asId(previous.inherit_from_group_id), inherit_from_subgroup_id: asId(previous.inherit_from_subgroup_id) };
-        assertStatusInheritanceAcyclic(`group:${id}`, inheritance);
-        db.prepare(`UPDATE status_groups SET name=?,description=?,pivot_view=?,inherit_from_group_id=?,inherit_from_subgroup_id=?,updated_at=CURRENT_TIMESTAMP WHERE id=?`)
-          .run(name, description, Number(input.pivot_view ?? previous.pivot_view), inheritance.inherit_from_group_id, inheritance.inherit_from_subgroup_id, id);
-        if (previous.name !== name) db.prepare('UPDATE status_items SET category=?,updated_at=strftime(\'%Y-%m-%d %H:%M:%f\',\'now\') WHERE project_id=? AND status_group_id=?').run(name, activeProjectId(), id);
-      } else {
-        const sortOrder = one('SELECT COALESCE(MAX(sort_order),-1)+1 value FROM status_groups WHERE project_id=?', activeProjectId()).value;
-        id = insertRecord('status_groups', { project_id: activeProjectId(), board_id: boardId, name, description, pivot_view: Number(input.pivot_view || 0), sort_order: sortOrder, active: 1 });
-        const inheritance = parseStatusInheritance(input.inheritance_source, id);
-        assertStatusInheritanceAcyclic(`group:${id}`, inheritance);
-        db.prepare('UPDATE status_groups SET inherit_from_group_id=?,inherit_from_subgroup_id=? WHERE id=?').run(inheritance.inherit_from_group_id, inheritance.inherit_from_subgroup_id, id);
-      }
-      refreshAllStatusCells(null, boardId);
-      return one('SELECT * FROM status_groups WHERE id=?', id);
+      db.exec('SAVEPOINT save_status_group');
+      try {
+        if (id) {
+          const previous = one('SELECT * FROM status_groups WHERE id=? AND project_id=?', id, activeProjectId());
+          if (!previous) throw appError('Nie znaleziono grupy statusu', 404);
+          const inheritance = Object.hasOwn(input, 'inheritance_source')
+            ? parseStatusInheritance(input.inheritance_source, id)
+            : { inherit_from_group_id: asId(previous.inherit_from_group_id), inherit_from_subgroup_id: asId(previous.inherit_from_subgroup_id) };
+          assertStatusInheritanceAcyclic(`group:${id}`, inheritance);
+          layoutChanged = Number(previous.inherit_from_group_id || 0) !== Number(inheritance.inherit_from_group_id || 0) || Number(previous.inherit_from_subgroup_id || 0) !== Number(inheritance.inherit_from_subgroup_id || 0);
+          db.prepare(`UPDATE status_groups SET name=?,description=?,pivot_view=?,inherit_from_group_id=?,inherit_from_subgroup_id=?,updated_at=CURRENT_TIMESTAMP WHERE id=?`)
+            .run(name, description, Number(input.pivot_view ?? previous.pivot_view), inheritance.inherit_from_group_id, inheritance.inherit_from_subgroup_id, id);
+          if (previous.name !== name) db.prepare('UPDATE status_items SET category=?,updated_at=strftime(\'%Y-%m-%d %H:%M:%f\',\'now\') WHERE project_id=? AND status_group_id=?').run(name, activeProjectId(), id);
+        } else {
+          const sortOrder = one('SELECT COALESCE(MAX(sort_order),-1)+1 value FROM status_groups WHERE project_id=?', activeProjectId()).value;
+          id = insertRecord('status_groups', { project_id: activeProjectId(), board_id: boardId, name, description, pivot_view: Number(input.pivot_view || 0), sort_order: sortOrder, active: 1 });
+          const inheritance = parseStatusInheritance(input.inheritance_source, id);
+          assertStatusInheritanceAcyclic(`group:${id}`, inheritance);
+          db.prepare('UPDATE status_groups SET inherit_from_group_id=?,inherit_from_subgroup_id=? WHERE id=?').run(inheritance.inherit_from_group_id, inheritance.inherit_from_subgroup_id, id);
+        }
+        if (layoutChanged) refreshAllStatusCells(null, boardId);
+        const result = one('SELECT * FROM status_groups WHERE id=?', id);
+        db.exec('RELEASE save_status_group');
+        return result;
+      } catch (cause) { db.exec('ROLLBACK TO save_status_group'); db.exec('RELEASE save_status_group'); throw cause; }
     },
     importStatusLayout(input) { return importStatusLayout(input); },
     copyStatusLayoutElements(input) {
@@ -5784,6 +5795,7 @@ function createRepository(db, defaultProjectId) {
       refreshAllStatusCells(null, group.board_id);
     },
     saveStatusSubgroup(groupId, id, input) {
+      let layoutChanged = false;
       const { group } = statusMatrixScope(groupId);
       if (Object.hasOwn(input, 'pivot_view') && ![0, 1, false, true, '0', '1'].includes(input.pivot_view)) throw appError('Nieprawidłowe ustawienie widoku Pivot');
       const name = clean(input.name);
@@ -5791,25 +5803,31 @@ function createRepository(db, defaultProjectId) {
       if (!name) throw appError('Nazwa podgrupy statusu jest wymagana');
       const duplicate = one('SELECT id FROM status_subgroups WHERE status_group_id=? AND name=? COLLATE NOCASE AND id!=?', group.id, name, asId(id) || 0);
       if (duplicate) throw appError('Podgrupa o tej nazwie już istnieje', 409);
-      if (id) {
-        const previous = one('SELECT * FROM status_subgroups WHERE id=? AND status_group_id=?', id, group.id);
-        if (!previous) throw appError('Nie znaleziono podgrupy statusu', 404);
-        const inheritance = Object.hasOwn(input, 'inheritance_source')
-          ? parseStatusInheritance(input.inheritance_source, group.id, id)
-          : { inherit_from_group_id: asId(previous.inherit_from_group_id), inherit_from_subgroup_id: asId(previous.inherit_from_subgroup_id) };
-        assertStatusInheritanceAcyclic(`subgroup:${id}`, inheritance);
-        db.prepare(`UPDATE status_subgroups SET name=?,description=?,pivot_view=?,inherit_from_group_id=?,inherit_from_subgroup_id=?,updated_at=CURRENT_TIMESTAMP WHERE id=?`)
-          .run(name, description, Number(input.pivot_view ?? previous.pivot_view), inheritance.inherit_from_group_id, inheritance.inherit_from_subgroup_id, id);
-        if (previous.name !== name) db.prepare('UPDATE status_items SET subcategory=?,updated_at=strftime(\'%Y-%m-%d %H:%M:%f\',\'now\') WHERE project_id=? AND status_group_id=? AND status_subgroup_id=?').run(name, activeProjectId(), group.id, id);
-      } else {
-        const sortOrder = one('SELECT COALESCE(MAX(sort_order),-1)+1 value FROM status_subgroups WHERE status_group_id=?', group.id).value;
-        id = insertRecord('status_subgroups', { status_group_id: group.id, name, description, pivot_view: Number(input.pivot_view || 0), sort_order: sortOrder, active: 1 });
-        const inheritance = parseStatusInheritance(input.inheritance_source || 'parent', group.id, id);
-        assertStatusInheritanceAcyclic(`subgroup:${id}`, inheritance);
-        db.prepare('UPDATE status_subgroups SET inherit_from_group_id=?,inherit_from_subgroup_id=? WHERE id=?').run(inheritance.inherit_from_group_id, inheritance.inherit_from_subgroup_id, id);
-      }
-      refreshAllStatusCells(null, group.board_id);
-      return one('SELECT * FROM status_subgroups WHERE id=?', id);
+      db.exec('SAVEPOINT save_status_subgroup');
+      try {
+        if (id) {
+          const previous = one('SELECT * FROM status_subgroups WHERE id=? AND status_group_id=?', id, group.id);
+          if (!previous) throw appError('Nie znaleziono podgrupy statusu', 404);
+          const inheritance = Object.hasOwn(input, 'inheritance_source')
+            ? parseStatusInheritance(input.inheritance_source, group.id, id)
+            : { inherit_from_group_id: asId(previous.inherit_from_group_id), inherit_from_subgroup_id: asId(previous.inherit_from_subgroup_id) };
+          assertStatusInheritanceAcyclic(`subgroup:${id}`, inheritance);
+          layoutChanged = Number(previous.inherit_from_group_id || 0) !== Number(inheritance.inherit_from_group_id || 0) || Number(previous.inherit_from_subgroup_id || 0) !== Number(inheritance.inherit_from_subgroup_id || 0);
+          db.prepare(`UPDATE status_subgroups SET name=?,description=?,pivot_view=?,inherit_from_group_id=?,inherit_from_subgroup_id=?,updated_at=CURRENT_TIMESTAMP WHERE id=?`)
+            .run(name, description, Number(input.pivot_view ?? previous.pivot_view), inheritance.inherit_from_group_id, inheritance.inherit_from_subgroup_id, id);
+          if (previous.name !== name) db.prepare('UPDATE status_items SET subcategory=?,updated_at=strftime(\'%Y-%m-%d %H:%M:%f\',\'now\') WHERE project_id=? AND status_group_id=? AND status_subgroup_id=?').run(name, activeProjectId(), group.id, id);
+        } else {
+          const sortOrder = one('SELECT COALESCE(MAX(sort_order),-1)+1 value FROM status_subgroups WHERE status_group_id=?', group.id).value;
+          id = insertRecord('status_subgroups', { status_group_id: group.id, name, description, pivot_view: Number(input.pivot_view || 0), sort_order: sortOrder, active: 1 });
+          const inheritance = parseStatusInheritance(input.inheritance_source || 'parent', group.id, id);
+          assertStatusInheritanceAcyclic(`subgroup:${id}`, inheritance);
+          db.prepare('UPDATE status_subgroups SET inherit_from_group_id=?,inherit_from_subgroup_id=? WHERE id=?').run(inheritance.inherit_from_group_id, inheritance.inherit_from_subgroup_id, id);
+        }
+        if (layoutChanged) refreshAllStatusCells(null, group.board_id);
+        const result = one('SELECT * FROM status_subgroups WHERE id=?', id);
+        db.exec('RELEASE save_status_subgroup');
+        return result;
+      } catch (cause) { db.exec('ROLLBACK TO save_status_subgroup'); db.exec('RELEASE save_status_subgroup'); throw cause; }
     },
     deleteStatusSubgroup(groupId, id) {
       const { group } = statusMatrixScope(groupId);
@@ -6008,7 +6026,7 @@ function createRepository(db, defaultProjectId) {
     statusStateSets() { return stateSets.list(); },
     saveStatusStateSet(id, input) { return stateSets.save(id, input); },
     deleteStatusStateSet(id) { return stateSets.remove(id); },
-    saveStatusWorkflowState(id, input) {
+    saveStatusWorkflowState(id, input, currentUser = null) {
       ensureStatusWorkflowStates(db, activeProjectId());
       const selectedSet = stateSets.get(input.state_set_id);
       const label = clean(input.label); const icon = clean(input.icon) || '○'; const description = clean(input.description);
@@ -6027,6 +6045,34 @@ function createRepository(db, defaultProjectId) {
               (SELECT id FROM status_items WHERE project_id=?) AND column_id IN (SELECT id FROM status_columns WHERE field_type='status')`).run(value, previous.value, activeProjectId());
           }
           db.prepare('UPDATE status_workflow_states SET value=?,label=?,icon=?,description=?,included=?,counts_as_done=?,updated_at=CURRENT_TIMESTAMP WHERE id=?').run(value, label, icon, description, included, countsAsDone, previous.id);
+          if (Number(previous.counts_as_done) !== countsAsDone) {
+            const scopeColumns = new Map();
+            const affected = new Set(all(`SELECT id,status,status_group_id,status_subgroup_id FROM status_items WHERE project_id=? AND (status=? OR id IN
+              (SELECT v.status_item_id FROM status_cell_values v JOIN status_columns c ON c.id=v.column_id
+               WHERE v.value=? AND c.field_type='status' AND c.active=1 AND c.include_in_progress=1))`, activeProjectId(), value, value).filter(item => {
+              if (item.status === value) return true;
+              const key = `${item.status_group_id}:${item.status_subgroup_id || 0}`;
+              if (!scopeColumns.has(key)) scopeColumns.set(key, applicableStatusColumns(item.status_group_id, item.status_subgroup_id).filter(column => column.field_type === 'status' && Number(column.include_in_progress)));
+              const cells = statusCellValues(item.id);
+              return scopeColumns.get(key).some(column => cells[column.id] === value);
+            }).map(item => item.id));
+            const visited = new Set();
+            const recalculate = statusId => {
+              if (!affected.has(statusId) || visited.has(statusId)) return;
+              visited.add(statusId);
+              const dependencies = dependencyRefs('status', statusId);
+              for (const dependency of dependencies) if (dependency.entity_type === 'status') recalculate(dependency.entity_id);
+              const before = baseSnapshot('status', statusId);
+              let next = aggregateMatrixStatus(statusId, before.status);
+              if (!Number(before.dependency_override) && unresolvedDependencies(dependencies).length) next = 'Blocked';
+              if (next !== before.status) {
+                db.prepare("UPDATE status_items SET status=?,updated_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE id=? AND project_id=?").run(next, statusId, activeProjectId());
+                writeAudit('status', statusId, 'update', currentUser, before, baseSnapshot('status', statusId));
+              }
+            };
+            affected.forEach(recalculate);
+            affected.forEach(statusId => refreshDependentStatusItems('status', statusId, currentUser));
+          }
           db.exec('COMMIT');
         } catch (error) { db.exec('ROLLBACK'); throw error; }
         return one('SELECT * FROM status_workflow_states WHERE id=?', previous.id);

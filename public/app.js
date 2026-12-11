@@ -5410,10 +5410,11 @@ function statusFunctionalGlobalHtml(rows, groups) {
 }
 
 function statusMatrixProgress(rows, columns) {
+  const completed = new Set(allStatusWorkflowStates().filter(item => Number(item.counts_as_done)).map(item => item.value));
   const tracked = (columns || []).filter(column => column.field_type === 'status' && Number(column.include_in_progress));
-  if (!tracked.length) return { done: rows.filter(item => ['Done', 'N/A'].includes(item.status)).length, total: rows.length, progress: rows.length ? Math.round(rows.filter(item => ['Done', 'N/A'].includes(item.status)).length * 100 / rows.length) : 0 };
+  if (!tracked.length) { const done = rows.filter(item => completed.has(item.status)).length; return { done, total: rows.length, progress: rows.length ? Math.round(done * 100 / rows.length) : 0 }; }
   const values = rows.flatMap(item => tracked.map(column => item.matrix_values?.[column.id] || item.status || 'Never checked'));
-  const done = values.filter(value => ['Done', 'N/A'].includes(value)).length;
+  const done = values.filter(value => completed.has(value)).length;
   return { done, total: values.length, progress: values.length ? Math.round(done * 100 / values.length) : 0 };
 }
 
@@ -6414,6 +6415,8 @@ async function editStatusWorkflowState(id = null) {
   ] });
   if (!result) return;
   if (item?.system_key) result.icon = item.icon;
+  result.included = Number(result.included || 0);
+  result.counts_as_done = Number(result.counts_as_done || 0);
   try {
     result.state_set_id = statusStateSetsUI.current()?.id;
     await api(`/api/status-workflow-states${item ? `/${item.id}` : ''}`, { method: item ? 'PATCH' : 'POST', body: JSON.stringify(result) });
@@ -6998,6 +7001,7 @@ async function moveConfigItem(kind, id, direction) {
     items = group?.subcategories || [];
   }
   else if (kind === 'status_groups') items = boardStatusGroups();
+  else if (kind === 'status_workflow_states') items = state.config.status_workflow_states || [];
   else if (kind === 'status_subgroups') {
     const group = boardStatusGroups().find(entry => entry.subgroups?.some(item => item.id === id));
     items = group?.subgroups || [];
@@ -7037,7 +7041,7 @@ async function editStatusGroup(id = null) {
     { name: 'description', label: 'Opis (opcjonalnie)', type: 'textarea', value: item?.description || '', rows: 3, full: true }
   ] });
   if (!result) return;
-  try { const saved = await api('/api/status-groups' + (item ? `/${item.id}` : ''), { method: item ? 'PATCH' : 'POST', body: JSON.stringify({ ...result, board_id: currentStatusBoard().id }) }); if (!item) statusConfiguratorUI.select(saved.id); toast('Grupa statusu została zapisana'); await loadData(true); }
+  try { const saved = await api('/api/status-groups' + (item ? `/${item.id}` : ''), { method: item ? 'PATCH' : 'POST', body: JSON.stringify({ ...result, pivot_view: Number(result.pivot_view || 0), board_id: currentStatusBoard().id }) }); if (!item) statusConfiguratorUI.select(saved.id); toast('Grupa statusu została zapisana'); await loadData(true); }
   catch (error) { toast(error.message, true); }
 }
 
@@ -7110,7 +7114,7 @@ async function editStatusSubgroup(groupId, id = null) {
   ];
   const result = await uiForm({ title: item ? `Edytuj podgrupę · ${group.name}` : `Dodaj podgrupę · ${group.name}`, submitLabel: item ? 'Zapisz podgrupę' : 'Dodaj podgrupę', fields });
   if (!result) return;
-  try { const saved = await api(`/api/status-groups/${group.id}/subgroups` + (item ? `/${item.id}` : ''), { method: item ? 'PATCH' : 'POST', body: JSON.stringify(result) }); if (!item) statusConfiguratorUI.select(group.id, saved.id); toast('Podgrupa została zapisana'); await loadData(true); }
+  try { const saved = await api(`/api/status-groups/${group.id}/subgroups` + (item ? `/${item.id}` : ''), { method: item ? 'PATCH' : 'POST', body: JSON.stringify({ ...result, pivot_view: Number(result.pivot_view || 0) }) }); if (!item) statusConfiguratorUI.select(group.id, saved.id); toast('Podgrupa została zapisana'); await loadData(true); }
   catch (error) { toast(error.message, true); }
 }
 
