@@ -1,7 +1,8 @@
-import { createStatusColumnUI } from './modules/status-columns.js?v=1.0.0';
-import { createStatusConfiguratorUI } from './modules/status-configurator.js?v=1.1.0';
-import { createStatusDefaultUI } from './modules/status-defaults.js?v=2.1.0';
-import { createStatusBoardUI } from './modules/status-boards.js?v=1.2.0';
+import { createStatusStateSetUI } from './modules/status-state-sets.js?v=1.0.0';
+import { createStatusColumnUI } from './modules/status-columns.js?v=1.1.0';
+import { createStatusConfiguratorUI } from './modules/status-configurator.js?v=1.2.0';
+import { createStatusDefaultUI } from './modules/status-defaults.js?v=2.2.0';
+import { createStatusBoardUI } from './modules/status-boards.js?v=1.3.0';
 import { parseStatusLayoutText, serializeStatusLayoutText } from './modules/status-layout-text.js?v=1.0.0';
 import { createTableTools } from './modules/table-tools.js?v=1.8.0';
 import {
@@ -79,12 +80,15 @@ const badgeMap = {
 };
 const fallbackStatusWorkflowStates = DEFAULT_STATUS_WORKFLOW_STATES.map(item => ({ ...item }));
 function allStatusWorkflowStates() { return state.config?.status_workflow_states?.length ? state.config.status_workflow_states : fallbackStatusWorkflowStates; }
-function statusWorkflowOptions(currentValue = '') {
+function statusWorkflowOptions(currentValue = '', column = null, allSets = false) {
+  const sets = state.config?.status_state_sets || [];
+  const set = sets.find(set => column?.state_set_id ? set.id === Number(column.state_set_id) : set.is_default);
   return allStatusWorkflowStates()
-    .filter(item => Number(item.included) !== 0 || (currentValue && item.value === currentValue))
-    .map(item => ({ value: item.value, label: item.label + (Number(item.included) === 0 ? ' (wyłączony)' : '') }));
+    .filter(item => ((allSets || !set || set.state_ids.includes(item.id)) && Number(item.included) !== 0) || (currentValue && item.value === currentValue))
+    .map(item => ({ value: item.value, label: item.label + (Number(item.included) === 0 ? ' (wyłączony)' : set && !allSets && !set.state_ids.includes(item.id) ? ' (wcześniejszy stan)' : '') }));
 }
-function statusWorkflowValues() { return statusWorkflowOptions().map(item => item.value); }
+function statusWorkflowValues() { return allStatusWorkflowStates().map(item => item.value); }
+
 function statusSymbolDetails(value) {
   const item = allStatusWorkflowStates().find(stateItem => stateItem.value === value);
   const tone = item?.system_key === 'progress' ? 'progress' : item?.system_key === 'blocked' ? 'blocked' : item?.system_key === 'retest' ? 'retest' : item?.system_key === 'done' ? 'done' : item?.system_key === 'na' ? 'na' : item?.system_key === 'never_checked' ? 'unchecked' : 'ready';
@@ -107,7 +111,7 @@ function statusSymbol(value, interactive = false) {
   return `<span class="status-symbol ${tone} ${interactive ? 'interactive' : ''}" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}">${professionalStatusIcon(systemKey, symbol)}</span>`;
 }
 function statusSymbolLegend(compact = false) {
-  return `<div class="status-symbol-legend ${compact ? 'compact' : ''}" aria-label="Legenda statusów"><b>Legenda</b>${statusWorkflowOptions().map(item => `<span>${statusSymbol(item.value)}<small>${escapeHtml(item.label)}</small></span>`).join('')}</div>`;
+  return `<div class="status-symbol-legend ${compact ? 'compact' : ''}" aria-label="Legenda statusów"><b>Legenda</b>${statusWorkflowOptions('', null, true).map(item => `<span>${statusSymbol(item.value)}<small>${escapeHtml(item.label)}</small></span>`).join('')}</div>`;
 }
 const statusColumnRole = column => column?.column_role || (column?.field_type === 'text' ? 'basic' : 'subpoint');
 const badge = value => { const item = badgeMap[value] || [value || '—', 'gray']; return `<span class="badge ${item[1]}">${escapeHtml(item[0])}</span>`; };
@@ -226,7 +230,7 @@ function invalidateCacheForMutation(path) {
   if (pathname === '/api/status-defaults/preview') return;
   if (pathname === '/api/status-defaults/apply') invalidateDataCache('config');
   invalidateDataCache('notifications', 'navigationCounts', 'meetingSummaries');
-  if (/^\/api\/(?:settings|options|categories|subcategories|task-categories|task-subcategories|function-groups|status-boards|status-groups|status-subgroups|status-columns|status-workflow-states|status-layout|completion-requirements|announcement-labels|export-templates)(?:\/|$)/.test(pathname) || /^\/api\/planner\/(?:holidays|vehicles)(?:\/|$)/.test(pathname)) invalidateDataCache('config');
+  if (/^\/api\/(?:settings|options|categories|subcategories|task-categories|task-subcategories|function-groups|status-boards|status-state-sets|status-groups|status-subgroups|status-columns|status-workflow-states|status-layout|completion-requirements|announcement-labels|export-templates)(?:\/|$)/.test(pathname) || /^\/api\/planner\/(?:holidays|vehicles)(?:\/|$)/.test(pathname)) invalidateDataCache('config');
   if (/^\/api\/(?:controllers|controller-groups)(?:\/|$)/.test(pathname)) invalidateDataCache('controllers', 'controllerGroups', 'config');
   if (/^\/api\/(?:users|projects|project-memberships|project-users)(?:\/|$)/.test(pathname)) invalidateDataCache('users');
   if (/^\/api\/saved-views(?:\/|$)/.test(pathname)) invalidateDataCache('savedViews');
@@ -255,6 +259,7 @@ const currentStatusBoard = () => statusBoardsUI.current();
 const boardStatusGroups = () => statusGroups().filter(group => group.board_id === currentStatusBoard()?.id);
 const boardStatusRows = () => state.status.filter(item => item.board_id === currentStatusBoard()?.id);
 const statusConfiguratorUI = createStatusConfiguratorUI({ state, $, escapeHtml, currentBoard: currentStatusBoard, groupsForBoard: boardStatusGroups, defaults: statusDefaultsUI, columnsUI: statusColumnsUI, uiForm, uiConfirm, api, toast, loadData, refresh: refreshConfigPanel });
+const statusStateSetsUI = createStatusStateSetUI({ state, $, escapeHtml, api, uiForm, uiConfirm, toast, loadData, refresh: refreshConfigPanel, statusSymbol, orderControls, editState: editStatusWorkflowState });
 function statusGroups() { return state.config.status_groups || []; }
 function statusSubgroups(groupId) { return statusGroups().find(item => item.id === Number(groupId))?.subgroups || []; }
 function statusInheritanceValue(item, subgroup = false) {
@@ -4840,7 +4845,7 @@ const inlineEditDefinitions = {
     due_date: { label: 'Deadline', kind: 'date' }, reminder_date: { label: 'Przypomnienie', kind: 'date' }
   } },
   status: { endpoint: '/api/status', fields: {
-    status: { label: 'Status', kind: 'select', values: () => statusWorkflowOptions() },
+    status: { label: 'Status', kind: 'select', values: () => statusWorkflowOptions('', null, true) },
     criticality: { label: 'Krytyczność', kind: 'select', values: PRIORITY_VALUES },
     responsible_user_ids: { label: 'Odpowiedzialni', kind: 'users' }, requirement_ids: { label: 'Zapotrzebowanie', kind: 'requirements' }
   } }
@@ -5484,7 +5489,7 @@ function editStatusMatrixStatusCell(item, column, anchor) {
   const current = item.matrix_values?.[column.id] ?? item.status ?? 'Never checked';
   const root = document.createElement('div');
   root.className = 'inline-edit-popover matrix-status-popover';
-  root.innerHTML = `<header><strong>${escapeHtml(column.name)}</strong><button type="button" class="cancel" title="Anuluj">×</button></header><div class="matrix-status-options">${statusWorkflowOptions(current).map(option => `<button type="button" data-matrix-status-value="${escapeHtml(option.value)}" class="${option.value === current ? 'active' : ''}">${statusSymbol(option.value)}<span>${escapeHtml(option.label)}</span>${option.value === current ? '<b>Aktualny</b>' : ''}</button>`).join('')}</div>`;
+  root.innerHTML = `<header><strong>${escapeHtml(column.name)}</strong><button type="button" class="cancel" title="Anuluj">×</button></header><div class="matrix-status-options">${statusWorkflowOptions(current, column).map(option => `<button type="button" data-matrix-status-value="${escapeHtml(option.value)}" class="${option.value === current ? 'active' : ''}">${statusSymbol(option.value)}<span>${escapeHtml(option.label)}</span>${option.value === current ? '<b>Aktualny</b>' : ''}</button>`).join('')}</div>`;
   document.body.append(root); positionInlinePopover(root, anchor);
   let outside;
   const close = () => { root.remove(); document.removeEventListener('pointerdown', outside, true); };
@@ -5514,7 +5519,7 @@ async function editStatusMatrixCell(item, column, anchor) {
   if (column.field_type === 'status' && anchor) return editStatusMatrixStatusCell(item, column, anchor);
   const current = item.matrix_values?.[column.id] ?? (column.field_type === 'status' ? item.status : '');
   const fields = column.field_type === 'status'
-    ? [{ name: 'value', label: column.name, type: 'select', value: current, options: statusWorkflowOptions(current).map(option => ({ value: option.value, label: `${statusSymbolDetails(option.value)[0] || ''} ${option.label}` })) }]
+    ? [{ name: 'value', label: column.name, type: 'select', value: current, options: statusWorkflowOptions(current, column).map(option => ({ value: option.value, label: `${statusSymbolDetails(option.value)[0] || ''} ${option.label}` })) }]
     : [{ name: 'value', label: column.name, type: 'textarea', value: current, rows: 5, full: true }];
   const result = await uiForm({ title: `Edytuj · ${column.name}`, description: item.function_detail, submitLabel: 'Zapisz wartość', fields });
   if (!result) return;
@@ -6160,10 +6165,10 @@ async function chooseStatusLayout(groups, mode) {
   return selected;
 }
 
-function statusLayoutPayload(groups = boardStatusGroups()) {
-  const column = item => ({ name: item.name, description: item.description || '', column_role: statusColumnRole(item), field_type: item.field_type, include_in_progress: Number(item.include_in_progress || 0) });
+function statusLayoutPayload(groups = boardStatusGroups(), stateSets = undefined) {
+  const column = item => ({ name: item.name, state_set_name: item.state_set_name, description: item.description || '', column_role: statusColumnRole(item), field_type: item.field_type, include_in_progress: Number(item.include_in_progress || 0) });
   return {
-    format: 'plc-status-layout', version: 1, board: { name: currentStatusBoard()?.name, description: currentStatusBoard()?.description }, exported_at: new Date().toISOString(),
+    format: 'plc-status-layout', version: 1, state_sets: stateSets, board: { name: currentStatusBoard()?.name, description: currentStatusBoard()?.description }, exported_at: new Date().toISOString(),
     groups: groups.map(group => ({
       name: group.name, description: group.description || '', default_points: group.default_points, columns: (group.columns || []).map(column),
       subgroups: (group.subgroups || []).map(subgroup => ({ name: subgroup.name, description: subgroup.description || '', default_points: subgroup.default_points, columns: (subgroup.columns || []).map(column) }))
@@ -6180,9 +6185,9 @@ async function exportStatusLayout(format = 'json') {
   } else {
     const full = await api(`/api/status-layout/export?board_id=${currentStatusBoard().id}`);
     const selected = groups.map(group => ({ ...full.groups.find(item => item.id === group.id), subgroups: (full.groups.find(item => item.id === group.id)?.subgroups || []).filter(subgroup => group.subgroups.some(item => item.id === subgroup.id)) }));
-    downloadBlob(new Blob([JSON.stringify(statusLayoutPayload(selected), null, 2)], { type: 'application/json' }), `${code}-uklad-statusu.json`);
+    downloadBlob(new Blob([JSON.stringify(statusLayoutPayload(selected, full.state_sets), null, 2)], { type: 'application/json' }), `${code}-uklad-statusu.json`);
   }
-  toast(`Wyeksportowano wybrany układ · ${groups.length} grup`);
+  toast(`Wyeksportowano wybrany układ · ${groups.length} grup${format === 'txt' ? '. TXT zawiera sam układ. Zestawy stanów i wiersze domyślne przenosi JSON.' : ''}`);
 }
 
 async function importStatusLayoutFile(event) {
@@ -6301,8 +6306,7 @@ function configPanelDefinition(key) {
     const items = state.config.options.filter(item => item.kind === kind);
     return `<section class="config-subsection"><h3>${label}</h3>${items.map((item, index) => `<div class="settings-row dictionary-row" title="${escapeHtml(item.description || '')}">${orderControls('options', items, index)}<span><b>${escapeHtml(item.value)}</b><small class="sub">${escapeHtml(item.description || 'Bez opisu')}</small></span><button class="mini edit-option" data-id="${item.id}" data-kind="${kind}" data-value="${escapeHtml(item.value)}" data-description="${escapeHtml(item.description || '')}">Edytuj</button>${admin ? `<button class="mini delete-config" data-kind="option" data-id="${item.id}">Usuń</button>` : ''}</div>`).join('')}<form class="inline-form add-option dictionary-add" data-kind="${kind}"><input name="value" placeholder="Nowa wartość" required><input name="description" placeholder="Opis widoczny po najechaniu"><button class="mini">Dodaj</button></form></section>`;
   }).join('');
-  const workflowStates = state.config.status_workflow_states || fallbackStatusWorkflowStates;
-  const statusStateConfig = `<section class="config-subsection status-state-config"><header><span><h3>Stany punktów statusowych</h3><small class="sub">Stany systemowe korzystają ze spójnego zestawu profesjonalnych ikon. Dla własnych stanów można wybrać symbol.</small></span><button type="button" class="secondary" id="new-status-state">+ Dodaj stan</button></header>${workflowStates.map((item, index) => `<div class="settings-row">${orderControls('status_workflow_states', workflowStates, index)}<span title="${escapeHtml(item.description || '')}"><b>${escapeHtml(item.label)}</b><small class="sub">${escapeHtml(item.description || 'Bez opisu')} · ${item.included ? 'widoczny na listach' : 'wyłączony'}${item.counts_as_done ? ' · zamyka punkt' : ''}</small></span><span class="dictionary-legend">${statusSymbol(item.value)}</span><button type="button" class="mini edit-status-state" data-id="${item.id}">Edytuj</button>${admin && !item.system_key ? `<button type="button" class="mini danger-text delete-status-state" data-id="${item.id}">Usuń</button>` : ''}</div>`).join('')}</section>`;
+  const statusStateConfig = statusStateSetsUI.render(canEdit);
   const waitingForItems = state.config.options.filter(item => item.kind === 'waiting_for');
   const waitingForConfig = `<section class="config-subsection waiting-for-config"><header><span><h3>Oczekiwanie na</h3><small class="sub">Włącz automatyczne utworzenie zależności zewnętrznej dla punktów oczekujących na wybrany dział.</small></span></header>${waitingForItems.map((item, index) => `<div class="settings-row dictionary-row" title="${escapeHtml(item.description || '')}">${orderControls('options', waitingForItems, index)}<span><b>${escapeHtml(item.value)}</b><small class="sub">${escapeHtml(item.description || 'Bez opisu')}</small></span><span class="dependency-rule ${Number(item.external_dependency_enabled) ? 'enabled' : ''}">${Number(item.external_dependency_enabled) ? 'Zależność zewnętrzna ✓' : 'Bez zależności'}</span><button class="mini edit-option" data-id="${item.id}" data-kind="waiting_for" data-value="${escapeHtml(item.value)}" data-description="${escapeHtml(item.description || '')}" data-external-enabled="${Number(item.external_dependency_enabled) ? 1 : 0}">Edytuj</button>${admin ? `<button class="mini delete-config" data-kind="option" data-id="${item.id}">Usuń</button>` : ''}</div>`).join('') || '<div class="empty compact-empty">Nie zdefiniowano jeszcze żadnego działu.</div>'}<form class="inline-form add-option dictionary-add waiting-for-add" data-kind="waiting_for"><input name="value" placeholder="Nowy dział / strona" required><input name="description" placeholder="Opis widoczny po najechaniu"><label class="checkline"><input type="checkbox" name="external_dependency_enabled" value="1"><span>Pokazuj w Zależnościach zewnętrznych</span></label><button class="mini">Dodaj</button></form></section>`;
   const users = `<form id="project-users-form" class="project-users-editor"><header><div><span class="config-scope-badge project">PROJEKT</span><h3>Uczestnicy projektu ${escapeHtml(state.me.current_project?.code || '')}</h3><p class="sub">Zaznacz wszystkie potrzebne ustawienia, a następnie zapisz je jedną decyzją.</p></div><button type="submit" class="primary" id="save-project-users" disabled>Zapisz zmiany</button></header><div class="project-users-table-wrap"><table class="project-users-table"><thead><tr><th>Użytkownik</th><th>Dostęp</th><th>Rola w projekcie</th><th>Planner</th><th>Listy wyboru</th><th>Zależności</th></tr></thead><tbody>${state.users.map(item => {
@@ -6359,7 +6363,7 @@ function openConfigPanel(key) {
 async function editStatusWorkflowState(id = null) {
   const item = (state.config.status_workflow_states || []).find(row => Number(row.id) === Number(id));
   const icons = ['○', '●', '⊘', '↻', '✓', '—', '◎', '◉', '◆', '▲', '!', '?', '★', '⚙'];
-  const result = await uiForm({ title: item ? 'Edytuj stan statusu' : 'Dodaj stan statusu', description: item?.system_key ? 'Stan systemowy korzysta z przypisanej profesjonalnej ikony. Możesz zmienić nazwę i opis.' : 'Własny stan będzie dostępny we wszystkich podpunktach statusowych tego projektu.', submitLabel: 'Zapisz stan', fields: [
+  const result = await uiForm({ title: item ? 'Edytuj stan statusu' : 'Dodaj stan statusu', description: item ? 'Definicja wspólna dla wszystkich zestawów używających tego stanu. Stan systemowy zachowuje przypisaną profesjonalną ikonę.' : `Nowy stan zostanie dodany do zestawu „${statusStateSetsUI.current()?.name || 'Domyślny'}”. Możesz dołączyć go także do innych zestawów.`, submitLabel: 'Zapisz stan', fields: [
     { name: 'label', label: 'Nazwa', value: item?.label || '', required: true },
     ...(!item?.system_key ? [{ name: 'icon', label: 'Ikona', type: 'select', value: item?.icon || '○', options: icons.map(icon => ({ value: icon, label: icon })) }] : []),
     { name: 'description', label: 'Opis w legendzie', type: 'textarea', rows: 3, value: item?.description || '', full: true },
@@ -6369,6 +6373,7 @@ async function editStatusWorkflowState(id = null) {
   if (!result) return;
   if (item?.system_key) result.icon = item.icon;
   try {
+    result.state_set_id = statusStateSetsUI.current()?.id;
     await api(`/api/status-workflow-states${item ? `/${item.id}` : ''}`, { method: item ? 'PATCH' : 'POST', body: JSON.stringify(result) });
     await loadData(true); toast('Stan statusu został zapisany');
   } catch (error) { toast(error.message, true); }
@@ -6475,6 +6480,7 @@ function bindHolidayCalendar() {
 
 function bindSettings() {
   bindHolidayCalendar();
+  statusStateSetsUI.bind();
   $('#status-states-open')?.addEventListener('click', () => { state.configPanel = 'status_states'; state.configScroll = 0; refreshConfigPanel(); });
   $('#status-states-back')?.addEventListener('click', () => { state.configPanel = 'status_matrix'; state.configScroll = 0; refreshConfigPanel(); });
   $('#waiting-for-open')?.addEventListener('click', () => { state.configPanel = 'waiting_for'; state.configScroll = 0; refreshConfigPanel(); });
@@ -7075,20 +7081,22 @@ async function editStatusColumn(groupId, subgroupId = null, id = null, requested
     { name: 'description', label: 'Opis dla pracownika', type: 'textarea', rows: 3, value: item?.description || '', hint: 'Opis pojawi się po dłuższym najechaniu na nagłówek w tabeli.', full: true },
     ...(columnRole === 'subpoint' ? [
       { name: 'field_type', label: 'Rodzaj podpunktu', type: 'select', value: fieldType, options: [{ value: 'status', label: 'Status — wybór symbolu workflow' }, { value: 'text', label: 'Pole tekstowe — dowolna wartość' }], full: true, className: 'status-subpoint-type' },
+      { name: 'state_set_id', label: 'Zestaw stanów', type: 'select', value: item?.state_set_id || '', options: [{ value: '', label: 'Domyślny' }, ...(state.config.status_state_sets || []).filter(set => !set.is_default).map(set => ({ value: set.id, label: set.name }))], full: true, className: 'status-subpoint-set' },
       { name: 'include_in_progress', label: 'Uwzględniaj podpunkt w procencie realizacji', type: 'checkbox', value: item ? Number(item.include_in_progress) : 1, full: true, className: 'status-subpoint-progress' }
     ] : [])
   ] });
   if (columnRole === 'subpoint') {
     const typeSelect = $('#action-fields [name="field_type"]');
     const progressField = $('#action-fields .status-subpoint-progress');
-    const syncProgress = () => { progressField.hidden = typeSelect.value !== 'status'; };
+    const syncProgress = () => { progressField.hidden = typeSelect.value !== 'status'; $('#action-fields .status-subpoint-set').hidden = progressField.hidden; };
     typeSelect.addEventListener('change', syncProgress); syncProgress();
   }
   const result = await formPromise;
   if (!result) return;
   result.column_role = columnRole;
   if (columnRole === 'basic') result.field_type = 'text';
-  if (result.field_type === 'text') result.include_in_progress = 0;
+  if (result.field_type === 'text') { result.include_in_progress = 0; result.state_set_id = null; }
+  else result.state_set_id = Number(result.state_set_id) || null;
   const base = `/api/status-groups/${group.id}${subgroup ? `/subgroups/${subgroup.id}` : ''}/columns`;
   try { await api(base + (item ? `/${item.id}` : ''), { method: item ? 'PATCH' : 'POST', body: JSON.stringify(result) }); toast('Kolumna została zapisana'); await loadData(true); }
   catch (error) { toast(error.message, true); }
@@ -7591,7 +7599,7 @@ function statusMatrixEditorField(record, groupId = record?.status_group_id, subg
   const value = column => record?.matrix_values?.[column.id] ?? (column.field_type === 'status' ? record?.status || 'Never checked' : '');
   const basicHtml = basic.map(column => `<label class="field" title="${escapeHtml(column.description || '')}"><span>${escapeHtml(column.name)}</span><input type="text" data-matrix-value data-column="${column.id}" data-column-type="text" value="${escapeHtml(value(column))}"></label>`).join('');
   const subpointsHtml = subpoints.map(column => column.field_type === 'status'
-    ? `<label class="status-subpoint-field" title="${escapeHtml(column.description || '')}"><span>${statusSymbol(value(column))}<b>${escapeHtml(column.name)}</b></span><select data-matrix-value data-column="${column.id}" data-column-type="status">${selectOptions(statusWorkflowOptions(value(column)), value(column), null)}</select></label>`
+    ? `<label class="status-subpoint-field" title="${escapeHtml(column.description || '')}"><span>${statusSymbol(value(column))}<b>${escapeHtml(column.name)}</b></span><select data-matrix-value data-column="${column.id}" data-column-type="status">${selectOptions(statusWorkflowOptions(value(column), column), value(column), null)}</select></label>`
     : `<label class="status-subpoint-field text" title="${escapeHtml(column.description || '')}"><span><i class="status-text-marker">Aa</i><b>${escapeHtml(column.name)}</b></span><input type="text" data-matrix-value data-column="${column.id}" data-column-type="text" value="${escapeHtml(value(column))}"></label>`).join('');
   const scope = statusGroups().find(item => Number(item.id) === Number(groupId));
   const scopeName = [scope?.name, scope?.subgroups?.find(item => Number(item.id) === Number(subgroupId))?.name].filter(Boolean).join(' → ');

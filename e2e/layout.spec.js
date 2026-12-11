@@ -1654,6 +1654,8 @@ test('konfigurator statusu rozdziela zakresy, edycję i kolejność oraz pokazuj
   await page.locator('[data-sc-source]').click();
   await expect(page.locator('.sc-detail-heading h3')).toHaveText('Hardware');
   await expect(page.locator('[data-sc-column-field="name"]')).toHaveCount(2);
+  await expect(page.locator('.sc-column-section').first().locator('[data-sc-column-field="field_type"]')).toHaveCount(0);
+  await expect(page.locator('.sc-column-section').first().locator('thead')).not.toContainText('Typ pola');
   await expect(page.locator('.edit-status-column')).toHaveCount(0);
   const row = page.locator(`[data-status-config-column="${setup.name.id}"]`);
   await expect(row.locator('.delete-status-column')).toHaveText('Usuń');
@@ -1682,7 +1684,10 @@ test('konfigurator statusu rozdziela zakresy, edycję i kolejność oraz pokazuj
   await page.locator('#action-submit').click();
   const statusRow = page.locator('.sc-column-section').last().locator('tbody tr').first();
   await expect(statusRow.locator('[data-sc-column-field="name"]')).toHaveValue('Gotowość');
+  expect(await statusRow.locator('[data-sc-column-field="field_type"]').evaluate(element => element.getBoundingClientRect().width)).toBeLessThan(100);
+  expect(await statusRow.locator('[data-sc-column-field="description"]').evaluate(element => element.getBoundingClientRect().width)).toBeGreaterThanOrEqual(190);
   await statusRow.locator('[data-sc-column-field="field_type"]').selectOption('text');
+  await expect(statusRow.locator('[data-sc-column-field="state_set_id"]')).not.toBeVisible();
   await expect(statusRow.locator('[data-sc-column-field="include_in_progress"]')).toBeDisabled();
   await expect(statusRow.locator('[data-sc-column-field="include_in_progress"]')).not.toBeChecked();
   await page.locator('[data-sc-column-save]').click();
@@ -1730,7 +1735,8 @@ test('konfigurator statusu rozdziela zakresy, edycję i kolejność oraz pokazuj
   await page.screenshot({ path: `/tmp/status-configurator-${testInfo.project.name}.png` });
   await page.locator('[data-sc-tab="defaults"]').click();
   await page.locator('[data-default-add]').click();
-  await page.locator('[data-default-title]').fill('Szkic usuwanej podgrupy');
+  await expect(page.locator('[data-default-title]')).toHaveCount(0);
+  await page.locator('[data-default-value]').first().fill('Szkic usuwanej podgrupy');
   await page.locator('[data-sc-tab="layout"]').click();
   await page.locator('.sc-detail-heading > .sc-menu > summary').click();
   await page.locator('.delete-status-subgroup').click();
@@ -1748,6 +1754,66 @@ test('konfigurator statusu rozdziela zakresy, edycję i kolejność oraz pokazuj
   await page.locator('#config-full-close').click();
   await expect(page.locator('#config-full-dialog')).not.toBeVisible();
   await expect(page.locator('#action-dialog')).not.toBeVisible();
+});
+
+test('zestawy stanów można konfigurować i przypisywać podpunktom bez utraty wcześniejszego stanu', async ({ page }, testInfo) => {
+  const setup = await page.evaluate(async suffix => {
+    const request = async (path, body) => {
+      const response = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const result = await response.json(); if (!response.ok) throw new Error(result.error); return result;
+    };
+    const board = await request('/api/status-boards', { name: `Zestawy ${suffix}` });
+    const group = await request('/api/status-groups', { name: 'Hardware', board_id: board.id });
+    const text = await request(`/api/status-groups/${group.id}/columns`, { name: 'Urządzenie', column_role: 'basic', field_type: 'text' });
+    const check = await request(`/api/status-groups/${group.id}/columns`, { name: 'Odbiór', column_role: 'subpoint', field_type: 'status', include_in_progress: 1 });
+    const config = await fetch('/api/config').then(r => r.json());
+    const plcs = await fetch('/api/controllers').then(r => r.json());
+    const point = await request('/api/status', { board_id: board.id, controller: plcs[0].code, status_group_id: group.id, status: 'In progress', matrix_values: { [text.id]: 'Napęd M1', [check.id]: 'In progress' } });
+    return { board, group, check, point, progress: config.status_workflow_states.find(state => state.value === 'In progress').id };
+  }, `${testInfo.project.name}-${Date.now()}`);
+  await page.reload(); await openView(page, 'settings');
+  await page.locator('[data-config-panel="status_matrix"]').click();
+  await page.locator('[data-status-board-select]').selectOption(String(setup.board.id));
+  await openStatusBoardOptions(page); await page.locator('#status-states-open').click();
+  await page.locator('[data-state-set-new]').click();
+  const setName = `Odbiór ${testInfo.project.name}`;
+  await page.locator('#action-fields [name="name"]').fill(setName);
+  await page.locator(`[data-ui-multiselect="state_ids"] input[value="${setup.progress}"]`).uncheck();
+  await page.locator('#action-submit').click();
+  await expect(page.locator('[data-state-set-select] option:checked')).toHaveText(setName);
+  const setId = await page.locator('[data-state-set-select]').inputValue();
+  await page.locator('#new-status-state').click();
+  const stateName = `Odebrane ${testInfo.project.name}`;
+  await page.locator('#action-fields [name="label"]').fill(stateName);
+  await page.locator('#action-fields [name="counts_as_done"]').check();
+  await page.locator('#action-submit').click();
+  await expect(page.locator('.status-state-config')).toContainText(stateName);
+  await page.locator('#status-states-back').click();
+  await selectStatusConfigScope(page, setup.group.id);
+  const column = page.locator(`[data-status-config-column="${setup.check.id}"]`);
+  await column.locator('[data-sc-column-field="state_set_id"]').selectOption(setId);
+  await page.locator('[data-sc-column-save]').click();
+  await expect(page.locator('[data-sc-column-save]')).toBeDisabled();
+  await page.screenshot({ path: `/tmp/status-state-sets-${testInfo.project.name}.png` });
+  await page.locator('.add-status-column[data-column-role="subpoint"]').click();
+  await page.locator('#action-fields [name="name"]').fill('Drugi odbiór');
+  await page.locator('#action-fields [name="state_set_id"]').selectOption(setId);
+  await page.locator('#action-submit').click();
+  await expect(page.locator('[data-sc-column-field="state_set_id"]').last()).toHaveValue(setId);
+  await page.locator('#config-full-close').click();
+  await openView(page, 'status');
+  await page.locator(`[data-status-board="${setup.board.id}"]`).click();
+  const cell = page.locator(`[data-status-cell][data-id="${setup.point.id}"][data-column="${setup.check.id}"]`);
+  await cell.click();
+  await expect(page.locator('.matrix-status-options')).toContainText(stateName);
+  await expect(page.locator('[data-matrix-status-value="In progress"]')).toContainText('wcześniejszy stan');
+  await page.locator('[data-matrix-status-value]').filter({ hasText: stateName }).click();
+  await expect(page.locator('.matrix-status-popover')).not.toBeVisible();
+  await cell.click();
+  await expect(page.locator('[data-matrix-status-value="In progress"]')).toHaveCount(0);
+  await expect(page.locator('.matrix-status-options')).toContainText(stateName);
+  await page.locator('.matrix-status-popover .cancel').click();
+  await expectViewportContained(page);
 });
 
 test('konfigurator importuje grupy statusu z tekstu z tabulatorami', async ({ page }, testInfo) => {

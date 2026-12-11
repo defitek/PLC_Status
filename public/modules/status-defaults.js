@@ -46,13 +46,14 @@ export function createStatusDefaultUI({ state, $, escapeHtml: esc, api, toast, l
       const changedRemotely = config.revision !== fresh.revision || config.layout_revision !== fresh.layout_revision;
       const columns = config.columns.filter(column => column.field_type === 'text');
       const basic = columns.filter(column => column.column_role === 'basic');
+      const showTitle = !basic.length || entry.rows.some(row => row.title && !basic.some(column => row.values[column.id]));
       let generation = 0;
       root.innerHTML = `<form id="status-default-editor" class="status-default-inline-form">
         ${changedRemotely ? '<div class="status-default-stale" role="alert">Konfiguracja została zmieniona. Twój szkic jest zachowany. Anuluj zmiany, aby wczytać najnowszą wersję przed zapisem.</div>' : ''}
         <fieldset ${editable && !saving ? '' : 'disabled'}><div class="status-default-editor-tools"><div class="status-default-scope-picker"><strong>Gdzie utworzyć punkty?</strong><small>Wybierz sterowniki z hierarchii projektu.</small>${scopeTree(entry.ids)}</div></div>
         <div class="status-default-heading"><div><h3>Wiersze domyślne</h3><small>Każdy wybrany sterownik otrzyma własny zestaw.</small></div>${editable ? '<div><button type="button" class="secondary" data-default-paste-toggle>Wklej z tekstu</button><button type="button" class="secondary" data-default-add>+ Wiersz</button></div>' : '<span class="status-config-readonly">Tablica nieaktywna · podgląd</span>'}</div>
         ${config.stale_columns.length ? `<div class="status-default-stale"><p>Nieaktualne pola: ${config.stale_columns.map(column => esc(column.name)).join(', ')}.</p>${editable ? '<button type="button" class="mini" data-default-prune>Usuń nieaktualne wartości z szablonu</button>' : ''}</div>` : ''}
-        <div class="tablewrap status-default-table"><table><thead><tr><th>Temat / nazwa<small>Gdy brak wartości w kolumnach podstawowych</small></th>${columns.map(column => `<th>${esc(column.name)}<small>${column.column_role === 'basic' ? 'Kolumna podstawowa' : 'Pole tekstowe'}</small></th>`).join('')}<th><span class="sr-only">Usuń</span></th></tr></thead><tbody data-default-rows></tbody></table><div class="empty compact-empty" data-default-empty>Nie zdefiniowano jeszcze wierszy. Dodaj pierwszy lub wklej listę z tekstu.</div></div>
+        <div class="tablewrap status-default-table"><table><thead><tr>${showTitle ? `<th>Nazwa punktu<small>${basic.length ? 'Nazwa zastępcza przy pustych kolumnach podstawowych' : 'Układ bez kolumn podstawowych'}</small></th>` : ''}${columns.map(column => `<th>${esc(column.name)}<small>${column.column_role === 'basic' ? 'Kolumna podstawowa' : 'Pole tekstowe'}</small></th>`).join('')}<th><span class="sr-only">Usuń</span></th></tr></thead><tbody data-default-rows></tbody></table><div class="empty compact-empty" data-default-empty>Nie zdefiniowano jeszcze wierszy. Dodaj pierwszy lub wklej listę z tekstu.</div></div>
         <div class="status-default-paste" hidden><p class="sub">Jeden wiersz = jeden punkt. Średniki rozdzielają kolumny podstawowe${basic.length ? `: ${basic.map(column => esc(column.name)).join(', ')}` : '; wpisz nazwę punktu'}.</p><textarea data-default-paste rows="4" aria-label="Wiersze punktów domyślnych z tekstu"></textarea><button type="button" class="mini" data-default-paste-add>Dodaj wiersze z tekstu</button></div>
         </fieldset><p class="status-default-hint">Istniejące punkty zachowają swoje wartości, stany i komentarze. Utworzone zostaną wyłącznie brakujące wiersze w stanie „Nigdy nie sprawdzone”. Odznaczenie sterownika nie usuwa punktów.</p>
         <div class="status-default-preview" data-default-counts role="status">Przelicz podgląd przed zapisaniem.</div>
@@ -72,12 +73,12 @@ export function createStatusDefaultUI({ state, $, escapeHtml: esc, api, toast, l
       const invalidate = () => { generation++; if (submit) submit.disabled = true; counts.classList.remove('valid', 'invalid'); counts.textContent = 'Przelicz podgląd przed zapisaniem.'; updateDirty(); };
       const capture = () => {
         body.querySelectorAll('tr').forEach((row, index) => {
-          entry.rows[index].title = row.querySelector('[data-default-title]').value;
+          entry.rows[index].title = row.querySelector('[data-default-title]')?.value || '';
           row.querySelectorAll('[data-default-value]').forEach(input => { entry.rows[index].values[input.dataset.defaultValue] = input.value; });
         });
       };
       const draw = () => {
-        body.innerHTML = entry.rows.map((row, index) => `<tr><td><input data-default-title aria-label="Nazwa punktu ${index + 1}" value="${esc(basic.some(column => row.values[column.id]) ? '' : row.title)}" placeholder="Automatycznie z kolumn podstawowych" maxlength="4000"></td>${columns.map(column => `<td><input data-default-value="${column.id}" aria-label="${esc(column.name)} · wiersz ${index + 1}" value="${esc(row.values[column.id] || '')}" maxlength="4000"></td>`).join('')}<td>${editable ? `<button type="button" class="mini danger-text" data-default-remove="${index}" aria-label="Usuń wiersz ${index + 1}">×</button>` : ''}</td></tr>`).join('');
+        body.innerHTML = entry.rows.map((row, index) => `<tr>${showTitle ? `<td><input data-default-title aria-label="Nazwa punktu ${index + 1}" value="${esc(basic.some(column => row.values[column.id]) ? '' : row.title)}" placeholder="Automatycznie z kolumn podstawowych" maxlength="4000"></td>` : ''}${columns.map(column => `<td><input data-default-value="${column.id}" aria-label="${esc(column.name)} · wiersz ${index + 1}" value="${esc(row.values[column.id] || '')}" maxlength="4000"></td>`).join('')}<td>${editable ? `<button type="button" class="mini danger-text" data-default-remove="${index}" aria-label="Usuń wiersz ${index + 1}">×</button>` : ''}</td></tr>`).join('');
         form.querySelector('[data-default-empty]').hidden = entry.rows.length > 0;
       };
       const syncTargets = () => {

@@ -48,8 +48,16 @@
 .sc-detail-content [data-sc-column-form]>fieldset { min-width:0; margin:0; padding:0; border:0; }
 .sc-column-table td { vertical-align:middle; }
 .sc-column-table :is(input:not([type="checkbox"]),textarea,select) { width:100%; min-width:130px; color:var(--text); background:var(--input); font-size:11px; }
-.sc-column-table textarea { min-width:190px; resize:vertical; line-height:1.5; }
+.sc-column-table .sc-column-description textarea { min-width:190px; resize:vertical; line-height:1.5; }
 .sc-column-table select { min-width:92px; }
+.sc-column-table .sc-type-cell { width:1%; white-space:nowrap; }
+.sc-column-table select[data-sc-column-field="field_type"] { field-sizing:content; width:max-content; min-width:0; max-width:none; }
+.sc-column-table .sc-state-set-cell { width:1%; }
+.sc-column-table select[data-sc-column-field="state_set_id"] { width:150px; min-width:110px; max-width:190px; text-overflow:ellipsis; }
+.sc-column-table select[hidden] { display:none; }
+.state-sets-toolbar { display:flex; align-items:end; flex-wrap:wrap; gap:8px; margin-bottom:12px; }
+.state-sets-toolbar>label { display:grid; gap:4px; min-width:190px; }.state-sets-toolbar>label>span { color:var(--muted); font-size:10px; }
+.state-set-picker { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:5px; max-height:50vh; overflow:auto; }.state-set-picker>label { display:flex; gap:8px; align-items:center; padding:7px; border:1px solid var(--line); border-radius:5px; }.state-set-picker input { width:15px; flex:0 0 15px; }
 .sc-column-table input[type="checkbox"] { width:15px; height:15px; margin:0; vertical-align:middle; }
 .sc-column-feedback { margin:12px 0 0; font-size:11px; color:var(--muted); }.sc-column-feedback:empty { display:none; }.sc-column-feedback.invalid { padding:9px; color:var(--red); background:var(--red-soft); border:1px solid var(--red); border-radius:6px; }
 .sc-layout-footer { display:flex; flex-wrap:wrap; align-items:center; gap:7px; margin:0 -25px; padding:12px 25px; color:var(--muted); background:var(--panel-alt); border-top:1px solid var(--line); font-size:10px; }.sc-layout-footer>span { margin-left:auto; }

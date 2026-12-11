@@ -179,6 +179,16 @@ test('API protects manager data, project directory and account sessions', async 
   const columnBatchPath = `/api/status-groups/${managerStatusGroup.id}/columns/batch`;
   assert.equal((await request(baseUrl, columnBatchPath, { cookie: workerLogin.cookie, method: 'PATCH', body: columnBatch })).status, 403);
   assert.equal((await request(baseUrl, columnBatchPath, { cookie: managerLogin.cookie, method: 'PATCH', body: columnBatch })).status, 200);
+  assert.equal((await request(baseUrl, '/api/status-state-sets', { cookie: workerLogin.cookie })).status, 200);
+  assert.equal((await request(baseUrl, '/api/status-state-sets', { cookie: workerLogin.cookie, method: 'POST', body: { name: 'Forbidden' } })).status, 403);
+  const stateSetResponse = await request(baseUrl, '/api/status-state-sets', { cookie: managerLogin.cookie, method: 'POST', body: { name: 'Kontrole managera' } });
+  assert.equal(stateSetResponse.status, 201);
+  const stateSet = await stateSetResponse.json();
+  const stateSetPath = `/api/status-state-sets/${stateSet.id}`;
+  assert.equal((await request(baseUrl, stateSetPath, { cookie: workerLogin.cookie, method: 'PATCH', body: { name: 'Forbidden' } })).status, 403);
+  assert.equal((await request(baseUrl, stateSetPath, { cookie: managerLogin.cookie, method: 'PATCH', body: { name: 'Kontrole managera', state_ids: [] } })).status, 200);
+  assert.equal((await request(baseUrl, stateSetPath, { cookie: managerLogin.cookie, method: 'DELETE' })).status, 403);
+  assert.equal((await request(baseUrl, stateSetPath, { cookie: adminLogin.cookie, method: 'DELETE' })).status, 204);
   const defaultsPath = `/api/status-defaults?group_id=${managerStatusGroup.id}`;
   assert.equal((await request(baseUrl, defaultsPath, { cookie: workerLogin.cookie })).status, 403);
   const defaultConfigResponse = await request(baseUrl, defaultsPath, { cookie: managerLogin.cookie });

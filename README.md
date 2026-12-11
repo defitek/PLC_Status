@@ -82,6 +82,8 @@ Przed zmianą infrastruktury wykonaj snapshot Railway Volume. Backup projektu z 
 
 Status obsługuje niezależne tablice w jednym projekcie, np. „Programowanie offline” i „Uruchomienie”. Dotychczasowe dane pozostają w tablicy „Status projektu”. Zasady kopiowania, archiwizacji, importu oraz zgodności backupów opisano w [STATUS_BOARDS.md](STATUS_BOARDS.md).
 
+Podpunkty mogą używać różnych [zestawów stanów](STATUS_BOARDS.md#zestawy-stanów-podpunktów). JSON przenosi ich definicje i przypisania; TXT zachowuje lokalne przypisania, ale nie eksportuje zestawów.
+
 Konfigurator tabel obsługuje JSON oraz TXT. JSON zachowuje role i typy pól, opisy, flagi postępu oraz definicje punktów domyślnych grup i podgrup. Punkty domyślne konfiguruje się w zakładce wybranej grupy lub podgrupy, wybierając zakres sterowników w hierarchii i zatwierdzając podgląd tworzenia. Import JSON nie tworzy punktów ani nie przenosi przypisań do sterowników — zakres wybiera się w projekcie docelowym. Istniejące punkty pozostają bez zmian. [Szczegółowe zasady](STATUS_BOARDS.md#punkty-domyślne). TXT przenosi wyłącznie układ i używa tabulatorów:
 
 - bez wcięcia: nazwa grupy; nagłówek podgrupy to nazwa grupy i nazwa podgrupy rozdzielone tabulatorem;

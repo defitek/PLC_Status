@@ -3,7 +3,7 @@ export function createStatusColumnUI({ state, $, escapeHtml: esc, api, toast, lo
   let saving = false;
   const project = () => state.me.current_project?.id;
   const keyFor = (groupId, subgroupId) => `${project()}:${groupId}:${subgroupId || 0}`;
-  const values = column => ({ id: column.id, name: column.name, description: column.description || '', column_role: column.column_role, field_type: column.field_type, include_in_progress: Number(column.include_in_progress) });
+  const values = column => ({ id: column.id, name: column.name, description: column.description || '', column_role: column.column_role, field_type: column.field_type, include_in_progress: Number(column.include_in_progress), state_set_id: column.state_set_id || null });
   const signature = columns => JSON.stringify(columns.map(values));
   const hasDirty = () => [...drafts].some(([key, draft]) => key.startsWith(`${project()}:`) && draft.dirty);
   function forget(groupId, subgroupId) {
@@ -34,7 +34,7 @@ export function createStatusColumnUI({ state, $, escapeHtml: esc, api, toast, lo
       const field = (name, label) => `data-sc-column-field="${name}" aria-label="${esc(label)} · ${esc(column.name)}"`;
       return `<tr data-status-config-column="${column.id}">
         <td>${editable ? `<input ${field('name', 'Nazwa')} value="${esc(item.name)}" maxlength="160" required>` : `<span class="sc-column-name">${esc(item.name)}</span>`}</td>
-        <td>${editable && item.column_role === 'subpoint' ? `<select ${field('field_type', 'Typ pola')}><option value="status" ${item.field_type === 'status' ? 'selected' : ''}>Status</option><option value="text" ${item.field_type === 'text' ? 'selected' : ''}>Tekst</option></select>` : `<span class="sc-field-type">${item.field_type === 'text' ? 'Tekst' : 'Status'}</span>`}</td>
+        ${item.column_role === 'basic' ? '' : `<td class="sc-type-cell">${editable && item.column_role === 'subpoint' ? `<select ${field('field_type', 'Typ pola')}><option value="status" ${item.field_type === 'status' ? 'selected' : ''}>Status</option><option value="text" ${item.field_type === 'text' ? 'selected' : ''}>Tekst</option></select>` : `<span class="sc-field-type">${item.field_type === 'text' ? 'Tekst' : 'Status'}</span>`}</td><td class="sc-state-set-cell">${editable ? `<select ${field('state_set_id', 'Zestaw stanów')} ${item.field_type === 'text' ? 'hidden disabled' : ''}><option value="">Domyślny</option>${(state.config.status_state_sets || []).filter(set => !set.is_default).map(set => `<option value="${set.id}" ${set.id === item.state_set_id ? 'selected' : ''}>${esc(set.name)}</option>`).join('')}</select>` : esc(item.field_type === 'text' ? '—' : (state.config.status_state_sets || []).find(set => set.id === item.state_set_id)?.name || 'Domyślny')}</td>`}
         <td class="sc-column-description">${editable ? `<textarea rows="1" ${field('description', 'Opis dla pracownika')} maxlength="2000">${esc(item.description)}</textarea>` : esc(item.description || '—')}</td>
         ${item.column_role === 'basic' ? '' : `<td class="sc-progress-cell">${editable ? `<input type="checkbox" ${field('include_in_progress', 'Wliczaj do postępu')} ${item.include_in_progress && item.field_type === 'status' ? 'checked' : ''} ${item.field_type === 'text' ? 'disabled' : ''}>` : `<span class="sc-progress-value">${item.include_in_progress && item.field_type === 'status' ? 'Tak' : '—'}</span>`}</td>`}
         <td class="sc-row-options">${editable ? `<button type="button" class="mini danger-text delete-status-column" data-group="${group.id}" data-subgroup="${subgroup?.id || ''}" data-id="${column.id}" aria-label="Usuń ${esc(column.name)}">Usuń</button>` : ''}</td></tr>`;
@@ -55,11 +55,13 @@ export function createStatusColumnUI({ state, $, escapeHtml: esc, api, toast, lo
       const field = event.target.dataset.scColumnField; if (!field) return;
       const id = Number(event.target.closest('[data-status-config-column]').dataset.statusConfigColumn);
       const item = entry.rows.find(column => column.id === id); if (!item) return;
-      item[field] = field === 'include_in_progress' ? Number(event.target.checked) : event.target.value;
+      item[field] = field === 'include_in_progress' ? Number(event.target.checked) : field === 'state_set_id' ? Number(event.target.value) || null : event.target.value;
       if (field === 'field_type') {
         const check = event.target.closest('tr').querySelector('[data-sc-column-field="include_in_progress"]');
         check.disabled = item.field_type === 'text';
-        if (check.disabled) { item.include_in_progress = 0; check.checked = false; }
+        const setSelect = event.target.closest('tr').querySelector('[data-sc-column-field="state_set_id"]');
+        setSelect.disabled = check.disabled; setSelect.hidden = check.disabled;
+        if (check.disabled) { item.include_in_progress = 0; check.checked = false; item.state_set_id = null; setSelect.value = ''; }
       }
       entry.error = ''; feedback.textContent = ''; feedback.classList.remove('invalid'); updateDirty();
     };

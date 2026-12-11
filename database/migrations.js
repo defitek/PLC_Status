@@ -1,3 +1,4 @@
+import { ensureStatusStateSets } from './status-state-sets.js';
 import { seedDemoData } from '../demo-data.js';
 import { ENTITY_TABLES as TABLES } from './constants.js';
 import { hashPassword, validPassword } from './security.js';
@@ -163,6 +164,7 @@ export function prepareDatabase(db, { seedDemo, demoLimit = 100 }) {
   runMigration(db, '070-rollback-status-templates', () => rollbackStatusTemplates(db));
   runMigration(db, '071-independent-status-boards', () => migrateStatusBoards(db));
   runMigration(db, '072-status-default-points', () => db.exec('CREATE INDEX IF NOT EXISTS idx_status_default_origin ON status_default_instances(status_item_id)'));
+  runMigration(db, '073-status-state-sets', () => { ensureColumn(db, 'status_columns', 'state_set_id', 'INTEGER REFERENCES status_state_sets(id) ON DELETE SET NULL'); ensureStatusStateSets(db); });
   return defaultProjectId;
 }
 

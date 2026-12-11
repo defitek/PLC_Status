@@ -273,6 +273,18 @@ CREATE TABLE IF NOT EXISTS status_workflow_states (
   UNIQUE(project_id,system_key)
 ) STRICT;
 
+CREATE TABLE IF NOT EXISTS status_state_sets (
+  id INTEGER PRIMARY KEY,project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  name TEXT NOT NULL COLLATE NOCASE,is_default INTEGER NOT NULL DEFAULT 0,
+  UNIQUE(project_id,name)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_status_default_state_set ON status_state_sets(project_id) WHERE is_default=1;
+CREATE TABLE IF NOT EXISTS status_state_set_members (
+  set_id INTEGER NOT NULL REFERENCES status_state_sets(id) ON DELETE CASCADE,
+  state_id INTEGER NOT NULL REFERENCES status_workflow_states(id) ON DELETE CASCADE,
+  sort_order INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(set_id,state_id)
+) STRICT;
+
 CREATE TABLE IF NOT EXISTS status_items (
   id INTEGER PRIMARY KEY,
   project_id INTEGER NOT NULL DEFAULT 1 REFERENCES projects(id) ON DELETE CASCADE,

@@ -34,7 +34,7 @@ export function migrateStatusBoards(db) {
   finally { db.exec('PRAGMA foreign_keys=ON'); }
 }
 
-export function createStatusBoards({ db, projectId, error, structure, importLayout, clonePoint }) {
+export function createStatusBoards({ db, projectId, error, structure, stateSets, importLayout, clonePoint }) {
   const list = () => db.prepare('SELECT * FROM status_boards WHERE project_id=? ORDER BY sort_order,id').all(projectId());
   const get = (id, writable = false) => {
     const row = id == null || id === '' ? list().find(board => board.active) : list().find(board => board.id === Number(id));
@@ -42,7 +42,7 @@ export function createStatusBoards({ db, projectId, error, structure, importLayo
     if (writable && !row.active) throw error('Tablica jest zarchiwizowana. Przywróć ją przed edycją.', 409);
     return row;
   };
-  const layout = boardId => ({ format: 'plc-status-layout', version: 1, groups: structure().filter(group => group.board_id === get(boardId).id) });
+  const layout = boardId => ({ format: 'plc-status-layout', version: 1, state_sets: stateSets(), groups: structure().filter(group => group.board_id === get(boardId).id) });
   function save(id, input, user, inTransaction = false) {
     const previous = id ? get(id) : null;
     if (!id && list().length >= 100) throw error('Projekt może mieć maksymalnie 100 tablic statusu');
@@ -82,7 +82,7 @@ export function createStatusBoards({ db, projectId, error, structure, importLayo
           target = save(null, { name, description: board.description || '' }, user, true);
         }
         if (!Array.isArray(board.groups)) throw error('Nieprawidłowy układ tablicy');
-        if (board.groups.length) importLayout({ format: 'plc-status-layout', version: 1, groups: board.groups, board_id: target.id }, true);
+        if (board.groups.length) importLayout({ format: 'plc-status-layout', version: 1, groups: board.groups, state_sets: board.state_sets || input.state_sets, board_id: target.id }, true);
         return target;
       });
       db.exec('COMMIT'); return imported;

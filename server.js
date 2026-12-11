@@ -681,6 +681,13 @@ async function handleProjectApi(request, response, url, user) {
     if (id !== null) { requireRole(user, 'moderator'); if (method === 'PATCH') return json(response, 200, resource.save(id, await readJson(request))); if (method === 'DELETE') { requireRole(user, 'project_admin'); repository.deleteConfig(resource.type, id); response.writeHead(204); return response.end(); } }
   }
 
+  if (path === '/api/status-state-sets' && method === 'GET') return json(response, 200, repository.statusStateSets());
+  if (path === '/api/status-state-sets' && method === 'POST') { requireRole(user, 'moderator'); return json(response, 201, repository.saveStatusStateSet(null, await readJson(request))); }
+  id = numericId(path, '/api/status-state-sets');
+  if (id !== null) {
+    if (method === 'PATCH') { requireRole(user, 'moderator'); return json(response, 200, repository.saveStatusStateSet(id, await readJson(request))); }
+    if (method === 'DELETE') { requireRole(user, 'project_admin'); repository.deleteStatusStateSet(id); response.writeHead(204); return response.end(); }
+  }
   if (path === '/api/status-workflow-states' && method === 'POST') { requireRole(user, 'moderator'); return json(response, 201, repository.saveStatusWorkflowState(null, await readJson(request))); }
   id = numericId(path, '/api/status-workflow-states');
   if (id !== null) {
