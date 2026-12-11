@@ -1,3 +1,4 @@
+import { createStatusBoardUI } from './modules/status-boards.js?v=1.0.0';
 import { parseStatusLayoutText, serializeStatusLayoutText } from './modules/status-layout-text.js?v=1.0.0';
 import { createTableTools } from './modules/table-tools.js?v=1.8.0';
 import {
@@ -220,7 +221,7 @@ function cachedDataRequest(key, path, maxAge = Infinity) {
 function invalidateCacheForMutation(path) {
   const pathname = String(path || '').split('?')[0];
   invalidateDataCache('notifications', 'navigationCounts', 'meetingSummaries');
-  if (/^\/api\/(?:settings|options|categories|subcategories|task-categories|task-subcategories|function-groups|status-groups|status-subgroups|status-columns|status-workflow-states|status-layout|completion-requirements|announcement-labels|export-templates)(?:\/|$)/.test(pathname) || /^\/api\/planner\/(?:holidays|vehicles)(?:\/|$)/.test(pathname)) invalidateDataCache('config');
+  if (/^\/api\/(?:settings|options|categories|subcategories|task-categories|task-subcategories|function-groups|status-boards|status-groups|status-subgroups|status-columns|status-workflow-states|status-layout|completion-requirements|announcement-labels|export-templates)(?:\/|$)/.test(pathname) || /^\/api\/planner\/(?:holidays|vehicles)(?:\/|$)/.test(pathname)) invalidateDataCache('config');
   if (/^\/api\/(?:controllers|controller-groups)(?:\/|$)/.test(pathname)) invalidateDataCache('controllers', 'controllerGroups', 'config');
   if (/^\/api\/(?:users|projects|project-memberships|project-users)(?:\/|$)/.test(pathname)) invalidateDataCache('users');
   if (/^\/api\/saved-views(?:\/|$)/.test(pathname)) invalidateDataCache('savedViews');
@@ -242,6 +243,10 @@ function options(kind) { return state.config.options.filter(item => item.kind ==
 function statusCategories() { return state.config.categories.map(item => item.name); }
 function taskCategories() { return state.config.task_categories.map(item => item.name); }
 function functionGroups(controllerCode) { return (state.config.function_groups || []).filter(item => !controllerCode || item.controller === controllerCode); }
+const statusBoardsUI = createStatusBoardUI({ state, $, $$, escapeHtml, api, uiForm, toast, loadData, renderStatus, refreshConfigPanel, downloadBlob });
+const currentStatusBoard = () => statusBoardsUI.current();
+const boardStatusGroups = () => statusGroups().filter(group => group.board_id === currentStatusBoard()?.id);
+const boardStatusRows = () => state.status.filter(item => item.board_id === currentStatusBoard()?.id);
 function statusGroups() { return state.config.status_groups || []; }
 function statusSubgroups(groupId) { return statusGroups().find(item => item.id === Number(groupId))?.subgroups || []; }
 function statusInheritanceValue(item, subgroup = false) {
@@ -253,7 +258,7 @@ function statusInheritanceOptions(targetGroupId = null, targetSubgroupId = null,
   const result = subgroup
     ? [{ value: 'parent', label: 'Automatycznie z grupy nadrzędnej (gdy brak własnych kolumn)' }, { value: 'own', label: 'Własny układ kolumn' }]
     : [{ value: 'own', label: 'Własny układ kolumn' }];
-  statusGroups().forEach(group => {
+  boardStatusGroups().forEach(group => {
     if (!(Number(group.id) === Number(targetGroupId) && !subgroup)) result.push({ value: `group:${group.id}`, label: `Dziedzicz: ${group.name}` });
     (group.subgroups || []).forEach(item => {
       if (Number(item.id) !== Number(targetSubgroupId)) result.push({ value: `subgroup:${item.id}`, label: `Dziedzicz: ${group.name} → ${item.name}` });
@@ -809,7 +814,7 @@ async function runExport(event) {
   const type = $('#export-type').value;
   const endpoint = type === 'project' ? '/api/exports/project' : type === 'status' ? '/api/exports/status' : '/api/exports/open-points';
   const status = $('#export-status-filter').value;
-  const body = { scope: $('#export-scope').value, template_id: Number($('#export-template').value) || null, detail_level: $('#export-detail').value, sort_key: $('#export-sort').value, filters: status ? { status } : {} };
+  const body = { ...(type === 'status' ? { board_id: currentStatusBoard()?.id } : {}), scope: $('#export-scope').value, template_id: Number($('#export-template').value) || null, detail_level: $('#export-detail').value, sort_key: $('#export-sort').value, filters: status ? { status } : {} };
   const button = $('#export-form button.primary');
   button.disabled = true; button.textContent = 'Generowanie…';
   try {
@@ -1291,6 +1296,7 @@ function syncModulePrimaryAction() {
   content?.querySelector('[data-module-primary-action]')?.remove();
   content?.querySelector('.module-action-bar')?.remove();
   if (!content || !source || source.hidden || !source.textContent.trim()) return;
+  if (state.view === 'status' && !currentStatusBoard()?.active) return;
   if (state.view === 'points' && state.pointSection === 'external') return;
   if (state.view === 'announcements' && state.announcementTab !== 'news') return;
 
@@ -1598,7 +1604,7 @@ function renderOverview() {
   const score = combinedMetric(data.overall);
   const trends = data.trends?.[state.trendPeriod] || [];
   const modules = [
-    ['status', 'Status uruchomienia', data.overall.status || {}, 'done', 'blocked'],
+    ['status', 'Status · cały projekt', data.overall.status || {}, 'done', 'blocked'],
     ['tasks', 'Zadania zespołu', data.overall.tasks || {}, 'done', 'overdue'],
     ['points', 'Otwarte punkty', data.overall.points || {}, 'closed', 'reminders_overdue'],
     ['goals', 'Kamienie milowe', data.overall.goals || {}, 'done', 'overdue']
@@ -1608,6 +1614,7 @@ function renderOverview() {
   const attention = (data.overall.status.blocked || 0) + (data.overall.tasks.overdue || 0) + (data.overall.points.reminders_overdue || 0) + (data.overall.goals?.overdue || 0);
   $('#content').innerHTML = `<section class="overview-command"><div><span class="eyebrow">${escapeHtml(scopeLabel)}</span><h2>${escapeHtml(state.me.current_project.code)}</h2><p>Aktualny obraz wykonania · ${data.controllers.length} sterowników</p></div><div class="score-ring" style="--score:${score}"><strong>${score}%</strong><small>realizacji</small></div><div class="attention-strip" data-insight="attention"><strong>${attention}</strong><span>elementów wymaga uwagi</span><b>Otwórz listę →</b></div></section>
   <section class="compact-kpis">${modules.map(([key, title, metric, doneKey, riskKey]) => `<button class="compact-kpi" data-insight="${key}"><span><b>${escapeHtml(title)}</b><small>${metric[doneKey] || 0}/${metric.total || 0} zakończonych</small></span><strong>${metric.progress || 0}%</strong><i class="progress"><u style="width:${metric.progress || 0}%"></u></i><em class="${metric[riskKey] ? 'risk' : ''}">${metric[riskKey] || 0} ${key === 'status' ? 'blokad' : key === 'points' ? 'alarmów' : 'po terminie'}</em></button>`).join('')}</section>
+  <section class="status-board-overview" aria-label="Postęp tablic statusu">${(data.overall.status_boards || []).filter(board => board.active).map(board => `<article><b>${escapeHtml(board.name)}</b><span>${board.done}/${board.total} punktów</span>${board.total ? `<strong>${board.progress}%</strong>` : '<small>Brak punktów</small>'}</article>`).join('')}</section>
   <section class="area-radar panel"><div class="section-title"><div><strong>Realizacja według hierarchii</strong><small>Każdy wiersz pokazuje wykonanie Statusu, Zadań, Otwartych punktów i Kamieni milowych.</small></div><label class="overview-level">Zakres hierarchii <select id="overview-hierarchy-level"><option value="areas">Tylko obszary</option><option value="subareas">Obszary + podobszary</option><option value="controllers">Cała hierarchia</option></select></label></div><div class="overview-hierarchy-tree">${overviewHierarchyTree(hierarchyRows, currentScope)}</div></section>
   <section class="trend-panel"><div class="trend-head"><div><strong>Trend KPI · procent realizacji i wielkość zakresu</strong><small>Globalny wynik całego zakresu lub porównanie modułów w tym samym okresie.</small></div><div><select id="global-trend-mode"><option value="combined">Łączne KPI</option><option value="split">Z podziałem</option></select><button class="mini" id="detailed-kpi-open">Szczegółowe KPI</button><button class="mini" id="kpi-config">Parametry</button><button class="mini trend-period" data-period="day">Dni</button><button class="mini trend-period" data-period="week">Tygodnie</button><button class="mini trend-period" data-period="month">Miesiące</button></div></div><div class="horizontal-trends">${state.globalTrendMode === 'combined' ? trendRow('combined', scopeLabel, trends) : modules.filter(([key]) => state.kpiModules.includes(key)).map(([key, title]) => trendRow(key, title, trends)).join('')}</div></section>
   ${state.overviewHierarchyLevel === 'controllers' ? renderStatusBreakdown(data.status_breakdown || []) : ''}`;
@@ -5140,7 +5147,7 @@ function drawDependencyQueue(type, rows, targetSelector) {
 }
 
 function statusVisibilityColumns() {
-  const groups = statusGroups();
+  const groups = boardStatusGroups();
   const columns = new Map();
   const groupMap = new Map(groups.map(group => [Number(group.id), group]));
   for (const group of groups) {
@@ -5156,22 +5163,26 @@ function statusVisibilityColumns() {
 }
 
 function renderStatus() {
-  const d = state.dashboard;
+  const rows = boardStatusRows();
+  const metrics = boardStatusGroups().map(group => statusMatrixGroupMetrics(group, rows.filter(item => item.status_group_id === group.id)));
+  metrics.push(statusMatrixProgress(rows.filter(item => !item.status_group_id), []));
+  const total = metrics.reduce((sum, item) => sum + item.total, 0);
+  const d = { progress: total ? Math.round(metrics.reduce((sum, item) => sum + item.done, 0) * 100 / total) : 0, in_progress: rows.filter(item => item.status === 'In progress').length, blocked: rows.filter(item => ['Blocked', 'NOK / Retest required'].includes(item.status)).length };
   if (state.statusMode !== 'list') state.statusMode = 'list';
   const visibilityColumns = statusVisibilityColumns();
   state.statusColumns = visibilityColumns;
-  const functionGroupsInStatus = [...new Map(state.status.filter(item => item.function_group_id).map(item => [Number(item.function_group_id), { id: Number(item.function_group_id), name: item.function_group_name || `Grupa ${item.function_group_id}` }])).values()].sort((a, b) => a.name.localeCompare(b.name, 'pl', { numeric: true }));
+  const functionGroupsInStatus = [...new Map(boardStatusRows().filter(item => item.function_group_id).map(item => [Number(item.function_group_id), { id: Number(item.function_group_id), name: item.function_group_name || `Grupa ${item.function_group_id}` }])).values()].sort((a, b) => a.name.localeCompare(b.name, 'pl', { numeric: true }));
   if (state.statusFunctionGroupFilter && !functionGroupsInStatus.some(item => Number(item.id) === Number(state.statusFunctionGroupFilter))) state.statusFunctionGroupFilter = '';
-  const unassignedCount = state.status.filter(item => !item.status_group_id).length;
+  const unassignedCount = boardStatusRows().filter(item => !item.status_group_id).length;
   const groupingLabels = { global: 'Grupowanie: globalne', within: 'Grupowanie: wewnątrz grup' };
-  $('#content').innerHTML = `<div class="panel status-matrix-panel" id="status-panel">
+  $('#content').innerHTML = `${statusBoardsUI.tabs()}<div class="panel status-matrix-panel" id="status-panel">
     <div class="toolbar module-toolbar status-main-toolbar">
       <strong>Tabele statusowe</strong>
       <div class="status-search-tools" role="group" aria-label="Wyszukiwanie i filtrowanie">
         <input id="status-matrix-search" class="compact-search" type="search" aria-label="Szukaj punktu lub wartości" placeholder="Szukaj punktu lub wartości…" value="${escapeHtml(state.statusMatrixQuery)}">
         <select id="status-function-group-filter" aria-label="Filtr grupy funkcyjnej">${selectOptions(functionGroupsInStatus.map(item => ({ value: item.id, label: item.name })), state.statusFunctionGroupFilter, 'Wszystkie grupy funkcyjne')}</select>
       </div>
-      <div class="status-create-actions" role="group" aria-label="Dodawanie punktów"><button id="bulk-status-open" class="secondary">+ Dodaj wiele punktów</button></div>
+      <div class="status-create-actions" role="group" aria-label="Dodawanie punktów"><button id="bulk-status-open" class="secondary" ${currentStatusBoard()?.active ? '' : 'disabled'}>+ Dodaj wiele punktów</button></div>
     </div>
     <div class="table-view-tools status-table-view-tools">
       <div class="status-view-controls" role="group" aria-label="Układ i widoczność">
@@ -5194,6 +5205,7 @@ function renderStatus() {
   $('#status-show-empty').addEventListener('click', event => { state.statusShowEmptyGroups = !state.statusShowEmptyGroups; event.currentTarget.classList.toggle('active-toggle', state.statusShowEmptyGroups); event.currentTarget.setAttribute('aria-pressed', String(state.statusShowEmptyGroups)); drawStatusRows(); });
   $('#status-collapse-all').addEventListener('click', () => { (state.config.status_groups || []).forEach(group => { state.collapsedStatusGroups.add(`group:${group.id}`); (group.subgroups || []).forEach(subgroup => state.collapsedStatusGroups.add(`subgroup:${subgroup.id}`)); }); drawStatusRows(); });
   $('#status-expand-all').addEventListener('click', () => { state.collapsedStatusGroups.clear(); drawStatusRows(); });
+  statusBoardsUI.bind();
   bindColumnVisibility('#status-panel', 'status', visibilityColumns, drawStatusRows);
   bindSavedViews('status', '#status-panel', drawStatusRows);
   drawStatusRows();
@@ -5223,8 +5235,8 @@ function drawStatusRows() {
   state.statusColumnResizeCleanup?.();
   const query = String(state.statusMatrixQuery || '').trim().toLocaleLowerCase('pl');
   const matches = item => (!state.statusFunctionGroupFilter || Number(item.function_group_id) === Number(state.statusFunctionGroupFilter)) && (!query || `${item.function_detail} ${item.function_group_name || ''} ${controllerLabel(item)} ${item.current_note || ''} ${Object.values(item.matrix_values || {}).join(' ')}`.toLocaleLowerCase('pl').includes(query));
-  const groups = state.config.status_groups || [];
-  const matchedRows = state.status.filter(matches);
+  const groups = boardStatusGroups();
+  const matchedRows = boardStatusRows().filter(matches);
   state.statusShowControllerColumn = state.statusFunctionGroupingMode !== 'global' && new Set(matchedRows.map(item => Number(item.controller_id)).filter(Boolean)).size > 1;
   if (state.statusFunctionGroupingMode === 'global') root.innerHTML = statusFunctionalGlobalHtml(matchedRows, groups);
   else {
@@ -5564,9 +5576,9 @@ function setBulkStatusMode(mode) {
 
 function openBulkStatus() {
   const hierarchyTarget = defaultValue('hierarchy_target');
-  const statusGroup = statusGroups()[0];
+  const statusGroup = boardStatusGroups()[0];
   $('#bulk-status-fields').innerHTML = `<div class="field full hierarchy-target-field required-field"><label>Zakres w hierarchii projektu *</label>${hierarchyTargetTreeHtml(hierarchyTarget, { inputId: 'bulk-status-hierarchy-target' })}</div>
-    <label class="field required-field"><span>Grupa statusu *</span><select name="status_group_id" id="bulk-status-matrix-group" required>${selectOptions(statusGroups().map(item => ({ value: item.id, label: item.name })), statusGroup?.id || '', 'Wybierz grupę')}</select></label>
+    <label class="field required-field"><span>Grupa statusu *</span><select name="status_group_id" id="bulk-status-matrix-group" required>${selectOptions(boardStatusGroups().map(item => ({ value: item.id, label: item.name })), statusGroup?.id || '', 'Wybierz grupę')}</select></label>
     <label class="field"><span>Podgrupa</span><select name="status_subgroup_id" id="bulk-status-matrix-subgroup">${selectOptions((statusGroup?.subgroups || []).map(item => ({ value: item.id, label: item.name })), '', 'Bezpośrednio w grupie')}</select></label>
     <label class="field"><span>Krytyczność</span><select name="criticality">${selectOptions(PRIORITY_DEFINITIONS, 'Medium', '')}</select></label>
     <label class="field"><span>Status początkowy</span><select name="status">${selectOptions(statusWorkflowOptions(), 'Never checked', '')}</select></label>
@@ -5758,7 +5770,7 @@ function entity(type, id) {
 
 function entityLabel(type, item) {
   if (!item) return 'Nie znaleziono elementu';
-  if (type === 'status') return item.function_detail || item.station || 'Punkt statusu';
+  if (type === 'status') return [item.status_board_name, item.function_detail || item.station || 'Punkt statusu'].filter(Boolean).join(' · ');
   if (type === 'task' || type === 'tasks') return item.title;
   if (type === 'point' || type === 'points') return item.title;
   if (type === 'goal' || type === 'goals') return item.title;
@@ -6069,7 +6081,8 @@ function functionGroupConfig(admin) {
 }
 
 function statusMatrixConfig(canEdit) {
-  const groups = statusGroups();
+  const groups = boardStatusGroups();
+  canEdit = canEdit && Boolean(currentStatusBoard()?.active);
   const columnRows = (group, subgroup) => {
     const scope = subgroup || group;
     const inherited = Boolean(scope.inheritance);
@@ -6088,7 +6101,7 @@ function statusMatrixConfig(canEdit) {
     const subgroups = (group.subgroups || []).map((subgroup, subgroupIndex, siblings) => `<section class="status-config-subgroup"><header>${canEdit ? orderControls('status_subgroups', siblings, subgroupIndex) : ''}<span><b>${escapeHtml(subgroup.name)}</b>${subgroup.description ? `<small>${escapeHtml(subgroup.description)}</small>` : ''}</span>${canEdit ? `<button class="mini edit-status-subgroup" data-group="${group.id}" data-id="${subgroup.id}">Edytuj</button>${addColumnButtons(group.id, subgroup.id, subgroup)}<button class="mini danger-outline delete-status-subgroup" data-group="${group.id}" data-id="${subgroup.id}">Usuń</button>` : ''}</header>${columnRows(group, subgroup)}</section>`).join('') || '<div class="empty compact-empty">Ta grupa nie ma podgrup. Punkty mogą znajdować się bezpośrednio w grupie.</div>';
     return `<article class="status-config-group" data-status-config-group="${group.id}"><header>${canEdit ? orderControls('status_groups', groups, groupIndex) : ''}<button type="button" class="mini status-config-group-toggle" data-id="${group.id}" aria-expanded="${!collapsed}" title="${collapsed ? 'Rozwiń grupę' : 'Zwiń grupę'}">${collapsed ? '▸' : '▾'}</button><span><b class="status-config-group-title">${escapeHtml(group.name)}</b>${group.description ? `<small>${escapeHtml(group.description)}</small>` : ''}</span>${canEdit ? `<button class="mini edit-status-group" data-id="${group.id}">Edytuj</button><button class="mini copy-status-layout" data-group="${group.id}">Kopiuj</button><button class="mini add-status-subgroup" data-group="${group.id}">+ Podgrupa</button>${addColumnButtons(group.id, '', group)}<button class="mini danger-outline delete-status-group" data-id="${group.id}">Usuń</button>` : ''}</header><div class="status-config-group-body ${collapsed ? 'hidden' : ''}"><section class="status-config-direct"><h4>Punkty bezpośrednio w grupie</h4>${columnRows(group, null)}</section><div class="status-config-subgroups">${subgroups}</div></div></article>`;
   }).join('');
-  return `<section class="config-panel-body status-matrix-config"><header class="status-config-intro"><div><h3>Układ tabel statusowych</h3><p class="sub">Kolumny podstawowe opisują element, np. typ i nazwę urządzenia. Grupa lub podgrupa może korzystać z układu innej sekcji. Podgrupa bez własnych kolumn automatycznie korzysta z układu grupy nadrzędnej.</p></div>${layoutActions}</header>${groupCards || '<div class="empty">Nie skonfigurowano jeszcze tabel statusowych.</div>'}</section>`;
+  return `<section class="config-panel-body status-matrix-config">${statusBoardsUI.tabs(true)}<header class="status-config-intro"><div><h3>Układ tabel statusowych</h3><p class="sub">Kolumny podstawowe opisują element, np. typ i nazwę urządzenia. Grupa lub podgrupa może korzystać z układu innej sekcji. Podgrupa bez własnych kolumn automatycznie korzysta z układu grupy nadrzędnej.</p></div>${layoutActions}</header>${groupCards || '<div class="empty">Nie skonfigurowano jeszcze tabel statusowych.</div>'}</section>`;
 }
 
 function statusLayoutTreeHtml(groups) {
@@ -6154,10 +6167,10 @@ async function chooseStatusLayout(groups, mode) {
   return selected;
 }
 
-function statusLayoutPayload(groups = statusGroups()) {
+function statusLayoutPayload(groups = boardStatusGroups()) {
   const column = item => ({ name: item.name, description: item.description || '', column_role: statusColumnRole(item), field_type: item.field_type, include_in_progress: Number(item.include_in_progress || 0) });
   return {
-    format: 'plc-status-layout', version: 1, exported_at: new Date().toISOString(),
+    format: 'plc-status-layout', version: 1, board: { name: currentStatusBoard()?.name, description: currentStatusBoard()?.description }, exported_at: new Date().toISOString(),
     groups: groups.map(group => ({
       name: group.name, description: group.description || '', columns: (group.columns || []).map(column),
       subgroups: (group.subgroups || []).map(subgroup => ({ name: subgroup.name, description: subgroup.description || '', columns: (subgroup.columns || []).map(column) }))
@@ -6166,9 +6179,9 @@ function statusLayoutPayload(groups = statusGroups()) {
 }
 
 async function exportStatusLayout(format = 'json') {
-  const groups = await chooseStatusLayout(statusGroups(), 'export');
+  const groups = await chooseStatusLayout(boardStatusGroups(), 'export');
   if (!groups) return;
-  const code = state.me.current_project?.code || 'projekt';
+  const code = `${state.me.current_project?.code || 'projekt'}-${currentStatusBoard()?.name || 'status'}`.replace(/[^\p{L}\p{N}_-]+/gu, '-');
   if (format === 'txt') {
     downloadBlob(new Blob([serializeStatusLayoutText(groups)], { type: 'text/plain;charset=utf-8' }), `${code}-uklad-statusu.txt`);
   } else downloadBlob(new Blob([JSON.stringify(statusLayoutPayload(groups), null, 2)], { type: 'application/json' }), `${code}-uklad-statusu.json`);
@@ -6180,12 +6193,11 @@ async function importStatusLayoutFile(event) {
   if (!file) return;
   try {
     const layout = JSON.parse(await file.text());
+    if (layout?.format === 'plc-status-boards') { await statusBoardsUI.importJSON(layout); return; }
     if (!layout || layout.format !== 'plc-status-layout' || !Array.isArray(layout.groups)) throw new Error('Plik nie zawiera prawidłowego układu tabel statusowych');
     const groups = await chooseStatusLayout(layout.groups, 'import');
     if (!groups) return;
-    const result = await api('/api/status-layout/import', { method: 'POST', body: JSON.stringify({ ...layout, groups }) });
-    toast(`Zaimportowano: ${result.groups} grup, ${result.subgroups} podgrup i ${result.columns} kolumn`);
-    await loadData(true);
+    await statusBoardsUI.importJSON({ ...layout, groups });
   } catch (error) { toast(error instanceof SyntaxError ? 'Plik nie zawiera poprawnego JSON' : error.message, true); }
   finally { event.target.value = ''; }
 }
@@ -6210,17 +6222,17 @@ async function importStatusLayoutText() {
   });
   const textarea = $('#action-fields [name="layout_text"]'); const preview = $('#status-text-import-preview'); const submit = $('#action-submit');
   const updatePreview = () => {
-    const parsed = parseStatusLayoutText(textarea.value, statusGroups());
+    const parsed = parseStatusLayoutText(textarea.value, boardStatusGroups());
     preview.innerHTML = statusLayoutTextPreview(parsed);
     submit.disabled = parsed.errors.length > 0;
   };
   textarea.addEventListener('input', updatePreview); updatePreview();
   const result = await formPromise;
   if (!result) return;
-  const parsed = parseStatusLayoutText(result.layout_text, statusGroups());
+  const parsed = parseStatusLayoutText(result.layout_text, boardStatusGroups());
   if (parsed.errors.length) { toast(parsed.errors[0], true); return; }
   try {
-    const imported = await api('/api/status-layout/import', { method: 'POST', body: JSON.stringify(parsed.layout) });
+    const imported = await api('/api/status-layout/import', { method: 'POST', body: JSON.stringify({ ...parsed.layout, board_id: currentStatusBoard().id }) });
     toast(`Zaimportowano: ${imported.groups} grup i ${imported.columns} kolumn`);
     await loadData(true);
   } catch (error) { toast(error.message, true); }
@@ -6260,7 +6272,7 @@ function renderSettings() {
   ];
   const projectLaunchers = [
     ...(admin ? [['hierarchy', 'Hierarchia obszarów / sterowników', 'Projekt → obszar → podobszar → sterownik', state.controllerGroups.length + state.controllers.length, '⌘']] : []),
-    ['status_matrix', 'Tabele i pola statusu', 'Grupy, podgrupy oraz niezależne kolumny statusowe i tekstowe', statusGroups().length, '▦'],
+    ['status_matrix', 'Tabele i pola statusu', 'Grupy, podgrupy oraz niezależne kolumny statusowe i tekstowe', boardStatusGroups().length, '▦'],
     ['function_groups', 'Obiekty funkcyjne', 'Stacje, roboty i elementy używane również w zadaniach', state.config.function_groups.length, '⚙'],
     ['ops_automations', 'Reguły automatyzacji', 'Powiadomienia i eskalacje według terminów oraz blokad', state.operations?.automation_rules?.length || 0, '⌁'],
     ['status_categories', 'Konfigurator otwartych punktów', 'Kategorie, podkategorie oraz reguły „Oczekiwanie na”', state.config.categories.length + state.config.options.filter(item => item.kind === 'waiting_for').length, '▤'],
@@ -6336,7 +6348,7 @@ function configPanelDefinition(key) {
 }
 
 function openConfigPanel(key) {
-  if (key === 'status_matrix') state.collapsedStatusConfigGroups = new Set(statusGroups().map(group => Number(group.id)));
+  if (key === 'status_matrix') state.collapsedStatusConfigGroups = new Set(boardStatusGroups().map(group => Number(group.id)));
   state.configPanel = key; state.configScroll = 0;
   refreshConfigPanel();
   if (!$('#config-full-dialog').open) $('#config-full-dialog').showModal();
@@ -6469,6 +6481,7 @@ function bindSettings() {
   $('#new-status-state')?.addEventListener('click', () => editStatusWorkflowState());
   $$('.edit-status-state').forEach(button => button.addEventListener('click', () => editStatusWorkflowState(Number(button.dataset.id))));
   $$('.delete-status-state').forEach(button => button.addEventListener('click', async () => { if (!await uiConfirm('Usuń własny stan', 'Stan można usunąć tylko wtedy, gdy nie jest używany.', 'Usuń', true)) return; try { await api(`/api/status-workflow-states/${button.dataset.id}`, { method: 'DELETE' }); await loadData(true); } catch (error) { toast(error.message, true); } }));
+  statusBoardsUI.bind();
   $('#new-status-group')?.addEventListener('click', () => editStatusGroup());
   $('#status-layout-export')?.addEventListener('click', () => exportStatusLayout());
   $('#status-layout-text-export')?.addEventListener('click', () => exportStatusLayout('txt'));
@@ -6940,13 +6953,13 @@ async function moveConfigItem(kind, id, direction) {
     const group = state.config.function_groups.find(entry => entry.subcategories?.some(item => item.id === id));
     items = group?.subcategories || [];
   }
-  else if (kind === 'status_groups') items = statusGroups();
+  else if (kind === 'status_groups') items = boardStatusGroups();
   else if (kind === 'status_subgroups') {
-    const group = statusGroups().find(entry => entry.subgroups?.some(item => item.id === id));
+    const group = boardStatusGroups().find(entry => entry.subgroups?.some(item => item.id === id));
     items = group?.subgroups || [];
   }
   else if (kind === 'status_columns') {
-    const scopes = statusGroups().flatMap(group => [group.columns || [], ...(group.subgroups || []).map(subgroup => subgroup.columns || [])]);
+    const scopes = boardStatusGroups().flatMap(group => [group.columns || [], ...(group.subgroups || []).map(subgroup => subgroup.columns || [])]);
     items = scopes.find(columns => columns.some(item => item.id === id)) || [];
   }
   else if (kind === 'export_templates') items = state.config.export_templates || [];
@@ -6979,7 +6992,7 @@ async function editStatusGroup(id = null) {
     { name: 'description', label: 'Opis (opcjonalnie)', type: 'textarea', value: item?.description || '', rows: 3, full: true }
   ] });
   if (!result) return;
-  try { await api('/api/status-groups' + (item ? `/${item.id}` : ''), { method: item ? 'PATCH' : 'POST', body: JSON.stringify(result) }); toast('Grupa statusu została zapisana'); await loadData(true); }
+  try { await api('/api/status-groups' + (item ? `/${item.id}` : ''), { method: item ? 'PATCH' : 'POST', body: JSON.stringify({ ...result, board_id: currentStatusBoard().id }) }); toast('Grupa statusu została zapisana'); await loadData(true); }
   catch (error) { toast(error.message, true); }
 }
 
@@ -7013,9 +7026,9 @@ function renderStatusCopyScope(group) {
 }
 
 async function copyStatusLayout(groupId) {
-  let group = statusGroups().find(item => Number(item.id) === Number(groupId));
+  let group = boardStatusGroups().find(item => Number(item.id) === Number(groupId));
   if (!group) return;
-  const sourceOptions = statusGroups().map(item => ({ value: item.id, label: item.name }));
+  const sourceOptions = boardStatusGroups().map(item => ({ value: item.id, label: item.name }));
   const formPromise = uiForm({
     title: 'Kopiuj grupę tabeli statusowej',
     description: 'Powstanie nowa, niezależna grupa. Zaznacz dokładnie te kolumny i podpunkty, które mają zostać skopiowane.',
@@ -7028,7 +7041,7 @@ async function copyStatusLayout(groupId) {
   });
   const sourceSelect = $('#action-fields [name="source_group_id"]');
   sourceSelect?.addEventListener('change', () => {
-    group = statusGroups().find(item => Number(item.id) === Number(sourceSelect.value));
+    group = boardStatusGroups().find(item => Number(item.id) === Number(sourceSelect.value));
     if (!group) return;
     $('#action-fields [name="new_group_name"]').value = `${group.name} — kopia`;
     renderStatusCopyScope(group);
@@ -7093,7 +7106,7 @@ async function saveSetting(key, value) {
 
 const formDefinitions = {
   status: { endpoint: '/api/status', title: 'punkt statusu', fields: [
-    ['hierarchy_target', 'Zakres w hierarchii projektu', 'hierarchy-target'], ['status_group_id', 'Grupa tabeli statusowej', 'status-group'], ['status_subgroup_id', 'Podgrupa tabeli statusowej', 'status-subgroup'],
+    ['board_id', 'Tablica statusu', 'status-board'], ['hierarchy_target', 'Zakres w hierarchii projektu', 'hierarchy-target'], ['status_group_id', 'Grupa tabeli statusowej', 'status-group'], ['status_subgroup_id', 'Podgrupa tabeli statusowej', 'status-subgroup'],
     ['matrix_values', 'Dane punktu statusowego', 'status-matrix'], ['function_group_id', 'Grupa funkcyjna', 'function-group'], ['function_group_subcategory_id', 'Podkategoria grupy funkcyjnej', 'function-subcategory'], ['function_group_element_id', 'Obiekt / element grupy', 'function-element'],
     ['criticality', 'Krytyczność', 'select', PRIORITY_DEFINITIONS], ['responsible_user_ids', 'Osoby odpowiedzialne', 'users'], ['dependency_refs', 'Zależności — elementy wymagane wcześniej', 'dependencies'],
     ['requirement_ids', 'Zapotrzebowanie', 'requirements'], ['current_note', 'Aktualna notatka', 'textarea'], ['evidence_link', 'Dodatkowe informacje / link'], ['links', 'Powiązane elementy', 'multi-links', ['task', 'point', 'note', 'goal']]
@@ -7306,6 +7319,7 @@ function renderRecordDialogHeader() {
   const { type, record, duplicateSource, editing } = dialog; const definition = formDefinitions[type];
   $('#modal-title').textContent = `${record ? editing ? 'Edytuj' : 'Podgląd' : duplicateSource ? 'Duplikuj' : 'Dodaj'} ${definition.title}`;
   $('#modal-subtitle').textContent = record ? editing ? 'Tryb edycji. Zapisz zmiany po zakończeniu.' : 'Tryb odczytu. Użyj przycisku „Edytuj”, aby zmienić pola.' : duplicateSource ? 'Zmień co najmniej jedno pole. Kopia 1:1 nie zostanie zapisana.' : 'Uzupełnij informacje potrzebne zespołowi. Pola oznaczone kolorem są wymagane.';
+  if (type === 'status') $('#modal-subtitle').textContent = `${record?.status_board_name || currentStatusBoard()?.name || ''} · ${$('#modal-subtitle').textContent}`;
   const lock = record?.edit_lock;
   const statusScope = type === 'status' && record ? (() => {
     const group = statusGroups().find(item => Number(item.id) === Number(record.status_group_id));
@@ -7318,10 +7332,12 @@ function renderRecordDialogHeader() {
 function setRecordDialogMode(editing) {
   const dialog = state.dialog; if (!dialog) return;
   const lockable = Boolean(dialog.record && ['status', 'tasks', 'points', 'goals'].includes(dialog.type));
+  if (editing && dialog.type === 'status' && dialog.record?.status_board_active === 0) return toast('Tablica jest zarchiwizowana. Przywróć ją w konfiguratorze przed edycją.', true);
   if (editing && dialog.record?.edit_locked && !dialog.record?.can_override_edit_lock) return toast(`Edycja jest zablokowana przez ${dialog.record.edit_lock?.locked_by_name || 'managera'}.`, true);
   dialog.editing = Boolean(editing || !lockable);
   $('#fields').classList.toggle('record-readonly', !dialog.editing);
   $$('#fields input, #fields select, #fields textarea, #fields button').forEach(control => { control.disabled = !dialog.editing; });
+  if (dialog.type === 'status' && dialog.record && $('#form-status-board')) $('#form-status-board').disabled = true;
   $('#record-save').disabled = !dialog.editing;
   $('#edit-record').hidden = !lockable || dialog.editing;
   $('#remove').disabled = lockable && !dialog.editing;
@@ -7545,6 +7561,7 @@ function defaultValue(name) {
     }
     return state.controllers[0]?.code || '';
   }
+  if (name === 'board_id') return currentStatusBoard()?.id;
   if (name === 'note_date') return today();
   if (name === 'recurrence_enabled') return 0;
   if (name === 'recurrence_interval') return 1;
@@ -7621,7 +7638,8 @@ function fieldHtml([name, label, type = 'text', extra], record, formType = '') {
     input = `<select name="${name}" id="form-note-hierarchy-target">${selectOptions([{ value: 'all', label: 'Cały projekt' }, ...taskHierarchyOptions()], selected, null)}</select>`;
   }
   else if (type === 'controller-group') input = `<select name="${name}">${selectOptions(hierarchyGroupOptions(), value, 'Bez grupy')}</select>`;
-  else if (type === 'status-group') input = `<select name="${name}" id="form-status-group" ${required ? 'required' : ''}>${selectOptions(statusGroups().map(item => ({ value: item.id, label: item.name })), value, 'Wybierz grupę')}</select>`;
+  else if (type === 'status-board') input = `<select name="${name}" id="form-status-board" ${record?.id ? 'disabled' : ''}>${selectOptions((state.config.status_boards || []).filter(board => board.active || board.id === Number(value)).map(board => ({ value: board.id, label: board.name })), value || currentStatusBoard()?.id, null)}</select>`;
+  else if (type === 'status-group') input = `<select name="${name}" id="form-status-group" ${required ? 'required' : ''}>${selectOptions(statusGroups().filter(item => item.board_id === Number(record?.board_id || $('#form-status-board')?.value || currentStatusBoard()?.id)).map(item => ({ value: item.id, label: item.name })), value, 'Wybierz grupę')}</select>`;
   else if (type === 'status-subgroup') {
     const groupId = record?.status_group_id || $('#form-status-group')?.value || '';
     input = `<select name="${name}" id="form-status-subgroup">${selectOptions(statusSubgroups(groupId).map(item => ({ value: item.id, label: item.name })), value, 'Punkty bezpośrednio w grupie')}</select>`;
@@ -7897,6 +7915,10 @@ function bindDynamicFields(type) {
     bindStatusMatrixSymbols();
     if (state.dialog && !state.dialog.editing) setRecordDialogMode(false);
   };
+  $('#form-status-board')?.addEventListener('change', event => {
+    $('#form-status-group').innerHTML = selectOptions(statusGroups().filter(group => group.board_id === Number(event.target.value)).map(group => ({ value: group.id, label: group.name })), '', 'Wybierz grupę');
+    $('#form-status-subgroup').innerHTML = selectOptions([], '', 'Punkty bezpośrednio w grupie'); refreshStatusMatrixEditor();
+  });
   $('#form-status-group')?.addEventListener('change', event => {
     $('#form-status-subgroup').innerHTML = selectOptions(statusSubgroups(event.target.value).map(item => ({ value: item.id, label: item.name })), '', 'Punkty bezpośrednio w grupie');
     refreshStatusMatrixEditor();
@@ -8298,6 +8320,7 @@ function formatAuditValue(field, value) {
   if (field === 'function_group_id') return state.config.function_groups.find(item => item.id === Number(value))?.name || 'Bez grupy';
   if (field === 'function_group_element_id') return state.config.function_groups.flatMap(item => item.elements || []).find(item => item.id === Number(value))?.name || 'Bez elementu';
   if (field === 'function_group_subcategory_id') return state.config.function_groups.flatMap(item => item.subcategories || []).find(item => item.id === Number(value))?.name || 'Bez podkategorii';
+  if (field === 'board_id') return (state.config.status_boards || []).find(item => item.id === Number(value))?.name || 'Tablica statusu';
   if (field === 'status_group_id') return statusGroups().find(item => item.id === Number(value))?.name || 'Bez grupy';
   if (field === 'status_subgroup_id') return statusGroups().flatMap(item => item.subgroups || []).find(item => item.id === Number(value))?.name || 'Bez podgrupy';
   if (field === 'matrix_values') {

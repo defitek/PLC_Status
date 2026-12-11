@@ -177,6 +177,13 @@ test('API protects manager data, project directory and account sessions', async 
   const layout = { format: 'plc-status-layout', version: 1, groups: [{ name: 'Imported API layout', description: '', columns: [{ name: 'Device Name', column_role: 'basic', field_type: 'text' }], subgroups: [] }] };
   assert.equal((await request(baseUrl, '/api/status-layout/import', { cookie: workerLogin.cookie, method: 'POST', body: layout })).status, 403);
   assert.equal((await request(baseUrl, '/api/status-layout/import', { cookie: managerLogin.cookie, method: 'POST', body: layout })).status, 200);
+  assert.equal((await request(baseUrl, '/api/status-boards', { cookie: workerLogin.cookie, method: 'POST', body: { name: 'Forbidden board' } })).status, 403);
+  const createdBoardResponse = await request(baseUrl, '/api/status-boards', { cookie: managerLogin.cookie, method: 'POST', body: { name: 'Manager offline board' } });
+  assert.equal(createdBoardResponse.status, 201);
+  const createdBoard = await createdBoardResponse.json();
+  const boardsForWorker = await (await request(baseUrl, '/api/status-boards', { cookie: workerLogin.cookie })).json();
+  assert.ok(boardsForWorker.some(board => board.id === createdBoard.id));
+  assert.equal((await request(baseUrl, `/api/status-boards/${createdBoard.id}`, { cookie: workerLogin.cookie, method: 'PATCH', body: { active: 0 } })).status, 403);
   const publicConfig = await (await request(baseUrl, '/api/config', { cookie: workerLogin.cookie })).json();
   assert.ok(publicConfig.status_groups.some(group => group.id === managerStatusGroup.id && group.columns.some(column => column.name === 'Test result')));
   assert.ok(publicConfig.status_groups.some(group => group.name === 'Imported API layout' && group.columns.some(column => column.name === 'Device Name')));

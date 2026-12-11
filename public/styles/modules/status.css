@@ -1,4 +1,13 @@
 /* Two toolbars: data and creation first, display settings second. */
+.status-board-bar { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-bottom:8px; padding:7px; background:var(--panel-alt); border:1px solid var(--line); border-radius:8px; }
+.status-board-tabs { display:flex; gap:5px; flex:1 1 260px; overflow-x:auto; min-width:0; padding:2px; }
+.status-board-tabs>button { flex:0 0 auto; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.status-board-tabs>button.active-toggle { color:var(--on-accent); background:var(--blue); }
+.status-board-actions { display:flex; align-items:center; gap:5px; flex-wrap:wrap; }
+.status-board-notice { margin:6px 0; padding:8px; color:var(--muted); border:1px solid var(--line); border-radius:6px; }
+.status-board-overview { display:flex; flex-wrap:wrap; gap:8px; margin:10px 0; }
+.status-board-overview>article { display:flex; flex:1 1 200px; align-items:center; gap:8px; padding:10px; background:var(--surface); border:1px solid var(--line); border-radius:7px; }
+.status-board-overview>article>b { flex:1; }.status-board-overview>article>span { color:var(--muted); }
 .status-main-toolbar { gap:8px; }
 .status-main-toolbar>strong { flex:0 0 auto; margin:0; }
 .status-search-tools { display:flex; flex:1 1 340px; align-items:center; gap:6px; min-width:0; }

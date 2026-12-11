@@ -205,9 +205,17 @@ CREATE TABLE IF NOT EXISTS function_group_check_subcategories (
   PRIMARY KEY(check_id,subcategory_id)
 ) STRICT, WITHOUT ROWID;
 
+CREATE TABLE IF NOT EXISTS status_boards (
+  id INTEGER PRIMARY KEY,project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  name TEXT NOT NULL COLLATE NOCASE,description TEXT NOT NULL DEFAULT '',sort_order INTEGER NOT NULL DEFAULT 0,
+  active INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE(project_id,name)
+) STRICT;
+
 CREATE TABLE IF NOT EXISTS status_groups (
   id INTEGER PRIMARY KEY,
   project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  board_id INTEGER REFERENCES status_boards(id),
   name TEXT NOT NULL COLLATE NOCASE,
   description TEXT NOT NULL DEFAULT '',
   inherit_from_group_id INTEGER REFERENCES status_groups(id) ON DELETE SET NULL,
@@ -216,7 +224,7 @@ CREATE TABLE IF NOT EXISTS status_groups (
   active INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  UNIQUE(project_id,name)
+  UNIQUE(project_id,board_id,name)
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS status_subgroups (
@@ -290,6 +298,7 @@ CREATE TABLE IF NOT EXISTS status_items (
   function_group_element_id INTEGER REFERENCES function_group_elements(id) ON DELETE SET NULL,
   function_group_subcategory_id INTEGER REFERENCES function_group_subcategories(id) ON DELETE SET NULL,
   function_group_check_id INTEGER REFERENCES function_group_checks(id) ON DELETE SET NULL,
+  board_id INTEGER REFERENCES status_boards(id),
   status_group_id INTEGER REFERENCES status_groups(id) ON DELETE SET NULL,
   status_subgroup_id INTEGER REFERENCES status_subgroups(id) ON DELETE SET NULL,
   progress_updated_at TEXT,

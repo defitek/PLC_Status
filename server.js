@@ -503,11 +503,17 @@ async function handleProjectApi(request, response, url, user) {
       options = { ...template, ...input, filters: { ...template.filters, ...(input.filters || {}) }, columns: input.columns?.length ? input.columns : template.columns };
     }
     const selectedScope = input.scope || scope;
-    return download(response, statusWorkbook(repository.status(selectedScope, user), project, options), mimeTypes['.xlsx'], projectFilename(project, 'status', 'xlsx'));
+    return download(response, statusWorkbook(repository.status(selectedScope, user, input.board_id ?? null), project, options), mimeTypes['.xlsx'], projectFilename(project, 'status', 'xlsx'));
   }
   if (method === 'PATCH' && path === '/api/status/batch') return json(response, 200, repository.batchUpdateStatus(await readJson(request), user));
   if (method === 'POST' && path === '/api/status/bulk-create') return json(response, 201, repository.bulkCreateStatus(await readJson(request), user));
   if (method === 'POST' && path === '/api/status-layout/import') { requireRole(user, 'moderator'); return json(response, 200, repository.importStatusLayout(await readJson(request, 2_000_000))); }
+  if (path === '/api/status-boards' && method === 'GET') return json(response, 200, repository.statusBoards());
+  if (path === '/api/status-boards' && method === 'POST') { requireRole(user, 'moderator'); return json(response, 201, repository.saveStatusBoard(null, await readJson(request), user)); }
+  if (path === '/api/status-boards/export' && method === 'GET') return json(response, 200, repository.exportStatusBoards());
+  if (path === '/api/status-boards/import' && method === 'POST') { requireRole(user, 'moderator'); return json(response, 200, repository.importStatusBoards(await readJson(request, 2_000_000), user)); }
+  const statusBoardId = numericId(path, '/api/status-boards');
+  if (statusBoardId !== null && method === 'PATCH') { requireRole(user, 'moderator'); return json(response, 200, repository.saveStatusBoard(statusBoardId, await readJson(request), user)); }
   if (method === 'POST' && path === '/api/status-layout/copy') { requireRole(user, 'moderator'); return json(response, 200, repository.copyStatusLayoutElements(await readJson(request))); }
   const statusCellMatch = path.match(/^\/api\/status\/(\d+)\/cells\/(\d+)$/);
   if (statusCellMatch && method === 'PATCH') return json(response, 200, repository.saveStatusCell(Number(statusCellMatch[1]), Number(statusCellMatch[2]), await readJson(request), user));
@@ -524,7 +530,7 @@ async function handleProjectApi(request, response, url, user) {
   if (taskImage && method === 'DELETE') return json(response, 200, repository.deleteTaskImage(Number(taskImage[1]), user));
 
   const resources = [
-    { path: '/api/status', list: () => repository.status(scope, user), save: (id, body) => repository.saveStatus(id, body, user), remove: id => repository.deleteStatus(id, user), deleteRole: 'project_admin' },
+    { path: '/api/status', list: () => repository.status(scope, user, url.searchParams.get('board_id')), save: (id, body) => repository.saveStatus(id, body, user), remove: id => repository.deleteStatus(id, user), deleteRole: 'project_admin' },
     { path: '/api/tasks', list: () => repository.tasks(scope, user), save: (id, body) => repository.saveTask(id, body, user), remove: id => repository.deleteTask(id, user), deleteRole: 'owner' },
     { path: '/api/open-points', list: () => repository.points(scope, user), save: (id, body) => repository.savePoint(id, body, user), remove: id => repository.deletePoint(id, user), deleteRole: 'project_admin' },
     { path: '/api/daily-notes', list: () => repository.notes(scope, url.searchParams.get('from'), url.searchParams.get('to'), user), save: (id, body) => repository.saveNote(id, body, user), remove: id => repository.deleteNote(id, user), deleteRole: 'owner' },

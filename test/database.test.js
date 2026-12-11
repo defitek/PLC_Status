@@ -1157,7 +1157,7 @@ test('V5 data remains compatible with planner, calendar, weighted teamwork, cano
       assert.throws(() => repository.dailySummary('2026-01-01', '2026-01-15'), /14 dni/);
 
       const backup = repository.projectBackup();
-      assert.equal(backup.version, 1);
+      assert.equal(backup.version, 2);
       assert.equal(backup.schema, 'current');
       assert.ok(Array.isArray(backup.tables.planner_entries));
       assert.ok(Array.isArray(backup.tables.task_assignees));
@@ -1350,7 +1350,7 @@ test('V7 supports canonical hierarchy IDs, area tasks, goal links and configurab
       assert.ok(overview.overall.goals.total >= 1);
       assert.ok(Array.isArray(overview.status_breakdown));
       assert.ok(overview.trends.week.every(point => point.goals && Number.isFinite(point.goals.total)));
-      assert.equal(repository.projectBackup().version, 1);
+      assert.equal(repository.projectBackup().version, 2);
     });
   } finally {
     repository.close();
@@ -1417,7 +1417,7 @@ test('V8 supports announcements, aggregated KPI trends, unified Planner requirem
       assert.ok(Array.isArray(rootTrend.trends.day));
       assert.ok(Array.isArray(rootTrend.trends.week));
       assert.ok(Array.isArray(rootTrend.trends.month));
-      assert.equal(repository.projectBackup().version, 1);
+      assert.equal(repository.projectBackup().version, 2);
 
       repository.deleteAnnouncement(announcement.id);
       assert.equal(repository.announcements(admin).some(item => item.id === announcement.id), false);
@@ -1849,7 +1849,7 @@ test('V9 supports guarded duplication, comments, pushes, calendar ranges and wor
       assert.equal(workerPlanner.requirements.length, 0);
       assert.equal(workerPlanner.time_details, null);
 
-      assert.equal(repository.projectBackup().version, 1);
+      assert.equal(repository.projectBackup().version, 2);
       assert.ok(Array.isArray(repository.projectBackup().tables.completion_requirements));
       assert.ok(Array.isArray(repository.projectBackup().tables.entity_requirements));
       assert.equal(repository.projectBackup().tables.entity_requirement_status, undefined);
@@ -1908,7 +1908,7 @@ test('V10 supports live-safe edits, scoped notes, targeted news, passwords and P
       assert.ok(verifyPassword('worker-password-10', repository.authenticate('v10worker').password_hash));
 
       const backup = repository.projectBackup();
-      assert.equal(backup.version, 1);
+      assert.equal(backup.version, 2);
       assert.ok(Array.isArray(backup.tables.announcement_labels));
       assert.ok(Array.isArray(backup.tables.planner_time_adjustments));
     });
@@ -1945,7 +1945,7 @@ test('V11 supports assignment visibility and manual working-time balance overrid
       assert.equal(detail.overtime_raw_cumulative, 7.5);
       assert.equal(detail.overtime_weighted_cumulative, 10.75);
       assert.equal(planner.time_details.users.find(item => item.user_id === worker.id).overtime_balance, 10.75);
-      assert.equal(repository.projectBackup().version, 1);
+      assert.equal(repository.projectBackup().version, 2);
     });
   } finally {
     repository.close();
@@ -2007,7 +2007,7 @@ test('operational views support dependencies, handovers and automation', () => {
       assert.ok(repository.runAutomationRule(inactiveRule.id, admin).executed >= 1, 'each explicit run is a new one-time execution');
 
       const backup = repository.projectBackup();
-      assert.equal(backup.version, 1);
+      assert.equal(backup.version, 2);
       for (const table of ['saved_views', 'task_dependencies', 'entity_dependencies', 'shift_handovers', 'automation_rules']) assert.ok(Array.isArray(backup.tables[table]));
     });
   } finally {
@@ -2174,7 +2174,7 @@ test('status handovers support meetings, risk and historical suggestions', () =>
       assert.deepEqual(absences.map(item => item.absence_date), ['2026-10-12', '2026-10-13']);
 
       const backup = repository.projectBackup();
-      assert.equal(backup.version, 1);
+      assert.equal(backup.version, 2);
       for (const table of ['daily_note_sections', 'project_meetings', 'project_meeting_item_assignees', 'external_dependencies', 'external_dependency_updates', 'planner_overlap_reviews', 'status_workflow_states']) assert.ok(Array.isArray(backup.tables[table]));
       const taskCount = repository.tasks('all', admin).length;
       repository.saveTask(null, { controller: controller.code, title: 'Tymczasowy rekord V13' }, admin);
@@ -2268,7 +2268,7 @@ test('V14 shares users across projects and exposes cross-project plans', () => {
     const summary = repository.mySummary(workerInCurrentProject);
     assert.equal(summary.projects_in_scope.some(item => item.id === project.id), false);
     assert.equal(summary.assigned_tasks.some(item => item.project_id === project.id && item.id === completedTask.id), false);
-    assert.equal(repository.projectBackup().version, 1);
+    assert.equal(repository.projectBackup().version, 2);
   } finally {
     repository.close();
     rmSync(temporary.directory, { recursive: true, force: true });

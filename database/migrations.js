@@ -3,6 +3,7 @@ import { ENTITY_TABLES as TABLES } from './constants.js';
 import { hashPassword, validPassword } from './security.js';
 import { DEFAULT_STATUS_WORKFLOW_STATES, PRIORITY_VALUES, statusValues } from '../public/modules/workflow-model.js';
 import { nextProjectColor } from './project-colors.js';
+import { migrateStatusBoards } from './status-boards.js';
 import { rollbackStatusTemplates } from './status-template-rollback.js';
 
 const clean = value => typeof value === 'string' ? value.trim() : '';
@@ -160,6 +161,7 @@ export function prepareDatabase(db, { seedDemo, demoLimit = 100 }) {
     }
   });
   runMigration(db, '070-rollback-status-templates', () => rollbackStatusTemplates(db));
+  runMigration(db, '071-independent-status-boards', () => migrateStatusBoards(db));
   return defaultProjectId;
 }
 

@@ -14,8 +14,10 @@ process.env.SEED_DEMO_DATA = 'false';
 // Reproduce the deployed schema of the reverted release without retaining its code.
 function templateSchema(db) {
   const schema = readFileSync(new URL('../schema.sql', import.meta.url), 'utf8');
-  const groupTable = schema.match(/CREATE TABLE IF NOT EXISTS status_groups \([\s\S]*?\n\) STRICT;/)[0];
+  const groupTable = schema.match(/CREATE TABLE IF NOT EXISTS status_groups \([\s\S]*?\n\) STRICT;/)[0].replace('  board_id INTEGER REFERENCES status_boards(id),\n', '').replace('UNIQUE(project_id,board_id,name)', 'UNIQUE(project_id,name)');
   db.exec('PRAGMA foreign_keys=OFF; BEGIN IMMEDIATE');
+  for (const trigger of db.prepare("SELECT name FROM sqlite_master WHERE type='trigger' AND (name LIKE 'status_groups_board_%' OR name LIKE 'status_items_board_%' OR name IN ('status_group_default_board','status_item_default_board'))").all()) db.exec(`DROP TRIGGER ${trigger.name}`);
+  db.exec("DROP INDEX IF EXISTS idx_status_board; ALTER TABLE status_items DROP COLUMN board_id; DELETE FROM schema_migrations WHERE id='071-independent-status-boards'");
   db.exec(groupTable.replace('CREATE TABLE IF NOT EXISTS status_groups', 'CREATE TABLE status_groups_feature')
     .replace('  name TEXT NOT NULL COLLATE NOCASE,', '  template_id INTEGER NOT NULL DEFAULT 0,\n  name TEXT NOT NULL COLLATE NOCASE,')
     .replace('UNIQUE(project_id,name)', 'UNIQUE(project_id,template_id,name)'));

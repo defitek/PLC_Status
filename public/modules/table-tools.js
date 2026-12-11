@@ -240,7 +240,7 @@ export function createTableTools(dependencies) {
   }
 
   function savedViewsToolbar(module) {
-    const rows = (state.savedViews || []).filter(item => item.module === module);
+    const rows = (state.savedViews || []).filter(item => item.module === module && (module !== 'status' || !item.config?.status_board_id || item.config.status_board_id === state.statusBoardId));
     return `<div class="saved-view-bar" data-saved-view-module="${module}"><span class="saved-view-label">Widok</span><select data-saved-view-select><option value="">Bieżące ustawienia</option>${rows.map(item => `<option value="${item.id}"${Number(state.activeSavedView[module]) === Number(item.id) ? ' selected' : ''}>${item.visibility === 'team' ? 'Zespół · ' : 'Mój · '}${escapeHtml(item.name)}</option>`).join('')}</select><button type="button" class="mini" data-saved-view-save>Zapisz widok</button><button type="button" class="mini" data-saved-view-delete ${state.activeSavedView[module] ? '' : 'disabled'}>Usuń</button></div>`;
   }
 
@@ -256,6 +256,7 @@ export function createTableTools(dependencies) {
       status_function_group: module === 'status' ? ($('#status-function-group-filter')?.value || '') : undefined,
       status_group_by_function: module === 'status' ? state.statusGroupByFunction : undefined,
       status_function_grouping_mode: module === 'status' ? state.statusFunctionGroupingMode : undefined,
+      status_board_id: module === 'status' ? state.statusBoardId : undefined,
       status_show_empty_groups: module === 'status' ? state.statusShowEmptyGroups : undefined,
       hidden_columns: state.hiddenColumns[module] ? [...state.hiddenColumns[module]] : [],
       text: {}, filters: {}
@@ -365,7 +366,7 @@ export function createTableTools(dependencies) {
       try { await api(`/api/saved-views/${id}`, { method: 'DELETE' }); state.savedViews = await api('/api/saved-views'); state.activeSavedView[module] = null; toast('Widok został usunięty'); render(); }
       catch (error) { toast(error.message, true); }
     });
-    const preferred = (state.savedViews || []).find(item => item.module === module && item.is_default && Number(item.owner_user_id) === Number(state.me.id));
+    const preferred = (state.savedViews || []).find(item => item.module === module && (module !== 'status' || !item.config?.status_board_id || item.config.status_board_id === state.statusBoardId) && item.is_default && Number(item.owner_user_id) === Number(state.me.id));
     if (!state.activeSavedView[module] && preferred) {
       state.activeSavedView[module] = preferred.id;
       select.value = String(preferred.id);

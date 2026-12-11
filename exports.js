@@ -20,6 +20,7 @@ function filterAndSort(rows, options = {}) {
 }
 
 const statusColumns = [
+  ['status_board_name', 'Tablica statusu', 24],
   ['controller', 'Sterownik', 18], ['function_group_name', 'Grupa funkcyjna', 22],
   ['function_group_subcategory_name', 'Podkategoria grupy', 22], ['function_group_element_name', 'Element grupy', 20],
   ['category', 'Kategoria', 20], ['subcategory', 'Podkategoria', 24],
@@ -59,7 +60,7 @@ function taskRows(rows) {
 }
 
 function statusSummary(rows, level) {
-  const keyFor = row => level === 'controller' ? [row.controller_label || row.controller] : level === 'category' ? [row.controller_label || row.controller, row.category] : [row.controller_label || row.controller, row.function_group_name || 'Bez grupy'];
+  const keyFor = row => level === 'controller' ? [row.controller_label || row.controller] : level === 'category' ? [row.controller_label || row.controller, [row.status_board_name, row.category].filter(Boolean).join(' · ')] : [row.controller_label || row.controller, row.function_group_name || 'Bez grupy'];
   const groups = new Map();
   for (const row of rows) {
     const parts = keyFor(row);

@@ -80,6 +80,8 @@ Przed zmianą infrastruktury wykonaj snapshot Railway Volume. Backup projektu z 
 
 ## Import i eksport układu statusu
 
+Status obsługuje niezależne tablice w jednym projekcie, np. „Programowanie offline” i „Uruchomienie”. Dotychczasowe dane pozostają w tablicy „Status projektu”. Zasady kopiowania, archiwizacji, importu oraz zgodności backupów opisano w [STATUS_BOARDS.md](STATUS_BOARDS.md).
+
 Konfigurator tabel obsługuje JSON oraz TXT. JSON zachowuje role i typy pól, opisy oraz flagi postępu. TXT używa tabulatorów:
 
 - bez wcięcia: nazwa grupy; nagłówek podgrupy to nazwa grupy i nazwa podgrupy rozdzielone tabulatorem;

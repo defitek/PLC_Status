@@ -1,3 +1,4 @@
+import { createStatusBoards } from './database/status-boards.js';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -79,6 +80,28 @@ function createRepository(db, defaultProjectId) {
   const all = (sql, ...params) => db.prepare(sql).all(...params);
   const refreshControllerCodes = () => refreshControllerCodesForProject(db, activeProjectId());
 
+  const boards = createStatusBoards({ db, projectId: activeProjectId, error: appError,
+    structure: statusStructureRows, importLayout: importStatusLayout,
+    clonePoint: (point, boardId, user) => {
+      const sourceGroup = point.status_group_id ? one('SELECT name FROM status_groups WHERE id=?', point.status_group_id) : null;
+      const targetGroup = sourceGroup ? one('SELECT id FROM status_groups WHERE project_id=? AND board_id=? AND name=? COLLATE NOCASE', activeProjectId(), boardId, sourceGroup.name) : null;
+      const sourceSubgroup = point.status_subgroup_id ? one('SELECT name FROM status_subgroups WHERE id=?', point.status_subgroup_id) : null;
+      const targetSubgroup = sourceSubgroup && targetGroup ? one('SELECT id FROM status_subgroups WHERE status_group_id=? AND name=? COLLATE NOCASE', targetGroup.id, sourceSubgroup.name) : null;
+      const { id, created_at, updated_at, ...values } = point;
+      const copyId = insertRecord('status_items', { ...values, board_id: boardId, status_group_id: targetGroup?.id || null, status_subgroup_id: targetSubgroup?.id || null,
+        test_id: nextProjectIdentifier('status', 'ST', 'status_items', 'test_id'), function_group_check_id: null, dependency_override: 0,
+        progress_updated_at: null, progress_updated_by: null, created_by: user.id });
+      const oldColumns = applicableStatusColumns(point.status_group_id, point.status_subgroup_id);
+      const oldValues = statusCellValues(point.id);
+      for (const column of applicableStatusColumns(targetGroup?.id, targetSubgroup?.id)) {
+        const source = oldColumns.find(item => item.name === column.name);
+        db.prepare('INSERT INTO status_cell_values(status_item_id,column_id,value,updated_by) VALUES(?,?,?,?)').run(copyId, column.id, oldValues[source?.id] || '', user.id);
+      }
+      db.prepare('INSERT INTO status_assignees(project_id,status_id,user_id) SELECT project_id,?,user_id FROM status_assignees WHERE status_id=?').run(copyId, point.id);
+      writeAudit('status', copyId, 'create', user, null, baseSnapshot('status', copyId));
+    }
+  });
+
   function controller(code) {
     const normalized = clean(code).replace(/^controller:/, '');
     const exact = one('SELECT * FROM controllers WHERE project_id=? AND code=?', activeProjectId(), normalized);
@@ -142,7 +165,8 @@ function createRepository(db, defaultProjectId) {
     });
   }
 
-  function importStatusLayout(input) {
+  function importStatusLayout(input, inTransaction = false) {
+    const boardId = boards.get(input?.board_id, true).id;
     if (!input || input.format !== 'plc-status-layout' || Number(input.version) !== 1 || !Array.isArray(input.groups)) throw appError('Nieprawidłowy plik układu tabel statusowych');
     if (!input.groups.length || input.groups.length > 100) throw appError('Plik musi zawierać od 1 do 100 grup statusowych');
     const normalizedColumns = (columns, scopeName) => {
@@ -206,16 +230,16 @@ function createRepository(db, defaultProjectId) {
       }
     };
     const statusWorkflowValues = new Set(['Ready to test', 'In progress', 'Blocked', 'NOK / Retest required', 'Done', 'N/A']);
-    db.exec('BEGIN IMMEDIATE');
+    if (!inTransaction) db.exec('BEGIN IMMEDIATE');
     try {
-      db.prepare('UPDATE status_groups SET sort_order=sort_order+? WHERE project_id=?').run(groups.length + 1, projectId);
+      db.prepare('UPDATE status_groups SET sort_order=sort_order+? WHERE project_id=? AND board_id=?').run(groups.length + 1, projectId, boardId);
       for (const [groupIndex, group] of groups.entries()) {
-        let storedGroup = one('SELECT * FROM status_groups WHERE project_id=? AND name=? COLLATE NOCASE', projectId, group.name);
+        let storedGroup = one('SELECT * FROM status_groups WHERE project_id=? AND board_id=? AND name=? COLLATE NOCASE', projectId, boardId, group.name);
         let groupId;
         if (storedGroup) {
           groupId = storedGroup.id;
           db.prepare('UPDATE status_groups SET name=?,description=?,sort_order=?,active=1,updated_at=CURRENT_TIMESTAMP WHERE id=?').run(group.name, group.description, groupIndex, groupId);
-        } else groupId = insertRecord('status_groups', { project_id: projectId, name: group.name, description: group.description, sort_order: groupIndex, active: 1 });
+        } else groupId = insertRecord('status_groups', { project_id: projectId, board_id: boardId, name: group.name, description: group.description, sort_order: groupIndex, active: 1 });
         applyColumns(groupId, null, group.columns);
         db.prepare('UPDATE status_subgroups SET sort_order=sort_order+? WHERE status_group_id=?').run(group.subgroups.length + 1, groupId);
         for (const [subgroupIndex, subgroup] of group.subgroups.entries()) {
@@ -229,14 +253,15 @@ function createRepository(db, defaultProjectId) {
           applyColumns(groupId, subgroupId, subgroup.columns);
         }
       }
-      db.exec('COMMIT');
-    } catch (error) { db.exec('ROLLBACK'); throw error; }
+      if (!inTransaction) db.exec('COMMIT');
+    } catch (error) { if (!inTransaction) db.exec('ROLLBACK'); throw error; }
     return { groups: groups.length, subgroups: importedSubgroups, columns: importedColumns, status_groups: statusStructureRows() };
   }
 
   function statusMatrixScope(groupId, subgroupId = null) {
     const group = one('SELECT * FROM status_groups WHERE id=? AND project_id=? AND active=1', asId(groupId), activeProjectId());
     if (!group) throw appError('Nie znaleziono grupy statusu', 404);
+    boards.get(group.board_id, true);
     let subgroup = null;
     if (asId(subgroupId)) {
       subgroup = one('SELECT * FROM status_subgroups WHERE id=? AND status_group_id=? AND active=1', asId(subgroupId), group.id);
@@ -247,11 +272,13 @@ function createRepository(db, defaultProjectId) {
 
   function parseStatusInheritance(value, targetGroupId, targetSubgroupId = null) {
     const normalized = clean(value);
+    const targetBoard = one('SELECT board_id FROM status_groups WHERE id=? AND project_id=?', targetGroupId, activeProjectId())?.board_id;
     if (!normalized || normalized === 'own' || normalized === 'parent') return { inherit_from_group_id: null, inherit_from_subgroup_id: null };
     if (normalized.startsWith('group:')) {
       const sourceGroupId = asId(normalized.slice(6));
       if (!sourceGroupId || sourceGroupId === Number(targetGroupId) && !targetSubgroupId) throw appError('Układ nie może dziedziczyć sam po sobie');
       if (!one('SELECT 1 FROM status_groups WHERE id=? AND project_id=? AND active=1', sourceGroupId, activeProjectId())) throw appError('Nie znaleziono źródłowej grupy statusu');
+      if (one('SELECT board_id FROM status_groups WHERE id=?', sourceGroupId)?.board_id !== targetBoard) throw appError('Dziedziczenie musi pozostać wewnątrz jednej tablicy');
       return { inherit_from_group_id: sourceGroupId, inherit_from_subgroup_id: null };
     }
     if (normalized.startsWith('subgroup:')) {
@@ -259,6 +286,7 @@ function createRepository(db, defaultProjectId) {
       const source = one(`SELECT ss.id,ss.status_group_id FROM status_subgroups ss JOIN status_groups sg ON sg.id=ss.status_group_id
         WHERE ss.id=? AND ss.active=1 AND sg.active=1 AND sg.project_id=?`, sourceSubgroupId, activeProjectId());
       if (!source || source.id === Number(targetSubgroupId)) throw appError('Układ nie może dziedziczyć sam po sobie');
+      if (one('SELECT board_id FROM status_groups WHERE id=?', source.status_group_id)?.board_id !== targetBoard) throw appError('Dziedziczenie musi pozostać wewnątrz jednej tablicy');
       return { inherit_from_group_id: null, inherit_from_subgroup_id: source.id };
     }
     throw appError('Nieprawidłowe źródło dziedziczenia układu');
@@ -316,8 +344,8 @@ function createRepository(db, defaultProjectId) {
     for (const column of columns) insert.run(statusId, column.id, column.field_type === 'status' ? defaultStatus : '', userId);
   }
 
-  function refreshAllStatusCells(userId = null) {
-    const items = all('SELECT id,status,status_group_id,status_subgroup_id FROM status_items WHERE project_id=? AND status_group_id IS NOT NULL', activeProjectId());
+  function refreshAllStatusCells(userId = null, boardId) {
+    const items = all('SELECT id,status,status_group_id,status_subgroup_id FROM status_items WHERE project_id=? AND board_id=? AND status_group_id IS NOT NULL', activeProjectId(), boardId);
     for (const item of items) {
       ensureStatusCells(item.id, item.status_group_id, item.status_subgroup_id, item.status, userId);
       const nextStatus = aggregateMatrixStatus(item.id, item.status);
@@ -635,7 +663,7 @@ function createRepository(db, defaultProjectId) {
   function entityDisplayTitle(type, id) {
     const row = one(`SELECT * FROM ${TABLES[type]} WHERE id=? AND project_id=?`, id, activeProjectId());
     if (!row) return 'Element projektu';
-    return row.function_detail || row.title || 'Element projektu';
+    return type === 'status' ? [one('SELECT name FROM status_boards WHERE id=?', row.board_id)?.name, row.function_detail].filter(Boolean).join(' · ') : row.title || 'Element projektu';
   }
 
   function notifyNewTaskAssignees(taskId, previousIds, nextIds, currentUser) {
@@ -762,7 +790,7 @@ function createRepository(db, defaultProjectId) {
 
   function dependencyEntity(type, id) {
     let row;
-    if (type === 'status') row = one(`SELECT s.id,s.function_detail title,s.status,s.criticality priority,NULL start_date,NULL due_date,
+    if (type === 'status') row = one(`SELECT s.id,(SELECT name FROM status_boards WHERE id=s.board_id)||' · '||s.function_detail title,s.status,s.criticality priority,NULL start_date,NULL due_date,
       c.code controller,c.id controller_id,responsible.display_name owner_name,creator.display_name created_by_name
       FROM status_items s JOIN controllers c ON c.id=s.controller_id
       LEFT JOIN users responsible ON responsible.id=s.responsible_user_id
@@ -1237,7 +1265,7 @@ function createRepository(db, defaultProjectId) {
   }
 
   function statusRows(code, currentUser) {
-    return filterRowsByHierarchyScope(all(`SELECT s.*,c.code controller,c.sort_order controller_order,
+    return filterRowsByHierarchyScope(all(`SELECT s.*,sb.name status_board_name,sb.active status_board_active,c.code controller,c.sort_order controller_order,
       creator.display_name created_by_name,responsible.display_name responsible_name,
       fg.name function_group_name,COALESCE(fg.sort_order,9999) function_group_order,
       fge.name function_group_element_name,
@@ -1246,7 +1274,7 @@ function createRepository(db, defaultProjectId) {
       ssg.name status_subgroup_name,COALESCE(ssg.sort_order,9999) status_subgroup_order,
       COALESCE(fgc.sort_order,9999) function_check_order,
       COALESCE(cat.sort_order,9999) category_order,COALESCE(sub.sort_order,9999) subcategory_order
-      FROM status_items s
+      FROM status_items s LEFT JOIN status_boards sb ON sb.id=s.board_id
       JOIN controllers c ON c.id=s.controller_id
       LEFT JOIN users creator ON creator.id=s.created_by
       LEFT JOIN users responsible ON responsible.id=s.responsible_user_id
@@ -1368,7 +1396,7 @@ function createRepository(db, defaultProjectId) {
       points: { total: 0, open: 0, waiting: 0, closed: 0, blocked: 0, reminders_overdue: 0, progress: 0 },
       goals: { total: 0, done: 0, in_progress: 0, overdue: 0, blocked: 0, open: 0, closed: 0, progress: 0 }
     };
-    const statusRowsForScope = scopedTableRows('status_items', controllerIds, 'id,controller_id,controller_group_id,status');
+    const statusRowsForScope = scopedTableRows('status_items', controllerIds, 'id,controller_id,controller_group_id,status,board_id');
     const tasks = taskMetrics(controllerIds);
     const pointRowsForScope = scopedTableRows('open_points', controllerIds, 'id,controller_id,controller_group_id,status,reminder_date');
     const goalRowsForScope = scopedTableRows('goals', controllerIds, 'id,controller_id,controller_group_id,status,due_date');
@@ -1380,6 +1408,11 @@ function createRepository(db, defaultProjectId) {
       in_progress: statusRowsForScope.filter(row => row.status === 'In progress').length,
       blocked: statusRowsForScope.filter(row => ['Blocked', 'NOK / Retest required'].includes(row.status)).length
     };
+    const boardMetrics = boards.list().map(board => {
+      const rows = statusRowsForScope.filter(row => row.board_id === board.id);
+      const done = rows.filter(row => completedStatusValues.has(row.status)).length;
+      return { ...board, total: rows.length, done, progress: rows.length ? Math.round(done * 100 / rows.length) : null };
+    });
     const points = {
       total: pointRowsForScope.length,
       open: pointRowsForScope.filter(row => row.status !== 'Closed').length,
@@ -1394,7 +1427,7 @@ function createRepository(db, defaultProjectId) {
       overdue: goalRowsForScope.filter(row => row.status !== 'Done' && row.due_date && row.due_date < todayValue).length
     };
     const normalize = object => Object.fromEntries(Object.entries(object).map(([key, value]) => [key, Number(value || 0)]));
-    const result = { status: normalize(status), tasks: normalize(tasks), points: normalize(points), goals: normalize(goals) };
+    const result = { status_boards: boardMetrics, status: normalize(status), tasks: normalize(tasks), points: normalize(points), goals: normalize(goals) };
     result.status.open = result.status.total - result.status.done;
     result.status.closed = result.status.done;
     result.tasks.open = result.tasks.total - result.tasks.done;
@@ -1473,7 +1506,7 @@ function createRepository(db, defaultProjectId) {
     ['function_group_subcategories', 'function_group_id IN (SELECT id FROM function_groups WHERE project_id=?)'],
     ['function_group_checks', 'function_group_id IN (SELECT id FROM function_groups WHERE project_id=?)'],
     ['function_group_check_subcategories', 'check_id IN (SELECT id FROM function_group_checks WHERE function_group_id IN (SELECT id FROM function_groups WHERE project_id=?))'],
-    ['status_groups', 'project_id=?'], ['status_subgroups', 'status_group_id IN (SELECT id FROM status_groups WHERE project_id=?)'],
+    ['status_boards', 'project_id=?'], ['status_groups', 'project_id=?'], ['status_subgroups', 'status_group_id IN (SELECT id FROM status_groups WHERE project_id=?)'],
     ['status_columns', 'status_group_id IN (SELECT id FROM status_groups WHERE project_id=?)'], ['status_workflow_states', 'project_id=?'],
     ['status_items', 'project_id=?'], ['status_cell_values', 'status_item_id IN (SELECT id FROM status_items WHERE project_id=?)'], ['status_assignees', 'project_id=?'], ['tasks', 'project_id=?'], ['task_images', 'project_id=?'], ['task_dependencies', 'project_id=?'],
     ['task_checklist', 'task_id IN (SELECT id FROM tasks WHERE project_id=?)'],
@@ -1515,7 +1548,7 @@ function createRepository(db, defaultProjectId) {
   const projectRestoreOrder = [
     'controller_groups', 'controllers', 'categories', 'subcategories', 'task_categories', 'task_subcategories',
     'options', 'settings', 'completion_requirements', 'function_groups', 'function_group_elements', 'function_group_subcategories', 'function_group_checks',
-    'function_group_check_subcategories', 'status_groups', 'status_subgroups', 'status_columns', 'status_workflow_states', 'status_items', 'status_cell_values', 'status_assignees', 'tasks', 'task_images', 'task_dependencies', 'task_checklist', 'task_scope_checklist', 'task_assignees', 'open_points', 'entity_dependencies',
+    'function_group_check_subcategories', 'status_boards', 'status_groups', 'status_subgroups', 'status_columns', 'status_workflow_states', 'status_items', 'status_cell_values', 'status_assignees', 'tasks', 'task_images', 'task_dependencies', 'task_checklist', 'task_scope_checklist', 'task_assignees', 'open_points', 'entity_dependencies',
     'daily_notes', 'daily_note_sections', 'daily_note_section_scopes', 'daily_note_section_links', 'daily_note_section_recipients', 'goals', 'goal_links', 'entity_mentions', 'entity_links', 'entity_requirements', 'entity_edit_locks', 'entity_comments', 'comment_mentions', 'entity_notification_preferences', 'user_communication_preferences', 'notifications', 'audit_log',
     'export_templates', 'project_sequences', 'planner_entries', 'planner_raw_plans', 'planner_raw_users', 'planner_raw_projects', 'planner_raw_entries', 'planner_raw_absences', 'planner_raw_time_adjustments', 'planner_requirements', 'planner_project_requirements', 'planner_holidays', 'planner_absences', 'planner_overlap_reviews', 'planner_time_adjustments', 'planner_day_history', 'planner_information_queue', 'planner_snapshots',
     'announcements', 'announcement_labels', 'announcement_scopes', 'announcement_users', 'announcement_links', 'announcement_label_links', 'announcement_reads', 'announcement_snoozes', 'calendar_annotations', 'calendar_annotation_scopes', 'calendar_item_dates',
@@ -1532,7 +1565,7 @@ function createRepository(db, defaultProjectId) {
       return { ...metadata, image_data_base64: Buffer.from(image_data).toString('base64') };
     });
     return {
-      format: 'plc-commissioning-hub-project-backup', version: 1, schema: 'current',
+      format: 'plc-commissioning-hub-project-backup', version: 2, schema: 'current',
       generated_at: new Date().toISOString(), project,
       users: all(`SELECT u.id,u.username,u.display_name,u.system_role,u.theme,u.active,u.sort_order,u.created_at,pm.role project_role,pm.active project_active,pm.assignable
         FROM users u JOIN project_memberships pm ON pm.user_id=u.id WHERE pm.project_id=? ORDER BY u.id`, projectId),
@@ -1583,7 +1616,7 @@ function createRepository(db, defaultProjectId) {
 
   function restoreProjectBackup(payload) {
     const supportedLegacyBackupVersions = new Set([4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
-    const currentBackup = Number(payload?.version) === 1 && payload?.schema === 'current';
+    const currentBackup = [1, 2].includes(Number(payload?.version)) && payload?.schema === 'current';
     if (!payload || payload.format !== 'plc-commissioning-hub-project-backup' || (!currentBackup && !supportedLegacyBackupVersions.has(Number(payload.version))) || !payload.tables) throw appError('Nieprawidłowy lub nieobsługiwany plik backupu');
     const projectId = activeProjectId();
     const currentProject = one('SELECT * FROM projects WHERE id=?', projectId);
@@ -1595,7 +1628,10 @@ function createRepository(db, defaultProjectId) {
         const spec = projectBackupTables.find(item => item[0] === table);
         db.prepare(`DELETE FROM ${table} WHERE ${spec[1]}`).run(projectId);
       }
-      for (const table of projectRestoreOrder) insertBackupRows(table, payload.tables[table], projectId);
+      for (const table of projectRestoreOrder) {
+        if (table === 'status_boards' && !payload.tables.status_boards?.length) db.prepare("INSERT INTO status_boards(project_id,name) VALUES(?,'Status projektu')").run(projectId);
+        else insertBackupRows(table, payload.tables[table], projectId);
+      }
       for (const membership of Array.isArray(payload.memberships) ? payload.memberships : []) {
         if (!one('SELECT 1 FROM users WHERE id=?', membership.user_id)) continue;
         db.prepare(`INSERT INTO project_memberships(project_id,user_id,role,active,planner_enabled,assignable,can_manage_external_dependencies,created_at) VALUES(?,?,?,?,?,?,?,?)
@@ -3997,7 +4033,7 @@ function createRepository(db, defaultProjectId) {
     };
     const results = [];
     const append = (type, rows, title, detail = row => row.description || '', status = row => row.status || '') => rows.forEach(row => results.push({ type, id: row.id, title: title(row), detail: detail(row), status: status(row), scope: scopeLabel(row), updated_at: row.updated_at || row.created_at || '' }));
-    append('status', all(`SELECT * FROM status_items WHERE project_id=? AND (function_detail LIKE ? COLLATE NOCASE OR current_note LIKE ? COLLATE NOCASE OR station LIKE ? COLLATE NOCASE) ORDER BY updated_at DESC LIMIT 20`, activeProjectId(), like, like, like), row => row.function_detail || 'Punkt statusu', row => row.current_note || row.station);
+    append('status', all(`SELECT s.*,sb.name status_board_name FROM status_items s LEFT JOIN status_boards sb ON sb.id=s.board_id WHERE s.project_id=? AND (function_detail LIKE ? COLLATE NOCASE OR current_note LIKE ? COLLATE NOCASE OR station LIKE ? COLLATE NOCASE OR sb.name LIKE ? COLLATE NOCASE) ORDER BY s.updated_at DESC LIMIT 20`, activeProjectId(), like, like, like, like), row => [row.status_board_name, row.function_detail || 'Punkt statusu'].filter(Boolean).join(' · '), row => row.current_note || row.station);
     append('task', all(`SELECT * FROM tasks WHERE project_id=? AND (title LIKE ? COLLATE NOCASE OR description LIKE ? COLLATE NOCASE) ORDER BY updated_at DESC LIMIT 20`, activeProjectId(), like, like), row => row.title);
     append('point', all(`SELECT * FROM open_points WHERE project_id=? AND (title LIKE ? COLLATE NOCASE OR description LIKE ? COLLATE NOCASE OR next_action LIKE ? COLLATE NOCASE) ORDER BY updated_at DESC LIMIT 20`, activeProjectId(), like, like, like), row => row.title, row => row.description || row.next_action);
     append('goal', all(`SELECT * FROM goals WHERE project_id=? AND (title LIKE ? COLLATE NOCASE OR description LIKE ? COLLATE NOCASE) ORDER BY updated_at DESC LIMIT 20`, activeProjectId(), like, like), row => row.title);
@@ -4132,7 +4168,7 @@ function createRepository(db, defaultProjectId) {
   }
 
   function operationTitle(type, row) {
-    return type === 'status' ? row.function_detail : row.title;
+    return type === 'status' ? [row.status_board_name, row.function_detail].filter(Boolean).join(' · ') : row.title;
   }
 
   function operationScope(row) {
@@ -4335,7 +4371,7 @@ function createRepository(db, defaultProjectId) {
   function operationEntity(type, id, currentUser, hierarchy = null) {
     const projectId = activeProjectId();
     let row = null;
-    if (type === 'status') row = one(`SELECT s.*,c.code controller,responsible.display_name responsible_name
+    if (type === 'status') row = one(`SELECT s.*,(SELECT name FROM status_boards WHERE id=s.board_id) status_board_name,c.code controller,responsible.display_name responsible_name
       FROM status_items s JOIN controllers c ON c.id=s.controller_id LEFT JOIN users responsible ON responsible.id=s.responsible_user_id
       WHERE s.id=? AND s.project_id=?`, asId(id), projectId);
     else if (type === 'task') row = one(`SELECT t.*,c.code controller,owner.display_name owner_name
@@ -4380,7 +4416,7 @@ function createRepository(db, defaultProjectId) {
       idsByType.get(item.entity_type).add(asId(item.entity_id));
     }
     const queries = {
-      status: ids => [`SELECT s.*,c.code controller,responsible.display_name responsible_name FROM status_items s JOIN controllers c ON c.id=s.controller_id LEFT JOIN users responsible ON responsible.id=s.responsible_user_id WHERE s.project_id=? AND s.id IN (${ids.map(() => '?').join(',')})`, ids],
+      status: ids => [`SELECT s.*,(SELECT name FROM status_boards WHERE id=s.board_id) status_board_name,c.code controller,responsible.display_name responsible_name FROM status_items s JOIN controllers c ON c.id=s.controller_id LEFT JOIN users responsible ON responsible.id=s.responsible_user_id WHERE s.project_id=? AND s.id IN (${ids.map(() => '?').join(',')})`, ids],
       task: ids => [`SELECT t.*,c.code controller,owner.display_name owner_name FROM tasks t JOIN controllers c ON c.id=t.controller_id LEFT JOIN users owner ON owner.id=t.owner_user_id WHERE t.project_id=? AND t.id IN (${ids.map(() => '?').join(',')})`, ids],
       point: ids => [`SELECT p.*,c.code controller,owner.display_name owner_name FROM open_points p JOIN controllers c ON c.id=p.controller_id LEFT JOIN users owner ON owner.id=p.owner_user_id WHERE p.project_id=? AND p.id IN (${ids.map(() => '?').join(',')})`, ids],
       goal: ids => [`SELECT g.*,c.code controller FROM goals g LEFT JOIN controllers c ON c.id=g.controller_id WHERE g.project_id=? AND g.id IN (${ids.map(() => '?').join(',')})`, ids]
@@ -4522,7 +4558,7 @@ function createRepository(db, defaultProjectId) {
       statusValues.get(cell.status_item_id)[cell.column_id] = cell.value;
     });
     const groups = {
-      status: all(`SELECT s.*,c.code controller,responsible.display_name responsible_name,sg.name status_group_name,ssg.name status_subgroup_name,
+      status: all(`SELECT s.*,(SELECT name FROM status_boards WHERE id=s.board_id) status_board_name,c.code controller,responsible.display_name responsible_name,sg.name status_group_name,ssg.name status_subgroup_name,
         (SELECT GROUP_CONCAT(u.display_name, ', ') FROM status_assignees sa JOIN users u ON u.id=sa.user_id WHERE sa.project_id=s.project_id AND sa.status_id=s.id) owner_name
         FROM status_items s JOIN controllers c ON c.id=s.controller_id LEFT JOIN users responsible ON responsible.id=s.responsible_user_id
         LEFT JOIN status_groups sg ON sg.id=s.status_group_id LEFT JOIN status_subgroups ssg ON ssg.id=s.status_subgroup_id
@@ -5219,6 +5255,7 @@ function createRepository(db, defaultProjectId) {
         const projectId = insertRecord('projects', { ...values, sort_order: nextOrder });
         seedConfiguration(db, projectId);
         ensureStatusWorkflowStates(db, projectId);
+        db.prepare("INSERT INTO status_boards(project_id,name) VALUES(?,'Status projektu')").run(projectId);
         const statusGroupId = Number(db.prepare("INSERT INTO status_groups(project_id,name,sort_order) VALUES(?,'Ogólne',0)").run(projectId).lastInsertRowid);
         db.prepare("INSERT INTO status_columns(status_group_id,name,field_type,include_in_progress,sort_order) VALUES(?,'Status','status',1,0)").run(statusGroupId);
         syncProjectMemberships(db);
@@ -5621,10 +5658,13 @@ function createRepository(db, defaultProjectId) {
     },
 
     saveStatusGroup(id, input) {
+      const previousBoard = id ? one('SELECT board_id FROM status_groups WHERE id=? AND project_id=?', id, activeProjectId())?.board_id : null;
+      const boardId = boards.get(input.board_id ?? previousBoard, true).id;
+      if (previousBoard && previousBoard !== boardId) throw appError('Grupy nie można przenieść między tablicami; skopiuj jej układ');
       const name = clean(input.name);
       const description = clean(input.description);
       if (!name) throw appError('Nazwa grupy statusu jest wymagana');
-      const duplicate = one('SELECT id FROM status_groups WHERE project_id=? AND name=? COLLATE NOCASE AND id!=?', activeProjectId(), name, asId(id) || 0);
+      const duplicate = one('SELECT id FROM status_groups WHERE project_id=? AND board_id=? AND name=? COLLATE NOCASE AND id!=?', activeProjectId(), boardId, name, asId(id) || 0);
       if (duplicate) throw appError('Grupa o tej nazwie już istnieje', 409);
       if (id) {
         const previous = one('SELECT * FROM status_groups WHERE id=? AND project_id=?', id, activeProjectId());
@@ -5638,12 +5678,12 @@ function createRepository(db, defaultProjectId) {
         db.prepare('UPDATE status_items SET category=?,updated_at=strftime(\'%Y-%m-%d %H:%M:%f\',\'now\') WHERE project_id=? AND status_group_id=?').run(name, activeProjectId(), id);
       } else {
         const sortOrder = one('SELECT COALESCE(MAX(sort_order),-1)+1 value FROM status_groups WHERE project_id=?', activeProjectId()).value;
-        id = insertRecord('status_groups', { project_id: activeProjectId(), name, description, sort_order: sortOrder, active: 1 });
+        id = insertRecord('status_groups', { project_id: activeProjectId(), board_id: boardId, name, description, sort_order: sortOrder, active: 1 });
         const inheritance = parseStatusInheritance(input.inheritance_source, id);
         assertStatusInheritanceAcyclic(`group:${id}`, inheritance);
         db.prepare('UPDATE status_groups SET inherit_from_group_id=?,inherit_from_subgroup_id=? WHERE id=?').run(inheritance.inherit_from_group_id, inheritance.inherit_from_subgroup_id, id);
       }
-      refreshAllStatusCells();
+      refreshAllStatusCells(null, boardId);
       return one('SELECT * FROM status_groups WHERE id=?', id);
     },
     importStatusLayout(input) { return importStatusLayout(input); },
@@ -5652,11 +5692,13 @@ function createRepository(db, defaultProjectId) {
       const sourceSubgroupId = asId(input.source_subgroup_id);
       const mode = clean(input.mode) || 'selected';
       const source = statusMatrixScope(sourceGroupId, sourceSubgroupId);
+      boards.get(source.group.board_id, true);
+      let affectedBoard = source.group.board_id;
       const sourceColumns = statusColumnLayout(source.group.id, source.subgroup?.id || null).columns;
       const uniqueGroupName = requested => {
         const base = clean(requested) || `${source.group.name} — kopia`;
         let candidate = base; let suffix = 2;
-        while (one('SELECT 1 FROM status_groups WHERE project_id=? AND name=? COLLATE NOCASE', activeProjectId(), candidate)) candidate = `${base} (${suffix++})`;
+        while (one('SELECT 1 FROM status_groups WHERE project_id=? AND board_id=? AND name=? COLLATE NOCASE', activeProjectId(), source.group.board_id, candidate)) candidate = `${base} (${suffix++})`;
         return candidate;
       };
       const copyColumns = (columns, targetGroupId, targetSubgroupId = null) => {
@@ -5679,7 +5721,7 @@ function createRepository(db, defaultProjectId) {
           })).filter(item => item.columns.length);
           if (!direct.length && !subgroupCopies.length) throw appError('Wybierz co najmniej jeden element układu do skopiowania');
           const order = Number(one('SELECT COALESCE(MAX(sort_order),-1)+1 value FROM status_groups WHERE project_id=?', activeProjectId())?.value || 0);
-          const newGroupId = insertRecord('status_groups', { project_id: activeProjectId(), name: uniqueGroupName(input.new_group_name), description: source.group.description || '', sort_order: order, active: 1 });
+          const newGroupId = insertRecord('status_groups', { project_id: activeProjectId(), board_id: source.group.board_id, name: uniqueGroupName(input.new_group_name), description: source.group.description || '', sort_order: order, active: 1 });
           copyColumns(direct, newGroupId, null);
           subgroupCopies.forEach(({ subgroup, columns }, index) => {
             const newSubgroupId = insertRecord('status_subgroups', { status_group_id: newGroupId, name: subgroup.name, description: subgroup.description || '', sort_order: index, active: 1 });
@@ -5687,7 +5729,7 @@ function createRepository(db, defaultProjectId) {
           });
         } else if (mode === 'whole_group') {
           const order = Number(one('SELECT COALESCE(MAX(sort_order),-1)+1 value FROM status_groups WHERE project_id=?', activeProjectId())?.value || 0);
-          const newGroupId = insertRecord('status_groups', { project_id: activeProjectId(), name: uniqueGroupName(input.new_group_name), description: source.group.description || '', sort_order: order, active: 1 });
+          const newGroupId = insertRecord('status_groups', { project_id: activeProjectId(), board_id: source.group.board_id, name: uniqueGroupName(input.new_group_name), description: source.group.description || '', sort_order: order, active: 1 });
           const direct = statusColumnLayout(source.group.id).columns;
           copyColumns(direct, newGroupId, null);
           const subgroups = all('SELECT * FROM status_subgroups WHERE status_group_id=? AND active=1 ORDER BY sort_order,id', source.group.id);
@@ -5697,6 +5739,7 @@ function createRepository(db, defaultProjectId) {
           }
         } else {
           const target = statusMatrixScope(input.target_group_id, input.target_subgroup_id);
+          affectedBoard = target.group.board_id;
           const selected = new Set((Array.isArray(input.column_ids) ? input.column_ids : []).map(Number));
           const columns = sourceColumns.filter(column => mode === 'all' || mode === 'basic' && column.column_role === 'basic' || mode === 'subpoints' && column.column_role === 'subpoint' || mode === 'selected' && selected.has(Number(column.id)));
           if (!columns.length) throw appError('Wybierz co najmniej jeden element układu do skopiowania');
@@ -5704,15 +5747,16 @@ function createRepository(db, defaultProjectId) {
         }
         db.exec('COMMIT');
       } catch (error) { db.exec('ROLLBACK'); throw error; }
-      refreshAllStatusCells();
+      refreshAllStatusCells(null, affectedBoard);
       return { copied: true };
     },
     deleteStatusGroup(id) {
       const group = one('SELECT * FROM status_groups WHERE id=? AND project_id=?', asId(id), activeProjectId());
       if (!group) throw appError('Nie znaleziono grupy statusu', 404);
+      boards.get(group.board_id, true);
       db.prepare('UPDATE status_items SET status_group_id=NULL,status_subgroup_id=NULL WHERE project_id=? AND status_group_id=?').run(activeProjectId(), group.id);
       db.prepare('DELETE FROM status_groups WHERE id=?').run(group.id);
-      refreshAllStatusCells();
+      refreshAllStatusCells(null, group.board_id);
     },
     saveStatusSubgroup(groupId, id, input) {
       const { group } = statusMatrixScope(groupId);
@@ -5738,7 +5782,7 @@ function createRepository(db, defaultProjectId) {
         assertStatusInheritanceAcyclic(`subgroup:${id}`, inheritance);
         db.prepare('UPDATE status_subgroups SET inherit_from_group_id=?,inherit_from_subgroup_id=? WHERE id=?').run(inheritance.inherit_from_group_id, inheritance.inherit_from_subgroup_id, id);
       }
-      refreshAllStatusCells();
+      refreshAllStatusCells(null, group.board_id);
       return one('SELECT * FROM status_subgroups WHERE id=?', id);
     },
     deleteStatusSubgroup(groupId, id) {
@@ -5749,7 +5793,7 @@ function createRepository(db, defaultProjectId) {
       db.prepare('UPDATE status_items SET status_subgroup_id=NULL WHERE project_id=? AND status_group_id=? AND status_subgroup_id=?').run(activeProjectId(), group.id, subgroup.id);
       for (const item of affected) ensureStatusCells(item.id, group.id, null, item.status);
       db.prepare('DELETE FROM status_subgroups WHERE id=?').run(subgroup.id);
-      refreshAllStatusCells();
+      refreshAllStatusCells(null, group.board_id);
     },
     saveStatusColumn(groupId, subgroupId, id, input) {
       const { group, subgroup } = statusMatrixScope(groupId, subgroupId);
@@ -5789,7 +5833,7 @@ function createRepository(db, defaultProjectId) {
       }
       if (fieldType === 'status' || previous?.field_type === 'status') for (const item of scopedItems) db.prepare('UPDATE status_items SET status=?,updated_at=strftime(\'%Y-%m-%d %H:%M:%f\',\'now\') WHERE id=?').run(aggregateMatrixStatus(item.id, item.status), item.id);
       if (columnRole === 'basic' || previous?.column_role === 'basic') for (const item of scopedItems) syncStatusIdentity(item.id);
-      refreshAllStatusCells();
+      refreshAllStatusCells(null, group.board_id);
       return one('SELECT * FROM status_columns WHERE id=?', id);
     },
     deleteStatusColumn(groupId, subgroupId, id) {
@@ -5801,7 +5845,7 @@ function createRepository(db, defaultProjectId) {
         ((status_subgroup_id IS NULL AND ? IS NULL) OR status_subgroup_id=?)`, activeProjectId(), group.id, subgroup?.id || null, subgroup?.id || null);
       db.prepare('DELETE FROM status_columns WHERE id=?').run(column.id);
       for (const item of items) db.prepare('UPDATE status_items SET status=?,updated_at=strftime(\'%Y-%m-%d %H:%M:%f\',\'now\') WHERE id=?').run(aggregateMatrixStatus(item.id, item.status), item.id);
-      refreshAllStatusCells();
+      refreshAllStatusCells(null, group.board_id);
     },
     config() {
       ensureStatusWorkflowStates(db, activeProjectId());
@@ -5821,6 +5865,7 @@ function createRepository(db, defaultProjectId) {
               subcategory_ids: all('SELECT subcategory_id FROM function_group_check_subcategories WHERE check_id=? ORDER BY subcategory_id', check.id).map(row => row.subcategory_id)
             }))
           })),
+        status_boards: boards.list(),
         status_groups: statusStructureRows(),
         status_workflow_states: all('SELECT * FROM status_workflow_states WHERE project_id=? ORDER BY sort_order,id', activeProjectId()),
         options: all('SELECT * FROM options WHERE project_id=? AND active=1 ORDER BY kind,sort_order,value', activeProjectId()),
@@ -6130,10 +6175,11 @@ function createRepository(db, defaultProjectId) {
         ...controllers.map(controller => ({ scope: controller.code, id: controller.id, type: 'controller', parent_scope: controller.group_id ? `group:${controller.group_id}` : 'all', label: controller.display_name, path_label: controller.hierarchy_label, depth: (controller.group_depth || 0) + 1, metrics: controller.metrics, trends: controller.trends }))
       ];
       const statusBreakdownMap = new Map();
-      for (const row of ids.length ? scopedTableRows('status_items', ids, 'controller_id,controller_group_id,category,subcategory,status') : []) {
+      const boardNames = new Map(boards.list().map(board => [board.id, board.name]));
+      for (const row of ids.length ? scopedTableRows('status_items', ids, 'controller_id,controller_group_id,category,subcategory,status,board_id') : []) {
         const scopeKey = row.controller_group_id ? `group:${row.controller_group_id}` : `controller:${row.controller_id}`;
-        const key = `${scopeKey}\u0000${row.category}\u0000${row.subcategory}`;
-        const aggregate = statusBreakdownMap.get(key) || { controller_id: row.controller_id, controller_group_id: row.controller_group_id, category: row.category, subcategory: row.subcategory, total: 0, done: 0 };
+        const key = `${scopeKey}\u0000${row.board_id}\u0000${row.category}\u0000${row.subcategory}`;
+        const aggregate = statusBreakdownMap.get(key) || { controller_id: row.controller_id, controller_group_id: row.controller_group_id, category: `${boardNames.get(row.board_id) || ''} · ${row.category}`, subcategory: row.subcategory, total: 0, done: 0 };
         aggregate.total += 1;
         if (row.status === 'Done') aggregate.done += 1;
         statusBreakdownMap.set(key, aggregate);
@@ -6158,12 +6204,18 @@ function createRepository(db, defaultProjectId) {
       };
     },
 
-    status(code, currentUser) { return statusRows(code, currentUser); },
+    statusBoards() { return boards.list(); },
+    exportStatusBoards() { return { format: 'plc-status-boards', version: 1, boards: boards.list().map(board => ({ name: board.name, description: board.description, ...boards.layout(board.id) })) }; },
+    importStatusBoards(input, user) { return boards.importBoards(input, user); },
+    saveStatusBoard(id, input, user) { return boards.save(id, input, user); },
+    status(code, currentUser, boardId = null) { const selected = boardId == null ? null : boards.get(boardId).id; return statusRows(code, currentUser).filter(row => selected == null || row.board_id === selected); },
     saveStatusCell(statusId, columnId, input, currentUser) {
       const before = baseSnapshot('status', asId(statusId));
       if (!before) throw appError('Nie znaleziono punktu statusu', 404);
       assertEntityEditable('status', statusId, currentUser);
       assertFresh('status', statusId, input.updated_at);
+      const statusBoard = one('SELECT board_id FROM status_items WHERE id=? AND project_id=?', statusId, activeProjectId());
+      if (statusBoard) boards.get(statusBoard.board_id, true);
       const column = one(`SELECT sc.* FROM status_columns sc JOIN status_groups sg ON sg.id=sc.status_group_id
         WHERE sc.id=? AND sg.project_id=? AND sc.active=1`, asId(columnId), activeProjectId());
       const applicableColumnIds = new Set(applicableStatusColumns(before.status_group_id, before.status_subgroup_id).map(item => Number(item.id)));
@@ -6244,8 +6296,11 @@ function createRepository(db, defaultProjectId) {
         WHERE c.project_id=? AND c.name=? COLLATE NOCASE AND s.name=? COLLATE NOCASE`, activeProjectId(), clean(input.category), clean(input.subcategory))?.default_function : '';
       let matrixGroupId = Object.hasOwn(input, 'status_group_id') ? asId(input.status_group_id) : asId(before?.status_group_id);
       let matrixSubgroupId = Object.hasOwn(input, 'status_subgroup_id') ? asId(input.status_subgroup_id) : asId(before?.status_subgroup_id);
-      if (!matrixGroupId && !id) matrixGroupId = asId(one('SELECT id FROM status_groups WHERE project_id=? AND name=? COLLATE NOCASE AND active=1', activeProjectId(), clean(input.category) || 'General')?.id);
+      const boardId = boards.get(input.board_id ?? before?.board_id ?? (matrixGroupId ? one('SELECT board_id FROM status_groups WHERE id=? AND project_id=?', matrixGroupId, activeProjectId())?.board_id : null), true).id;
+      if (before && before.board_id !== boardId) throw appError('Punktu nie można przenieść do innej tablicy; utwórz kopię');
+      if (!matrixGroupId && !id) matrixGroupId = asId(one('SELECT id FROM status_groups WHERE project_id=? AND board_id=? AND name=? COLLATE NOCASE AND active=1', activeProjectId(), boardId, clean(input.category) || 'General')?.id);
       const matrixScope = matrixGroupId ? statusMatrixScope(matrixGroupId, matrixSubgroupId) : null;
+      if (matrixScope && matrixScope.group.board_id !== boardId) throw appError('Grupa nie należy do wybranej tablicy');
       if (!matrixGroupId) matrixSubgroupId = null;
       const requestedStatus = normalizeStatusWorkflow(input.status) || 'Never checked';
       const allowedStatuses = statusWorkflowValueSet();
@@ -6278,6 +6333,7 @@ function createRepository(db, defaultProjectId) {
         function_group_id: selectedGroup?.id || null,
         function_group_element_id: elementId,
         function_group_subcategory_id: groupSubcategoryId,
+        board_id: boardId,
         status_group_id: matrixGroupId,
         status_subgroup_id: matrixSubgroupId,
         station: scopeGroup?.path_label || selectedGroup?.name || clean(input.station), function_detail: defaultFunction || clean(input.function_detail) || before?.function_detail || matrixScope?.subgroup?.name || matrixScope?.group?.name || 'Element statusu',
@@ -6371,6 +6427,7 @@ function createRepository(db, defaultProjectId) {
     deleteStatus(id, currentUser) {
       if (!['system_admin', 'project_admin', 'moderator'].includes(currentUser.role)) throw appError('Nie możesz usunąć tego punktu statusu', 403);
       const before = baseSnapshot('status', id); if (!before) throw appError('Nie znaleziono punktu statusu', 404);
+      boards.get(before.board_id, true);
       notifyManagerDeletion('status', before, currentUser);
       removeWithAudit('status', id, currentUser);
     },

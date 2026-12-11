@@ -1594,6 +1594,8 @@ test('konfigurator importuje grupy statusu z tekstu z tabulatorami', async ({ pa
   expect(jsonLayout.groups[0].columns.find(column => column.name === 'MAC Address')).toMatchObject({ column_role: 'subpoint', field_type: 'text' });
   await page.locator('#status-layout-import').setInputFiles({ name: 'uklad.json', mimeType: 'application/json', buffer: Buffer.from(jsonText) });
   await page.locator('#action-submit').click();
+  await expect(page.locator('#action-fields [name="mode"]')).toBeVisible();
+  await page.locator('#action-submit').click();
   await expect(page.locator('#action-dialog')).not.toBeVisible();
   const jsonTypes = await page.evaluate(async name => {
     const config = await fetch('/api/config').then(response => response.json());
@@ -1602,6 +1604,67 @@ test('konfigurator importuje grupy statusu z tekstu z tabulatorami', async ({ pa
   }, groupName);
   expect(jsonTypes).toEqual(['text', 'text']);
   await expectViewportContained(page);
+});
+
+test('Status ma niezależne tablice, formularze i odnośniki oraz archiwizację', async ({ page }, testInfo) => {
+  const suffix = `${testInfo.project.name}-${Date.now()}`;
+  const setup = await page.evaluate(async suffix => {
+    const request = async (path, body) => {
+      const response = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {});
+      const result = await response.json(); if (!response.ok) throw new Error(result.error); return result;
+    };
+    const board = (await request('/api/status-boards'))[0];
+    const group = await request('/api/status-groups', { name: `Hardware ${suffix}`, board_id: board.id });
+    const column = await request(`/api/status-groups/${group.id}/columns`, { name: 'Device Name', column_role: 'basic', field_type: 'text' });
+    const plc = (await request('/api/controllers'))[0];
+    const point = await request('/api/status', { status_group_id: group.id, hierarchy_target: `controller:${plc.code}`, matrix_values: { [column.id]: `SOURCE-${suffix}` } });
+    return { board, group, column, point };
+  }, suffix);
+  await page.reload(); await openView(page, 'status');
+  await page.locator('#content [data-status-board-new]').click();
+  await page.locator('#action-fields [name="name"]').fill(`Offline ${suffix}`);
+  await page.locator('#action-fields [name="source_board_id"]').selectOption(String(setup.board.id));
+  await expect(page.locator('#action-fields [name="copy_points"]')).not.toBeChecked();
+  await page.locator('#action-submit').click();
+  const tab = page.locator('#content [data-status-board]', { hasText: `Offline ${suffix}` });
+  await expect(tab).toHaveAttribute('aria-pressed', 'true');
+  const activeTabVisible = await tab.evaluate(button => {
+    const box = button.getBoundingClientRect(); const parent = button.parentElement.getBoundingClientRect();
+    return box.left >= parent.left - 1 && box.right <= parent.right + 1;
+  });
+  expect(activeTabVisible).toBe(true);
+  const boardId = Number(await tab.getAttribute('data-status-board'));
+  await expect(page.locator(`#status-matrix-content tr[data-id="${setup.point.id}"]`)).toHaveCount(0);
+  await page.locator('#content [data-module-primary-action]').click();
+  await expect(page.locator('#form-status-board')).toHaveValue(String(boardId));
+  const groups = await page.locator('#form-status-group option[value]:not([value=""])').evaluateAll(options => options.map(option => Number(option.value)));
+  expect(groups).not.toContain(setup.group.id);
+  await page.locator('#close').click();
+  await page.locator('#bulk-status-open').click();
+  const ownGroup = await page.evaluate(async ({ id, name }) => (await fetch('/api/config').then(r => r.json())).status_groups.find(group => group.board_id === id && group.name === name), { id: boardId, name: setup.group.name });
+  await page.locator('#bulk-status-matrix-group').selectOption(String(ownGroup.id));
+  await page.locator('#bulk-status-names').fill(`OFFLINE-${suffix}`);
+  await page.locator('#bulk-status-form').getByRole('button', { name: 'Utwórz punkty' }).click();
+  await expect(page.locator('#status-matrix-content')).toContainText(`OFFLINE-${suffix}`);
+  await page.screenshot({ path: testInfo.outputPath('status-boards.png') });
+  await page.locator('#global-search').fill(`SOURCE-${suffix}`);
+  await page.locator('[data-global-result]').first().click();
+  await expect(page.locator('#modal-subtitle')).toContainText(setup.board.name);
+  await page.locator('#close').click();
+  await expect(tab).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#title')).toHaveText('Status');
+  await openView(page, 'settings');
+  await page.locator('[data-config-panel="status_matrix"]').click();
+  await page.locator('#config-full-content [data-status-board-edit]').click();
+  await page.locator('#action-fields [name="active"]').uncheck();
+  await page.locator('#action-submit').click();
+  await expect(page.locator('.status-board-notice')).toContainText('zarchiwizowana');
+  await page.locator('#config-full-content [data-status-board-edit]').click();
+  await page.locator('#action-fields [name="active"]').check();
+  await page.locator('#action-submit').click();
+  await expect(page.locator('.status-board-notice')).toHaveCount(0);
+  await expectViewportContained(page);
+  await page.locator('#config-full-close').click();
 });
 
 test('Status ukrywa puste sekcje i grupuje wybór kolumn bez zamykania listy', async ({ page }, testInfo) => {
