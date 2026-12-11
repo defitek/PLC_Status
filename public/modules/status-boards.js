@@ -14,11 +14,11 @@ export function createStatusBoardUI({ state, $, $$, escapeHtml: esc, api, uiForm
     if (state.configPanel === 'status_matrix') refreshConfigPanel();
     else renderStatus();
   }
-  function tabs(config = false, inline = false) {
+  function tabs(inline = false) {
     const selected = current();
     if (!selected) return '';
     const manager = ['system_admin', 'project_admin', 'moderator'].includes(state.me.role);
-    return `<div class="${inline ? 'status-board-inline' : 'status-board-bar'}"><div class="status-board-tabs" role="group" aria-label="Tablice statusu">${all().filter(board => config || board.active).map(board => `<button type="button" class="secondary ${board.id === selected.id ? 'active-toggle' : ''}" data-status-board="${board.id}" aria-pressed="${board.id === selected.id}">${esc(board.name)}${board.active ? '' : ' · Nieaktywna'}</button>`).join('')}</div>${manager ? `<div class="status-board-actions"><button class="mini" type="button" data-status-board-new>+ Tablica</button>${config ? '<button class="mini" type="button" data-status-board-order>Kolejność tablic</button><button class="mini" type="button" data-status-board-edit>Edytuj tablicę</button><button class="mini" type="button" data-status-board-active>' + (selected.active ? 'Deaktywuj tablicę' : 'Aktywuj tablicę') + '</button><button class="mini" type="button" data-status-boards-export>Eksportuj zestaw JSON</button>' : ''}</div>` : ''}</div>${!selected.active ? '<p class="status-board-notice">Tablica nieaktywna · ukryta w bieżącym projekcie. Aktywuj ją, aby przywrócić punkty z ich dotychczasową zawartością.</p>' : ''}`;
+    return `<div class="${inline ? 'status-board-inline' : 'status-board-bar'}"><div class="status-board-tabs" role="group" aria-label="Tablice statusu">${all().filter(board => board.active).map(board => `<button type="button" class="secondary ${board.id === selected.id ? 'active-toggle' : ''}" data-status-board="${board.id}" aria-pressed="${board.id === selected.id}">${esc(board.name)}</button>`).join('')}</div>${manager ? '<div class="status-board-actions"><button class="mini" type="button" data-status-board-new>+ Tablica</button></div>' : ''}</div>`;
   }
   async function edit(id = null) {
     const board = id ? all().find(item => item.id === Number(id)) : null;
@@ -70,6 +70,7 @@ export function createStatusBoardUI({ state, $, $$, escapeHtml: esc, api, uiForm
       if (tabBox.left < viewport.left) tabs.scrollLeft -= viewport.left - tabBox.left;
       else if (tabBox.right > viewport.right) tabs.scrollLeft += tabBox.right - viewport.right;
     });
+    $$('[data-status-board-select]').forEach(input => input.onchange = event => { event.stopPropagation(); select(input.value); });
     $$('[data-status-board]').forEach(button => button.onclick = () => select(button.dataset.statusBoard));
     $$('[data-status-board-new]').forEach(button => button.onclick = () => edit());
     $$('[data-status-board-edit]').forEach(button => button.onclick = () => edit(current().id));

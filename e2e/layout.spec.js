@@ -27,6 +27,20 @@ async function openView(page, view) {
   if (await dailySummary.isVisible().catch(() => false)) await page.locator('#daily-summary-close').click();
 }
 
+async function selectStatusConfigScope(page, groupId, subgroupId = 0) {
+  const mobile = page.locator('[data-sc-mobile-nav]');
+  if (await mobile.isVisible() && await mobile.getAttribute('aria-expanded') !== 'true') await mobile.click();
+  if (subgroupId) {
+    const toggle = page.locator(`[data-sc-expand="${groupId}"]`);
+    if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
+    await page.locator(`[data-sc-scope="${groupId}:${subgroupId}"]`).click();
+  } else await page.locator(`.sc-group-name[data-sc-scope="${groupId}:0"]`).click();
+}
+async function openStatusBoardOptions(page) {
+  const details = page.locator('.sc-board-tools > .sc-menu');
+  if (await details.getAttribute('open') === null) await details.locator(':scope > summary').click();
+}
+
 async function expectViewportContained(page) {
   const overflow = await page.evaluate(() => ({
     body: document.documentElement.scrollWidth - document.documentElement.clientWidth,
@@ -1500,10 +1514,11 @@ test('kopiowanie grup statusu ma uporządkowany zakres i zwijany konfigurator', 
   await page.reload();
   await openView(page, 'settings');
   await page.locator('[data-config-panel="status_matrix"]').click();
-  await expect(page.locator('.status-config-group-toggle[aria-expanded="true"]')).toHaveCount(0);
+  await expect(page.locator('.sc-tree-toggle[aria-expanded="true"]')).toHaveCount(0);
   await expect(page.locator('#config-full-dialog')).toBeVisible();
-  const sourceCard = page.locator(`.status-config-group[data-status-config-group="${configured.groupId}"]`);
-  await sourceCard.locator('.copy-status-layout').click();
+  await selectStatusConfigScope(page, configured.groupId);
+  await page.locator('.sc-detail-heading > .sc-menu > summary').click();
+  await page.locator('.copy-status-layout').click();
   await expect(page.locator('#action-fields .field > span')).toHaveText(['Nazwa nowej grupy', 'Grupa źródłowa', 'Zakres kopiowania']);
   await expect(page.locator('#action-fields [name="source_group_id"]')).toHaveValue(String(configured.groupId));
   await expect(page.locator('#action-fields [name="element_refs"]:checked')).toHaveCount(2);
@@ -1513,11 +1528,13 @@ test('kopiowanie grup statusu ma uporządkowany zakres i zwijany konfigurator', 
   await page.locator('#action-fields [name="new_group_name"]').fill(configured.copyName);
   await page.locator('#action-submit').click();
   await expect(page.locator('#action-dialog')).not.toBeVisible();
-  await expect(page.locator('.status-config-group', { hasText: configured.copyName })).toBeVisible();
-  await sourceCard.locator('.status-config-group-toggle').click();
-  await expect(sourceCard.locator('.status-config-group-body')).toBeVisible();
-  await sourceCard.locator('.status-config-group-toggle').click();
-  await expect(sourceCard.locator('.status-config-group-body')).toBeHidden();
+  await selectStatusConfigScope(page, configured.groupId);
+  const mobileNav = page.locator('[data-sc-mobile-nav]');
+  if (await mobileNav.isVisible()) await mobileNav.click();
+  await expect(page.locator('.sc-group-name', { hasText: configured.copyName })).toBeVisible();
+  const expand = page.locator(`[data-sc-expand="${configured.groupId}"]`);
+  await expand.click(); await expect(expand).toHaveAttribute('aria-expanded', 'true');
+  await expand.click(); await expect(expand).toHaveAttribute('aria-expanded', 'false');
   await expectViewportContained(page);
 });
 
@@ -1541,17 +1558,10 @@ test('punkty domyślne mają zakres hierarchii, podgląd bez duplikatów i osobn
   }, `${testInfo.project.name}-${Date.now()}`);
   await page.reload(); await openView(page, 'settings');
   await page.locator('[data-config-panel="status_matrix"]').click();
-  const card = page.locator(`[data-status-config-group="${configured.group.id}"]`);
-  await expect(card.locator('.status-config-group-body')).toBeHidden();
-  await expect(card.locator('.status-config-order')).toContainText('Kolejność');
-  const headerCenters = await card.locator(':scope > header button').evaluateAll(buttons => buttons.map(button => { const bounds = button.getBoundingClientRect(); return bounds.top + bounds.height / 2; }));
-  expect(Math.max(...headerCenters) - Math.min(...headerCenters)).toBeLessThanOrEqual(1);
-  await card.locator('.status-config-group-toggle').click();
-  await expect(card.locator('.status-config-group-toggle')).toContainText(configured.group.name);
-  await card.locator('[data-status-config-view="defaults"]').click();
-  await expect(card.locator('[data-status-layout-panel]')).toBeHidden();
-  await card.locator('[data-status-default-editor]').first().click();
-  await expect(page.locator('#action-submit')).toBeDisabled();
+  await selectStatusConfigScope(page, configured.group.id);
+  await page.locator('[data-sc-tab="defaults"]').click();
+  await expect(page.locator('#action-dialog')).not.toBeVisible();
+  await expect(page.locator('[data-default-save]')).toBeDisabled();
   await page.locator('[data-default-add]').click();
   await page.locator(`[data-default-value="${configured.name.id}"]`).fill('Silnik M1');
   await page.locator(`[data-default-value="${configured.note.id}"]`).fill('Sprawdź zasilanie');
@@ -1562,27 +1572,41 @@ test('punkty domyślne mają zakres hierarchii, podgląd bez duplikatów i osobn
   await page.locator('.status-default-targets summary').click();
   await page.locator('[data-default-preview]').click();
   await expect(page.locator('[data-default-counts]')).toContainText('Nowe: 1');
-  await expect(page.locator('#action-submit')).toBeEnabled();
-  expect(await page.locator('#action-fields').evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(2);
+  await expect(page.locator('[data-default-save]')).toBeEnabled();
+  expect(await page.locator('.sc-detail-content').evaluate(element => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(2);
   const addBounds = await page.locator('[data-default-add]').boundingBox();
   expect(addBounds.x + addBounds.width).toBeLessThanOrEqual(testInfo.project.use.viewport.width);
   await expectViewportContained(page);
   await page.screenshot({ path: `/tmp/status-defaults-${testInfo.project.name}.png` });
-  await page.locator('#action-submit').click();
+  await page.route('**/api/status-defaults/apply', route => route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: 'Test konfliktu konfiguracji' }) }), { times: 1 });
+  await page.locator('[data-default-save]').click();
+  await expect(page.locator('[data-default-counts]')).toContainText('Test konfliktu konfiguracji');
+  await expect(page.locator(`[data-default-value="${configured.name.id}"]`)).toHaveValue('Silnik M1');
   await expect(page.locator('#action-dialog')).not.toBeVisible();
-  await expect(card.locator('[data-status-config-view="defaults"]')).toContainText('1');
-  await card.locator('[data-status-default-editor]').first().click();
+  await expect(page.locator('[data-default-save]')).toBeDisabled();
+  await page.locator('[data-default-preview]').click();
+  await expect(page.locator('[data-default-save]')).toBeEnabled();
+  await page.locator('[data-default-save]').click();
+  await expect(page.locator('[data-sc-tab="defaults"]')).toContainText('1');
   await page.locator('[data-default-preview]').click();
   await expect(page.locator('[data-default-counts]')).toContainText('Nowe: 0 · istniejące bez zmian: 1');
   const saved = await page.evaluate(async groupId => (await fetch('/api/status?controller=all').then(response => response.json())).filter(point => point.status_group_id === groupId), configured.group.id);
   expect(saved).toHaveLength(1);
   expect(saved[0].controller_id).toBe(configured.plcs[0].id);
   expect(saved[0].matrix_values[configured.note.id]).toBe('Sprawdź zasilanie');
-  await page.locator('#action-cancel').click();
-  await card.locator('[data-status-default-editor]').nth(1).click();
-  await expect(page.locator('#action-title')).toContainText('Napędy');
+  await page.locator(`[data-default-value="${configured.name.id}"]`).fill('Niezapisany szkic');
+  await selectStatusConfigScope(page, configured.group.id, configured.subgroup.id);
+  await expect(page.locator('.sc-detail-heading h3')).toHaveText('Napędy');
   await expect(page.locator('[data-default-rows] tr')).toHaveCount(0);
+  await selectStatusConfigScope(page, configured.group.id);
+  await expect(page.locator(`[data-default-value="${configured.name.id}"]`)).toHaveValue('Niezapisany szkic');
+  await page.locator('#config-full-close').click();
+  await expect(page.locator('#action-title')).toContainText('Odrzuć niezapisane');
   await page.locator('#action-cancel').click();
+  await expect(page.locator('#config-full-dialog')).toBeVisible();
+  await page.locator('[data-default-cancel]').click();
+  await expect(page.locator(`[data-default-value="${configured.name.id}"]`)).toHaveValue('Silnik M1');
+  await openStatusBoardOptions(page);
   await page.locator('#status-layout-export').click();
   await page.locator('[data-ui-tree-all]').uncheck();
   await page.locator('.ui-tree-branch').filter({ hasText: configured.group.name }).locator('[data-ui-tree-group]').check();
@@ -1596,11 +1620,94 @@ test('punkty domyślne mają zakres hierarchii, podgląd bez duplikatów i osobn
   await expectViewportContained(page);
 });
 
+test('konfigurator statusu rozdziela zakresy, edycję i kolejność oraz pokazuje dziedziczenie', async ({ page }, testInfo) => {
+  const setup = await page.evaluate(async suffix => {
+    const request = async (path, body) => {
+      const response = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const result = await response.json(); if (!response.ok) throw new Error(result.error); return result;
+    };
+    const board = await request('/api/status-boards', { name: `Konfigurator ${suffix}` });
+    const hardware = await request('/api/status-groups', { name: 'Hardware', board_id: board.id });
+    const safety = await request('/api/status-groups', { name: 'Safety', board_id: board.id });
+    const name = await request(`/api/status-groups/${hardware.id}/columns`, { name: 'Device Name', column_role: 'basic', field_type: 'text', description: 'Nazwa urządzenia' });
+    const type = await request(`/api/status-groups/${hardware.id}/columns`, { name: 'Device Type', column_role: 'basic', field_type: 'text' });
+    const subgroup = await request(`/api/status-groups/${hardware.id}/subgroups`, { name: 'Napędy' });
+    return { board, hardware, safety, name, type, subgroup };
+  }, `${testInfo.project.name}-${Date.now()}`);
+  await page.reload(); await openView(page, 'settings');
+  await page.locator('[data-config-panel="status_matrix"]').click();
+  await page.locator('[data-status-board-select]').selectOption(String(setup.board.id));
+  await selectStatusConfigScope(page, setup.hardware.id, setup.subgroup.id);
+  await expect(page.locator('.sc-layout-hint')).toContainText('Układ dziedziczony');
+  await expect(page.locator('.sc-detail-content')).toContainText('Device Name');
+  await expect(page.locator('.sc-column-name.edit-status-column')).toHaveCount(0);
+  await page.locator('[data-sc-source]').click();
+  await expect(page.locator('.sc-detail-heading h3')).toHaveText('Hardware');
+  await expect(page.locator('.sc-column-name.edit-status-column')).toHaveCount(2);
+  const menu = page.locator(`[data-status-config-column="${setup.name.id}"] .sc-menu`);
+  await menu.locator('summary').click();
+  const popupBounds = await menu.locator('.sc-menu-items').boundingBox();
+  expect(popupBounds.x).toBeGreaterThanOrEqual(0);
+  expect(popupBounds.x + popupBounds.width).toBeLessThanOrEqual(testInfo.project.use.viewport.width);
+  await menu.locator('.edit-status-column').click();
+  await page.locator('#action-fields [name="description"]').fill('Oznaczenie zgodne ze schematem');
+  await page.locator('#action-submit').click();
+  await expect(page.locator(`[data-status-config-column="${setup.name.id}"]`)).toContainText('Oznaczenie zgodne ze schematem');
+  await page.locator('[data-sc-order="basic"]').click();
+  await page.locator(`[data-sc-order-row="${setup.type.id}"] [data-sc-order-move$=":up"]`).click();
+  await page.locator('#action-submit').click();
+  await expect(page.locator('.sc-column-section').first().locator('tbody tr').first()).toHaveAttribute('data-status-config-column', String(setup.type.id));
+  await page.locator('.add-status-column[data-column-role="subpoint"]').click();
+  await page.locator('#action-fields [name="name"]').fill('Gotowość');
+  await page.locator('#action-submit').click();
+  await expect(page.locator('.sc-detail-content')).toContainText('Gotowość');
+  await page.locator('.sc-detail-heading > .sc-menu > summary').click();
+  await page.locator('.add-status-subgroup').click();
+  await page.locator('#action-fields [name="name"]').fill('Czujniki');
+  await page.locator('#action-submit').click();
+  await expect(page.locator('.sc-detail-heading h3')).toHaveText('Czujniki');
+  await expect(page.locator('.sc-layout-hint')).toContainText('Układ dziedziczony');
+  await expect(page.locator('.sc-detail-content')).toContainText('Gotowość');
+  const openOrder = async () => {
+    const mobile = page.locator('[data-sc-mobile-nav]');
+    if (await mobile.isVisible() && await mobile.getAttribute('aria-expanded') !== 'true') await mobile.click();
+    await page.locator('[data-sc-order="groups"]').click();
+    await page.locator(`[data-sc-order-row="${setup.safety.id}"] [data-sc-order-move$=":up"]`).click();
+  };
+  await openOrder(); await page.locator('#action-cancel').click();
+  let groups = await page.evaluate(async boardId => (await fetch('/api/config').then(r => r.json())).status_groups.filter(group => group.board_id === boardId), setup.board.id);
+  expect(groups.map(group => group.id)).toEqual([setup.hardware.id, setup.safety.id]);
+  await openOrder(); await page.locator('#action-submit').click();
+  await expect(page.locator('.sc-group-name').first()).toHaveAttribute('data-sc-scope', `${setup.safety.id}:0`);
+  await selectStatusConfigScope(page, setup.hardware.id);
+  const mobile = page.locator('[data-sc-mobile-nav]'); if (await mobile.isVisible()) await mobile.click();
+  await page.locator('[data-sc-search]').fill('Napędy');
+  await expect(page.locator(`[data-sc-tree-group="${setup.hardware.id}"]`)).toBeVisible();
+  await expect(page.locator(`[data-sc-tree-group="${setup.safety.id}"]`)).toBeHidden();
+  await page.locator(`[data-sc-scope="${setup.hardware.id}:${setup.subgroup.id}"]`).click();
+  await expect(page.locator('.sc-detail-heading h3')).toHaveText('Napędy');
+  await expectViewportContained(page);
+  await page.screenshot({ path: `/tmp/status-configurator-${testInfo.project.name}.png` });
+  await page.locator('[data-sc-tab="defaults"]').click();
+  await page.locator('[data-default-add]').click();
+  await page.locator('[data-default-title]').fill('Szkic usuwanej podgrupy');
+  await page.locator('[data-sc-tab="layout"]').click();
+  await page.locator('.sc-detail-heading > .sc-menu > summary').click();
+  await page.locator('.delete-status-subgroup').click();
+  await page.locator('#action-submit').click();
+  await expect(page.locator('.sc-detail-heading h3')).toHaveText('Hardware');
+  await expect(page.locator(`[data-sc-scope="${setup.hardware.id}:${setup.subgroup.id}"]`)).toHaveCount(0);
+  await page.locator('#config-full-close').click();
+  await expect(page.locator('#config-full-dialog')).not.toBeVisible();
+  await expect(page.locator('#action-dialog')).not.toBeVisible();
+});
+
 test('konfigurator importuje grupy statusu z tekstu z tabulatorami', async ({ page }, testInfo) => {
   const suffix = `${testInfo.project.name}-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
   const groupName = `Import tekstowy ${suffix}`;
   await openView(page, 'settings');
   await page.locator('[data-config-panel="status_matrix"]').click();
+  await openStatusBoardOptions(page);
   await page.locator('#status-layout-text-import').click();
   const textarea = page.locator('#action-fields [name="layout_text"]');
   await textarea.fill(` ${groupName}\n\tDevice Type`);
@@ -1625,13 +1732,13 @@ test('konfigurator importuje grupy statusu z tekstu z tabulatorami', async ({ pa
   expect(columns.find(column => column.name === 'MAC Address')).toMatchObject({ column_role: 'subpoint', field_type: 'text', description: 'Adres urządzenia', include_in_progress: 0 });
   expect(columns.find(column => column.name === '+24V')).toMatchObject({ column_role: 'subpoint', field_type: 'status', description: 'Czy urządzenie jest zasilone +24V?', include_in_progress: 0 });
   expect(columns.find(column => column.name === 'Green')).toMatchObject({ column_role: 'subpoint', field_type: 'status', include_in_progress: 1 });
-  await expect(page.locator('.status-config-group', { hasText: groupName })).toBeVisible();
-  const importedGroup = page.locator('.status-config-group', { hasText: groupName });
-  await importedGroup.locator('.status-config-group-toggle').click();
+  const importedId = await page.evaluate(async name => (await fetch('/api/config').then(r => r.json())).status_groups.find(group => group.name === name).id, groupName);
+  await selectStatusConfigScope(page, importedId);
   await page.locator('#config-full-close').click();
   await page.locator('[data-config-panel="status_matrix"]').click();
-  await expect(page.locator('.status-config-group-toggle[aria-expanded="true"]')).toHaveCount(0);
+  await expect(page.locator('.sc-tree-toggle[aria-expanded="true"]')).toHaveCount(0);
   await expect(page.locator('#status-layout-text-export').locator('..')).toHaveAttribute('aria-label','Import i eksport');
+  await openStatusBoardOptions(page);
   await page.locator('#status-layout-text-export').click();
   await page.locator('[data-ui-tree-all]').uncheck();
   await page.locator('.ui-tree-branch').filter({hasText:groupName}).locator('[data-ui-tree-group]').check();
@@ -1647,6 +1754,7 @@ test('konfigurator importuje grupy statusu z tekstu z tabulatorami', async ({ pa
   expect(text).toContain('\tDevice Type\tTyp urządzenia');
   expect(text).toContain('\t\tMAC Address\tAdres urządzenia\tNIE\tTEKST');
   expect(text).toContain('\t\tKomentarz\tInformacje o napędzie\tNIE\tTEKST');
+  await openStatusBoardOptions(page);
   await page.locator('#status-layout-text-import').click();
   await page.locator('#action-fields [name="layout_text"]').fill(text);
   await expect(page.locator('#action-submit')).toBeEnabled();
@@ -1660,6 +1768,7 @@ test('konfigurator importuje grupy statusu z tekstu z tabulatorami', async ({ pa
   expect(importedColumns.find(column => column.name === 'MAC Address')).toMatchObject({ role: 'subpoint', type: 'text', description: 'Adres urządzenia' });
   expect(importedColumns.find(column => column.name === 'Komentarz')).toMatchObject({ role: 'subpoint', type: 'text', description: 'Informacje o napędzie' });
   // JSON export uses the same scope selection and must retain both text roles too.
+  await openStatusBoardOptions(page);
   await page.locator('#status-layout-export').click();
   await page.locator('[data-ui-tree-all]').uncheck();
   await page.locator('.ui-tree-branch').filter({ hasText: groupName }).locator('[data-ui-tree-group]').check();
@@ -1708,7 +1817,8 @@ test('Status ma wspólną belkę i zapisuje kolejność tablic po zatwierdzeniu'
       await openView(page, 'settings');
       await page.locator('[data-config-panel="status_matrix"]').click();
     }
-    await page.locator('#config-full-content [data-status-board-order]').click();
+    await openStatusBoardOptions(page);
+  await page.locator('#config-full-content [data-status-board-order]').click();
     const row = page.locator(`[data-board-order-id="${moved.id}"]`);
     for (let index = boards.length - 1; index > 0; index--) await row.locator('[data-board-order-move$=":up"]').click();
     await expect(page.locator('[data-board-order-id]').first()).toHaveAttribute('data-board-order-id', String(moved.id));
@@ -1720,7 +1830,7 @@ test('Status ma wspólną belkę i zapisuje kolejność tablic po zatwierdzeniu'
   const saved = page.waitForResponse(response => response.url().endsWith('/api/status-boards/order') && response.request().method() === 'PATCH');
   await page.locator('#action-submit').click();
   expect((await saved).ok()).toBe(true);
-  await expect(page.locator('#config-full-content [data-status-board]').first()).toHaveAttribute('data-status-board', String(moved.id));
+  await expect(page.locator('[data-status-board-select] option').first()).toHaveAttribute('value', String(moved.id));
   await page.locator('#config-full-close').click();
   await openView(page, 'status');
   await expect(toolbar.locator('[data-status-board]').first()).toHaveAttribute('data-status-board', String(moved.id));
@@ -1780,6 +1890,7 @@ test('Status ma niezależne tablice, formularze i odnośniki oraz archiwizację'
   await expect(page.locator('#title')).toHaveText('Status');
   await openView(page, 'settings');
   await page.locator('[data-config-panel="status_matrix"]').click();
+  await openStatusBoardOptions(page);
   await page.locator('#config-full-content [data-status-board-active]').click();
   await expect(page.locator('.status-board-notice')).toContainText('nieaktywna');
   await expect(page.locator('#config-full-content [data-status-board-active]')).toHaveText('Aktywuj tablicę');
@@ -1789,7 +1900,8 @@ test('Status ma niezależne tablice, formularze i odnośniki oraz archiwizację'
   await expect(page.locator('#status-matrix-content')).not.toContainText(`OFFLINE-${suffix}`);
   await openView(page, 'settings');
   await page.locator('[data-config-panel="status_matrix"]').click();
-  await page.locator(`#config-full-content [data-status-board="${boardId}"]`).click();
+  await page.locator('[data-status-board-select]').selectOption(String(boardId));
+  await openStatusBoardOptions(page);
   await page.locator('#config-full-content [data-status-board-active]').click();
   await expect(page.locator('.status-board-notice')).toHaveCount(0);
   await expectViewportContained(page);
