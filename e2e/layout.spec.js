@@ -1900,6 +1900,24 @@ test('Status Pivot ma osobny widok grupy i podgrup oraz edytuje właściwy punkt
   await expect(page.locator('.matrix-status-popover')).not.toBeVisible();
   const edited = await page.evaluate(async id => fetch(`/api/status/${id}`).then(r => r.json()), setup.points[0].id);
   expect(edited.matrix_values[setup.checked.id]).toBe('Done');
+  const update = firstTable.locator(`[data-status-comparison-update="${setup.points[0].id}"]`);
+  const actions = firstTable.locator(`[data-status-comparison-actions="${setup.points[0].id}"]`);
+  await expect(update).toHaveAttribute('colspan', '2');
+  await expect(update.locator('time')).toHaveAttribute('datetime', edited.progress_updated_at);
+  await expect(update).toContainText(edited.progress_updated_by_name);
+  await expect(actions).toHaveAttribute('colspan', '2');
+  await expect(actions.locator('[data-status-open]')).toHaveText('Szczegóły / edycja');
+  const valueRow = firstTable.locator(`[data-status-comparison-scope="plc:${setup.plcs[0].id}"]`);
+  await expect(valueRow.locator('th')).toHaveAttribute('rowspan', '3');
+  await expect(valueRow.locator('[data-status-open], time')).toHaveCount(0);
+  const updateBox = await update.boundingBox(), actionBox = await actions.boundingBox(), buttonBox = await actions.locator('button').boundingBox();
+  expect(updateBox.y).toBeGreaterThan((await button.boundingBox()).y);
+  expect(actionBox.y).toBeGreaterThanOrEqual(updateBox.y + updateBox.height - 1);
+  expect(Math.abs(buttonBox.x + buttonBox.width / 2 - actionBox.x - actionBox.width / 2)).toBeLessThan(2);
+  const missing = firstTable.locator(`[data-status-comparison-scope="plc:${setup.plcs[1].id}"] .status-comparison-missing`);
+  await expect(missing).toHaveAttribute('colspan', '2'); await expect(missing).toHaveAttribute('rowspan', '3');
+  await expect(missing).toHaveText('—');
+  await page.screenshot({ path: `/tmp/status-pivot-metadata-${testInfo.project.name}.png` });
   for (const width of await firstTable.locator('thead [data-status-comparison-field]').evaluateAll(headers => headers.map(header => header.getBoundingClientRect().width))) expect(Math.abs(width - 88)).toBeLessThan(2);
   const otherPlc = await page.evaluate(async id => fetch(`/api/status/${id}`).then(r => r.json()), setup.points[2].id);
   expect(otherPlc.matrix_values).toEqual(setup.points[2].matrix_values);
@@ -1963,11 +1981,11 @@ test('porównanie Pivot zachowuje duplikaty, tekst, drzewo obszarów i przewini�
   await expect(table.locator('[data-status-comparison-scope] > th')).toHaveCount(20);
   const duplicates = table.locator(`[data-status-comparison-scope="plc:${setup.plcs[0].id}"]`);
   await expect(duplicates).toHaveCount(2);
-  await expect(duplicates.locator('th')).toHaveAttribute('rowspan', '2');
+  await expect(duplicates.locator('th')).toHaveAttribute('rowspan', '6');
   for (const point of [setup.points[0], extra.duplicate]) {
     await expect(duplicates.locator(`td[data-status-comparison-point="${point.id}"]`)).toHaveCount(3);
     await expect(duplicates.locator(`td[data-status-comparison-point="${point.id}"] .status-comparison-identifier:not([aria-hidden])`)).toHaveText(point.test_id);
-    await expect(duplicates.locator(`[data-status-open="${point.id}"]`)).toHaveCount(1);
+    await expect(table.locator(`[data-status-open="${point.id}"]`)).toHaveCount(1);
   }
   const note = table.locator(`[data-status-cell][data-id="${extra.duplicate.id}"][data-column="${extra.note.id}"]`);
   await expect(note).toHaveText('Osobny punkt');
@@ -2056,6 +2074,15 @@ test('Pivot obsługuje mieszane podpunkty, własne stany i układy bez widocznyc
   await expect(table.locator(`[data-status-open="${setup.points[0].id}"]`)).toHaveCount(1);
   await options.locator('[data-column-group-all]').click();
   await expect(table.locator('thead [data-status-comparison-document]').first()).toHaveAttribute('colspan', '4');
+  const common = picker.locator('.column-picker-group').filter({ has: page.locator('summary > span', { hasText: 'Wspólne' }) });
+  await common.locator(':scope > summary').click();
+  await common.locator('[data-column-toggle="progress_updated"]').uncheck();
+  await expect(table.locator('[data-status-comparison-update]')).toHaveCount(0);
+  await expect(table.locator('tbody th').first()).toHaveAttribute('rowspan', '2');
+  await expect(table.locator(`[data-status-comparison-actions="${setup.points[0].id}"]`)).toHaveAttribute('colspan', '4');
+  await common.locator('[data-column-toggle="progress_updated"]').check();
+  await expect(table.locator('tbody th').first()).toHaveAttribute('rowspan', '3');
+  await expect(table.locator(`[data-status-comparison-update="${setup.points[0].id}"]`)).toHaveAttribute('colspan', '4');
   await picker.locator(':scope > summary').click();
   const basic = page.locator(`[data-status-matrix-group="${extra.basicOnly.id}"]`);
   await expect(basic.locator('.status-comparison-notice')).toContainText('Brak podpunktów');

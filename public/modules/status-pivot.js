@@ -73,30 +73,39 @@ export function statusPivotTableHtml(rows, columns, { state, escapeHtml: esc, ce
   const scopeKey = `${keyPrefix}comparison`, labelKey = `comparison-scope:${keyPrefix}`;
   const fieldKey = (doc, field) => `comparison-field:${keyPrefix}${doc.key}:${field?.id || 0}:${field?.field_type || 'details'}`;
   const resize = key => `<i class="status-column-resizer" data-status-column-resizer="${esc(key)}" title="Przeciągnij, aby zmienić szerokość. Dwuklik przywraca dopasowanie."></i>`;
-  const details = item => `<button type="button" class="mini status-comparison-details" data-status-open="${item.id}" aria-label="Szczegóły: ${esc(item.function_detail)}" title="${esc([item.test_id, item.function_group_name, 'Szczegóły, edycja i historia punktu'].filter(Boolean).join(' · '))}">•••</button>`;
+  const showUpdated = !state.hiddenColumns.status?.has('progress_updated');
+  const blockRows = showUpdated ? 3 : 2;
+  const recordAttributes = item => `data-status-comparison-point="${item.id}" data-status-pivot-record="${item.id}"`;
+  const details = item => `<button type="button" class="mini status-comparison-details" data-status-open="${item.id}" aria-label="Szczegóły i edycja: ${esc(item.function_detail)}" title="${esc([item.test_id, item.function_group_name, 'Szczegóły, edycja i historia punktu'].filter(Boolean).join(' · '))}">Szczegóły / edycja</button>`;
   const pointHtml = (item, field, first, duplicates) => {
     const value = field && (item.matrix_values?.[field.id] ?? (field.field_type === 'status' ? item.status : ''));
     const tooltip = field ? `${field.name}: ${field.field_type === 'status' ? definitions.get(value) || value || '—' : value || '—'}${field.description ? `\n${field.description}` : ''}` : '';
-    const updated = first && !state.hiddenColumns.status?.has('progress_updated') && item.progress_updated_at;
-    const stamp = updated ? `${displayDateTime(item.progress_updated_at)} · ${item.progress_updated_by_name || 'użytkownik historyczny'}` : '';
     return `<div class="status-comparison-point">
-      ${duplicates ? `<small class="status-comparison-identifier" ${first ? `title="${esc(item.test_id || `Punkt ${item.id}`)}"` : 'aria-hidden="true"'}>${first ? esc(item.test_id || `Punkt ${item.id}`) : '&nbsp;'}</small>` : ''}
-      <div class="status-comparison-value ${field ? `matrix-cell ${field.field_type}` : 'status-comparison-detail-only'}">${field ? cellHtml(item, field, tooltip) : ''}${first ? details(item) : ''}</div>
-      ${first && item.edit_locked ? '<span class="status-comparison-lock" title="Edycja punktu zablokowana">🔒</span>' : ''}
-      ${updated ? `<small class="status-comparison-updated" title="${esc(stamp)}">${esc(stamp)}</small>` : ''}
+      ${duplicates && field ? `<small class="status-comparison-identifier" ${first ? `title="${esc(item.test_id || `Punkt ${item.id}`)}"` : 'aria-hidden="true"'}>${first ? esc(item.test_id || `Punkt ${item.id}`) : '&nbsp;'}</small>` : ''}
+      <div class="status-comparison-value ${field ? `matrix-cell ${field.field_type}` : 'status-comparison-detail-only'}">${field ? cellHtml(item, field, tooltip) : `<small>${esc(item.test_id || `Punkt ${item.id}`)}</small>`}</div>
     </div>`;
+  };
+  const updateHtml = item => {
+    if (!item.progress_updated_at) return '<span class="status-comparison-no-update">Brak zmian postępu</span>';
+    const date = displayDateTime(item.progress_updated_at), author = item.progress_updated_by_name || 'użytkownik historyczny';
+    return `<span title="${esc(`Ostatnia aktualizacja postępu: ${date} · ${author}`)}"><time datetime="${esc(item.progress_updated_at)}">${esc(date)}</time> · ${esc(author)}</span>`;
   };
   const scopeHtml = (scope, depth) => {
     const documents = model.documents.map(doc => (scope.cells.get(doc.key) || []).slice().sort((a, b) => Number(a.id) - Number(b.id)));
     const count = Math.max(1, ...documents.map(items => items.length));
-    // Real table rows keep repeated records aligned across status and text subcolumns.
-    return Array.from({ length: count }, (_, index) => `<tr data-status-comparison-scope="${esc(scope.key)}" class="${index ? 'status-comparison-continuation' : ''}">
-      ${index ? '' : `<th class="status-comparison-scope-label" scope="row" rowspan="${count}" style="--scope-depth:${Math.min(depth, 3)}"><b>${esc(scope.label)}</b><small>${esc(scope.subtitle)}</small></th>`}
-      ${documents.map(items => {
-        const item = items[index];
-        if (!item) return `<td class="status-comparison-cell status-comparison-document-start" colspan="${slots.length}"><span class="status-comparison-empty" title="Brak punktu w tym zakresie i aktywnych filtrach">—</span></td>`;
-        return slots.map((field, fieldIndex) => `<td class="status-comparison-cell ${fieldIndex ? '' : 'status-comparison-document-start'}" data-status-comparison-point="${item.id}" data-status-pivot-record="${item.id}">${pointHtml(item, field, fieldIndex === 0, count > 1)}</td>`).join('');
-      }).join('')}</tr>`).join('');
+    // Each original record owns its value row and two independently merged metadata cells.
+    return Array.from({ length: count }, (_, index) => {
+      const items = documents.map(points => points[index]);
+      const values = `<tr data-status-comparison-scope="${esc(scope.key)}" class="${index ? 'status-comparison-continuation' : ''}">
+        ${index ? '' : `<th class="status-comparison-scope-label" scope="row" rowspan="${count * blockRows}" style="--scope-depth:${Math.min(depth, 3)}"><b>${esc(scope.label)}</b><small>${esc(scope.subtitle)}</small></th>`}
+        ${items.map(item => {
+          if (!item) return `<td class="status-comparison-cell status-comparison-missing status-comparison-document-start" colspan="${slots.length}" rowspan="${blockRows}"><span class="status-comparison-empty" title="Brak punktu w tym zakresie i aktywnych filtrach">—</span></td>`;
+          return slots.map((field, fieldIndex) => `<td class="status-comparison-cell ${fieldIndex ? '' : 'status-comparison-document-start'}" ${recordAttributes(item)}>${pointHtml(item, field, fieldIndex === 0, count > 1)}</td>`).join('');
+        }).join('')}</tr>`;
+      const updates = showUpdated ? `<tr class="status-comparison-updates-row">${items.map(item => item ? `<td class="status-comparison-update status-comparison-document-start" colspan="${slots.length}" data-status-comparison-update="${item.id}" ${recordAttributes(item)}>${updateHtml(item)}</td>` : '').join('')}</tr>` : '';
+      const actions = `<tr class="status-comparison-actions-row">${items.map(item => item ? `<td class="status-comparison-actions status-comparison-document-start" colspan="${slots.length}" data-status-comparison-actions="${item.id}" ${recordAttributes(item)}>${item.edit_locked ? '<span class="status-comparison-lock" title="Edycja punktu zablokowana">🔒</span>' : ''}${details(item)}</td>` : '').join('')}</tr>`;
+      return values + updates + actions;
+    }).join('');
   };
   function areaHtml(node, depth) {
     const heading = node.count > 1 && (node.scopes.length > 0 || node.children.length > 1);

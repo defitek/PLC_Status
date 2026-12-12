@@ -1,4 +1,4 @@
-import { matchesStatusStates, statusPivotWidthStyle, statusPivotTableHtml } from './modules/status-pivot.js?v=2.1.0';
+import { matchesStatusStates, statusPivotWidthStyle, statusPivotTableHtml } from './modules/status-pivot.js?v=2.2.0';
 import { createStatusStateSetUI } from './modules/status-state-sets.js?v=1.0.0';
 import { createStatusColumnUI } from './modules/status-columns.js?v=1.1.0';
 import { createStatusConfiguratorUI } from './modules/status-configurator.js?v=1.3.0';
