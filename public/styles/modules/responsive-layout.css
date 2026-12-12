@@ -1,0 +1,42 @@
+/* Responsive module surfaces and content-sized configuration dialogs. */
+#content,.settings-home,.workbench-grid,.goalgrid { min-width:0; }
+.settings-home { width:100%; max-width:none; }
+.settings-launchers { grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr)); }
+.goalgrid { grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr)); }
+.settings-home>header { flex-wrap:wrap; }
+dialog { box-sizing:border-box; max-width:calc(100vw - 24px); max-height:calc(100dvh - 24px); }
+.dialog-head { align-items:center; }
+.dialog-head>div { min-width:0; }
+.dialog-head h2,.dialog-head p { overflow-wrap:anywhere; }
+.dialog-head>.x { flex-shrink:0; }
+#config-full-dialog { --config-width:1120px; width:min(var(--config-width),calc(100vw - 24px)); }
+#config-full-dialog[data-panel="status_states"] { --config-width:960px; }
+#config-full-dialog:is([data-panel="reminders"],[data-panel="backup"]) { --config-width:600px; }
+#config-full-dialog:is([data-panel="waiting_for"],[data-panel="completion_requirements"],[data-panel="exports"]) { --config-width:800px; }
+#config-full-dialog[data-panel="planner"] { --config-width:480px; }
+#config-full-dialog:is([data-panel="users"],[data-panel="global_users"],[data-panel="security"]) { --config-width:1400px; }
+#config-full-dialog .config-full-content { min-height:0; max-height:calc(100dvh - 110px); }
+#config-full-dialog .config-panel-body { width:100%; box-sizing:border-box; min-width:0; }
+#config-full-dialog .status-state-config { width:100%; box-sizing:border-box; }
+#config-full-dialog .status-state-config>header { flex-wrap:wrap; gap:8px; }
+#config-full-dialog .status-state-config>header label { min-width:0; max-width:100%; }
+#config-full-dialog .config-dictionaries { grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr)); }
+#config-full-dialog .planner-config-grid { grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr)); }
+#insight-dialog.kpi-expanded { height:auto; max-height:calc(100dvh - 24px); }
+#insight-dialog:has(.external-detail) { width:min(960px,calc(100vw - 24px)); }
+#insight-dialog:has(.announcement-detail):not(:has(.meeting-plan-detail)) { width:min(850px,calc(100vw - 24px)); }
+#export-dialog { width:min(680px,calc(100vw - 24px)); }
+#calendar-filter-dialog { width:min(760px,calc(100vw - 24px)); }
+.formgrid>*,.config-subsection,.settings-launcher>span { min-width:0; }
+.tablewrap { max-width:100%; }
+@media(min-width:1800px) { .workbench-grid { grid-template-columns:repeat(3,minmax(0,1fr)); } }
+@media(max-width:760px) {
+ dialog { max-width:calc(100vw - 10px); max-height:calc(100dvh - 10px); }
+ #config-full-dialog { width:calc(100vw - 10px); }
+ #config-full-dialog .config-full-content { padding:8px; max-height:calc(100dvh - 90px); }
+ #config-full-dialog .status-state-config { padding:4px; }
+ .settings-launchers,.config-dictionaries { grid-template-columns:1fr; }
+ .settings-home>header { padding:12px; gap:8px; }
+ .settings-home>header>div { min-width:0; }
+ .settings-home h2 { overflow-wrap:anywhere; }
+}

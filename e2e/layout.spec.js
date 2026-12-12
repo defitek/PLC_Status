@@ -3183,3 +3183,31 @@ test('przejście do zależności udostępnia Wróć i zachowuje formularz', asyn
   await expect(page.locator('#fields [name="title"]')).toHaveValue(dependent.title);
   await expect(page.locator('#record-back')).toBeHidden();
 });
+
+
+test('responsywność: konfigurator wykorzystuje stronę, a popupy dopasowują szerokość', async ({ page }) => {
+  test.setTimeout(120_000);
+  for (const width of [1920, 1440, 1280, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await openView(page, 'settings');
+    const fill = await page.locator('.settings-home').evaluate(element => ({ width: element.clientWidth, available: element.parentElement.clientWidth }));
+    expect(fill.available - fill.width).toBeLessThanOrEqual(4);
+    if (width === 1920) await page.screenshot({ path: '/tmp/plc-responsive-settings.png' });
+    const panels = await page.locator('[data-config-panel]').evaluateAll(elements => elements.map(element => element.dataset.configPanel).filter(key => key !== 'ops_automations'));
+    for (const panel of panels) {
+      await page.locator(`[data-config-panel="${panel}"]`).click();
+      await expect(page.locator('#config-full-dialog')).toBeVisible();
+      await expectViewportContained(page);
+      if (panel === 'status_matrix') {
+        await openStatusBoardOptions(page);
+        await page.locator('#status-states-open').click();
+        const sizes = await page.locator('#config-full-dialog').evaluate(dialog => ({ width: dialog.clientWidth, content: dialog.querySelector('.status-state-config').getBoundingClientRect().width }));
+        expect(sizes.width).toBeLessThanOrEqual(960);
+        expect(sizes.width - sizes.content).toBeLessThanOrEqual(60);
+        if (width === 1920) await page.screenshot({ path: '/tmp/plc-responsive-status-states.png' });
+      }
+      if (['reminders', 'backup'].includes(panel)) expect(await page.locator('#config-full-dialog').evaluate(dialog => dialog.clientWidth)).toBeLessThanOrEqual(600);
+      await page.locator('#config-full-close').click();
+    }
+  }
+});
