@@ -1868,13 +1868,25 @@ test('Status Pivot ma osobny widok grupy i podgrup oraz edytuje właściwy punkt
   await expect(page.locator('#action-fields [name="pivot_view"]')).not.toBeChecked();
   await page.locator('#action-fields [name="pivot_view"]').check(); await page.locator('#action-submit').click();
   await page.locator('#config-full-close').click(); await openView(page, 'status');
-  await expect(group.locator('.direct .status-pivot-table')).toHaveCount(2);
+  await expect(group.locator('.direct .status-pivot-table')).toHaveCount(1);
   const firstTable = group.locator('.direct .status-pivot-table').first();
-  await expect(firstTable.locator('thead th.status-pivot-record')).toHaveCount(2);
+  await expect(firstTable.locator('thead th.status-pivot-record')).toHaveCount(3);
+  await expect(firstTable.locator('thead .matrix-text-value')).toHaveText(['BFW', 'BFW', 'Eplan']);
+  await expect(firstTable.locator('thead .status-pivot-record-scope')).toHaveCount(3);
+  const otherHeader = firstTable.locator(`thead [data-status-pivot-record="${setup.points[2].id}"] .status-pivot-record-scope`);
+  await expect(otherHeader).toHaveText(setup.plcs[1].leaf_code || setup.plcs[1].code);
+  await expect(otherHeader).toHaveAttribute('title', new RegExp(setup.points[2].test_id));
   await expect(firstTable.locator('thead')).toContainText('BFW'); await expect(firstTable.locator('thead')).toContainText('Eplan');
   await expect(firstTable.locator('tbody th.status-pivot-label .matrix-sort-button>span')).toHaveText(['Delivered', 'Checked']);
   const unchanged = await page.evaluate(async board => (await fetch(`/api/status?board_id=${board}`).then(r => r.json())).map(point => ({ id: point.id, values: point.matrix_values, status: point.status, updated_at: point.updated_at })), setup.board.id);
   expect(unchanged.sort((a,b) => a.id-b.id)).toEqual(setup.points.map(point => ({ id: point.id, values: point.matrix_values, status: point.status, updated_at: point.updated_at })).sort((a,b) => a.id-b.id));
+  for (const mode of ['global', 'within', '']) {
+    await page.locator('#status-group-functional').click();
+    await page.locator('#action-fields [name="mode"]').selectOption(mode); await page.locator('#action-submit').click();
+    await expect(group.locator('.direct .status-pivot-table')).toHaveCount(1);
+    await expect(firstTable.locator('thead th.status-pivot-record')).toHaveCount(3);
+    await expect(group.locator(`[data-status-matrix-subgroup="${setup.other.id}"] tr[data-id]`)).toHaveCount(1);
+  }
   await firstTable.scrollIntoViewIfNeeded();
   await page.screenshot({ path: `/tmp/status-pivot-${testInfo.project.name}.png` });
   const button = group.locator(`[data-status-cell][data-id="${setup.points[0].id}"][data-column="${setup.checked.id}"]`);
@@ -1907,6 +1919,47 @@ test('Status Pivot ma osobny widok grupy i podgrup oraz edytuje właściwy punkt
   await page.reload(); await openView(page, 'status'); await page.locator(`[data-status-board="${setup.board.id}"]`).click();
   await expect(group.locator('.status-pivot-table')).toHaveCount(0);
   await expect(group.locator('tr[data-id]')).toHaveCount(5);
+  await expectViewportContained(page);
+});
+
+test('wspólny Pivot zachowuje nagłówki, wiele kolumn podstawowych i przewinięcie po edycji', async ({ page }, testInfo) => {
+  const setup = await createPivotExample(page, `Macierz-${testInfo.project.name}-${Date.now()}`);
+  const extra = await page.evaluate(async setup => {
+    const request = async (path, method, body) => {
+      const response = await fetch(path, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const data = await response.json(); if (!response.ok) throw new Error(data.error); return data;
+    };
+    await request(`/api/status-groups/${setup.group.id}`, 'PATCH', { ...setup.group, pivot_view: 1 });
+    const version = await request(`/api/status-groups/${setup.group.id}/columns`, 'POST', { name: 'Wersja', column_role: 'basic', field_type: 'text' });
+    await request(`/api/status/${setup.points[0].id}/cells/${version.id}`, 'PATCH', { value: 'R2' });
+    let last;
+    for (let index = 1; index <= 22; index++) last = await request(`/api/status-groups/${setup.group.id}/columns`, 'POST', { name: `Kontrola ${index}`, field_type: 'status', include_in_progress: 1 });
+    return { version, last };
+  }, setup);
+  await page.reload(); await openView(page, 'status'); await page.locator(`[data-status-board="${setup.board.id}"]`).click();
+  const table = page.locator(`[data-status-matrix-group="${setup.group.id}"] .direct .status-pivot-table`);
+  await expect(table).toHaveCount(1); await expect(table.locator('thead tr')).toHaveCount(2);
+  await expect(table.locator(`thead [data-status-cell][data-id="${setup.points[0].id}"][data-column="${extra.version.id}"]`)).toHaveText('R2');
+  const before = await table.evaluate(element => {
+    const top = element.querySelector('thead').getBoundingClientRect().top;
+    const left = element.querySelector('tbody th').getBoundingClientRect().left;
+    element.scrollTop = 120; element.scrollLeft = 100;
+    return { top, left, scrollable: element.scrollHeight > element.clientHeight };
+  });
+  expect(before.scrollable).toBe(true);
+  const after = await table.evaluate(element => ({ top: element.querySelector('thead').getBoundingClientRect().top, left: element.querySelector('tbody th').getBoundingClientRect().left }));
+  expect(Math.abs(after.top - before.top)).toBeLessThan(2); expect(Math.abs(after.left - before.left)).toBeLessThan(2);
+  const heading = table.locator(`thead tr:first-child [data-status-pivot-record="${setup.points[0].id}"]`);
+  const handle = heading.locator('[data-status-column-resizer]'); await handle.scrollIntoViewIfNeeded();
+  const width = (await heading.boundingBox()).width, bounds = await handle.boundingBox();
+  await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2); await page.mouse.down();
+  await page.mouse.move(bounds.x + bounds.width / 2 - 20, bounds.y + bounds.height / 2); await page.mouse.up();
+  expect(Math.abs((await heading.boundingBox()).width - (width - 20))).toBeLessThan(2);
+  await table.locator(`[data-status-cell][data-id="${setup.points[1].id}"][data-column="${extra.last.id}"]`).click();
+  const position = await table.evaluate(element => ({ left: element.scrollLeft, top: element.scrollTop }));
+  await page.locator('[data-matrix-status-value="Done"]').click();
+  await expect(page.locator('.matrix-status-popover')).not.toBeVisible();
+  expect(await table.evaluate(element => ({ left: element.scrollLeft, top: element.scrollTop }))).toEqual(position);
   await expectViewportContained(page);
 });
 

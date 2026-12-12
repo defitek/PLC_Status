@@ -1,4 +1,4 @@
-import { matchesStatusStates, statusPivotTableHtml } from './modules/status-pivot.js?v=1.0.0';
+import { matchesStatusStates, sortStatusPivotRows, statusPivotMinWidth, statusPivotTableHtml } from './modules/status-pivot.js?v=1.1.0';
 import { createStatusStateSetUI } from './modules/status-state-sets.js?v=1.0.0';
 import { createStatusColumnUI } from './modules/status-columns.js?v=1.1.0';
 import { createStatusConfiguratorUI } from './modules/status-configurator.js?v=1.3.0';
@@ -5284,7 +5284,7 @@ function bindStatusModeButtons() {
 
 function drawStatusRows() {
   const root = $('#status-matrix-content'); if (!root) return;
-  const pivotScroll = new Map([...root.querySelectorAll('[data-status-pivot-scroll]')].map(table => [table.dataset.statusPivotScroll, table.scrollLeft]));
+  const pivotScroll = new Map([...root.querySelectorAll('[data-status-pivot-scroll]')].map(table => [table.dataset.statusPivotScroll, { left: table.scrollLeft, top: table.scrollTop }]));
   state.statusColumnResizeCleanup?.();
   const query = String(state.statusMatrixQuery || '').trim().toLocaleLowerCase('pl');
   const selectedStates = syncStatusStateFilter();
@@ -5299,7 +5299,7 @@ function drawStatusRows() {
     const unassigned = matchedRows.filter(item => !item.status_group_id);
     root.innerHTML = sections + (state.statusShowUnassigned && unassigned.length ? statusMatrixFallbackHtml(unassigned) : '') || '<div class="empty">Brak punktów statusu w wybranym zakresie.</div>';
   }
-  root.querySelectorAll('[data-status-pivot-scroll]').forEach(table => { table.scrollLeft = pivotScroll.get(table.dataset.statusPivotScroll) || 0; });
+  root.querySelectorAll('[data-status-pivot-scroll]').forEach(table => { const saved = pivotScroll.get(table.dataset.statusPivotScroll); table.scrollLeft = saved?.left || 0; table.scrollTop = saved?.top || 0; });
   $$('[data-status-matrix-toggle]').forEach(button => button.addEventListener('click', () => { const key = button.dataset.statusMatrixToggle; if (state.collapsedStatusGroups.has(key)) state.collapsedStatusGroups.delete(key); else state.collapsedStatusGroups.add(key); drawStatusRows(); }));
   $$('[data-status-global-toggle]').forEach(button => button.addEventListener('click', () => { const key = button.dataset.statusGlobalToggle; if (state.collapsedStatusGroups.has(key)) state.collapsedStatusGroups.delete(key); else state.collapsedStatusGroups.add(key); drawStatusRows(); }));
   $$('[data-status-sort-column]').forEach(button => button.addEventListener('click', () => {
@@ -5333,12 +5333,15 @@ function bindStatusColumnResizers(root) {
   const stopActiveResize = () => { removeActiveListeners?.(); removeActiveListeners = null; document.body.classList.remove('status-column-resizing'); };
   state.statusColumnResizeCleanup = stopActiveResize;
   const applyWidth = (key, width) => {
+    const pivotTables = new Set();
     root.querySelectorAll('[data-status-column-key]').forEach(element => {
       if (element.dataset.statusColumnKey !== key) return;
       element.style.width = `${width}px`;
       element.style.minWidth = `${width}px`;
       element.style.maxWidth = `${width}px`;
+      const table = element.closest('.status-pivot-table table'); if (table) pivotTables.add(table);
     });
+    pivotTables.forEach(table => { table.style.minWidth = `${statusPivotMinWidth([...table.querySelectorAll('colgroup col')].map(column => column.dataset.statusColumnKey), ensureStatusColumnWidths())}px`; });
   };
   handles.forEach(handle => {
     handle.addEventListener('pointerdown', event => {
@@ -5374,6 +5377,13 @@ function bindStatusColumnResizers(root) {
 
 function statusFunctionalGlobalHtml(rows, groups) {
   if (!rows.length) return '<div class="empty">Brak punktów statusu w wybranym zakresie.</div>';
+  const unified = groups.filter(group => group.pivot_view || (group.subgroups || []).some(subgroup => subgroup.pivot_view));
+  if (unified.length) {
+    const ids = new Set(unified.map(group => group.id));
+    const matrices = unified.map(group => statusMatrixGroupHtml(group, rows.filter(item => item.status_group_id === group.id))).join('');
+    const remaining = rows.filter(item => !ids.has(item.status_group_id));
+    return matrices + (remaining.length ? statusFunctionalGlobalHtml(remaining, groups.filter(group => !ids.has(group.id))) : '');
+  }
   const controllerBuckets = new Map();
   rows.forEach(item => {
     const key = `controller:${Number(item.controller_id) || 0}`;
@@ -5436,16 +5446,17 @@ function statusMatrixCellButton(item, column) {
   return `<button type="button" data-status-cell data-id="${item.id}" data-column="${column.id}" aria-label="${escapeHtml(`${item.function_detail} · ${column.name}`)}" title="${escapeHtml(column.description || (column.field_type === 'status' ? `${column.name}: ${badgeMap[value]?.[0] || value}` : `Edytuj: ${column.name}`))}">${column.field_type === 'status' ? statusSymbol(value, true) : `<span class="matrix-text-value">${escapeHtml(value || '—')}</span>`}</button>`;
 }
 
-function statusMatrixTableHtml(rows, columns, emptyLabel, keyPrefix = '', pivot = false) {
+function statusMatrixTableHtml(rows, columns, emptyLabel, keyPrefix = '', pivot = false, functionalWithin = false) {
   if (!rows.length) return `<div class="empty compact-empty">${escapeHtml(emptyLabel)}</div>`;
   const hidden = state.hiddenColumns.status || new Set();
   const visibleColumns = columns.filter(column => !hidden.has(`matrix_${column.id}`));
   const updateHidden = hidden.has('progress_updated');
-  const showController = Boolean(state.statusShowControllerColumn);
+  const showController = Boolean(state.statusShowControllerColumn || functionalWithin && new Set(rows.map(item => item.controller_id)).size > 1);
+  const within = state.statusFunctionGroupingMode === 'within' || functionalWithin;
   const controllerSortActive = state.statusMatrixSort.key === 'controller';
   const activeSortColumn = state.statusMatrixSort.key === 'column' ? columns.find(column => Number(column.id) === Number(state.statusMatrixSort.columnId)) : null;
   const sortedRows = [...rows].sort((a, b) => {
-    const functional = state.statusFunctionGroupingMode === 'within' ? `${a.function_group_name || 'Bez grupy funkcyjnej'}\u001f${a.controller_id || 0}\u001f${a.function_group_id || 0}`.localeCompare(`${b.function_group_name || 'Bez grupy funkcyjnej'}\u001f${b.controller_id || 0}\u001f${b.function_group_id || 0}`, 'pl', { numeric: true }) : 0;
+    const functional = !pivot && within ? `${a.function_group_name || 'Bez grupy funkcyjnej'}\u001f${a.controller_id || 0}\u001f${a.function_group_id || 0}`.localeCompare(`${b.function_group_name || 'Bez grupy funkcyjnej'}\u001f${b.controller_id || 0}\u001f${b.function_group_id || 0}`, 'pl', { numeric: true }) : 0;
     if (functional) return functional;
     if (controllerSortActive) {
       const compared = String(controllerLabel(a) || '').localeCompare(String(controllerLabel(b) || ''), 'pl', { numeric: true, sensitivity: 'base' });
@@ -5460,15 +5471,15 @@ function statusMatrixTableHtml(rows, columns, emptyLabel, keyPrefix = '', pivot 
     }
     return controllerHierarchyOrder(a) - controllerHierarchyOrder(b) || Number(a.id) - Number(b.id);
   });
-  if (pivot) return statusPivotTableHtml(sortedRows, visibleColumns, { state, escapeHtml, controllerLabel, cellHtml: statusMatrixCellButton, columnAttributes: statusColumnAttributes, displayDateTime, keyPrefix });
+  if (pivot) return statusPivotTableHtml(activeSortColumn || controllerSortActive ? sortedRows : sortStatusPivotRows(rows, columns, controllerLabel), visibleColumns, { state, escapeHtml, controllerLabel, cellHtml: statusMatrixCellButton, columnAttributes: statusColumnAttributes, displayDateTime, keyPrefix });
   let previousFunctionGroup = null;
   const body = sortedRows.map(item => {
-    const functionGroup = item.function_group_name || 'Bez grupy funkcyjnej';
+    const functionGroup = `${functionalWithin ? `${controllerLabel(item)} · ` : ''}${item.function_group_name || 'Bez grupy funkcyjnej'}`;
     const functionIdentity = `${item.controller_id || 0}:${item.function_group_id || 'none'}`;
-    const functionKey = `within:${keyPrefix}function:${item.function_group_id || 'none'}`;
-    const functionCollapsed = state.statusFunctionGroupingMode === 'within' && state.collapsedStatusGroups.has(functionKey);
+    const functionKey = `within:${keyPrefix}${functionalWithin ? `controller:${item.controller_id || 0}:` : ''}function:${item.function_group_id || 'none'}`;
+    const functionCollapsed = within && state.collapsedStatusGroups.has(functionKey);
     const changedFunctionGroup = functionIdentity !== previousFunctionGroup;
-    const groupHeader = state.statusFunctionGroupingMode === 'within' && changedFunctionGroup ? `<tr class="matrix-functional-group-row"><th colspan="${visibleColumns.length + Number(!updateHidden) + Number(showController) + 1}"><button type="button" data-status-global-toggle="${escapeHtml(functionKey)}" aria-expanded="${!functionCollapsed}"><i>${functionCollapsed ? '▸' : '▾'}</i><span>${escapeHtml(functionGroup)}</span></button></th></tr>` : '';
+    const groupHeader = within && changedFunctionGroup ? `<tr class="matrix-functional-group-row"><th colspan="${visibleColumns.length + Number(!updateHidden) + Number(showController) + 1}"><button type="button" data-status-global-toggle="${escapeHtml(functionKey)}" aria-expanded="${!functionCollapsed}"><i>${functionCollapsed ? '▸' : '▾'}</i><span>${escapeHtml(functionGroup)}</span></button></th></tr>` : '';
     previousFunctionGroup = functionIdentity;
     if (functionCollapsed) return groupHeader;
     return `${groupHeader}<tr data-id="${item.id}">${showController ? `<td class="matrix-controller-cell" ${statusColumnAttributes('controller')}><b>${escapeHtml(controllerLabel(item))}</b></td>` : ''}${visibleColumns.map(column => {
@@ -5489,12 +5500,13 @@ function statusMatrixTableHtml(rows, columns, emptyLabel, keyPrefix = '', pivot 
 function statusMatrixGroupHtml(group, rows, keyPrefix = '') {
   if (!rows.length && !state.statusShowEmptyGroups) return '';
   const key = `${keyPrefix}group:${group.id}`; const collapsed = state.collapsedStatusGroups.has(key); const metrics = statusMatrixGroupMetrics(group, rows);
+  const functionalWithin = state.statusFunctionGroupingMode === 'global' && (group.pivot_view || (group.subgroups || []).some(subgroup => subgroup.pivot_view));
   const directRows = rows.filter(item => !item.status_subgroup_id);
   const directVisible = directRows.length || (state.statusShowEmptyGroups && ((group.columns || []).length || !(group.subgroups || []).length));
-  return `<section class="status-matrix-group" data-status-matrix-group="${group.id}"><header><button type="button" data-status-matrix-toggle="${key}" aria-expanded="${!collapsed}"><span>${collapsed ? '▸' : '▾'}</span><span><b class="matrix-group-title">${escapeHtml(group.name)}</b>${group.description ? `<small>${escapeHtml(group.description)}</small>` : ''}</span>${statusMatrixProgressHtml(metrics)}</button></header>${collapsed ? '' : `<div class="status-matrix-group-body">${directVisible ? `<section class="status-matrix-scope direct">${statusMatrixTableHtml(directRows, group.columns || [], 'Brak punktów bezpośrednio w tej grupie.', `${key}:direct:`, Boolean(group.pivot_view))}</section>` : ''}${(group.subgroups || []).map(subgroup => {
+  return `<section class="status-matrix-group" data-status-matrix-group="${group.id}"><header><button type="button" data-status-matrix-toggle="${key}" aria-expanded="${!collapsed}"><span>${collapsed ? '▸' : '▾'}</span><span><b class="matrix-group-title">${escapeHtml(group.name)}</b>${group.description ? `<small>${escapeHtml(group.description)}</small>` : ''}</span>${statusMatrixProgressHtml(metrics)}</button></header>${collapsed ? '' : `<div class="status-matrix-group-body">${directVisible ? `<section class="status-matrix-scope direct">${statusMatrixTableHtml(directRows, group.columns || [], 'Brak punktów bezpośrednio w tej grupie.', `${key}:direct:`, Boolean(group.pivot_view), functionalWithin)}</section>` : ''}${(group.subgroups || []).map(subgroup => {
     const subgroupRows = rows.filter(item => Number(item.status_subgroup_id) === Number(subgroup.id)); const subKey = `${keyPrefix}subgroup:${subgroup.id}`; const subCollapsed = state.collapsedStatusGroups.has(subKey); const subMetrics = statusMatrixProgress(subgroupRows, subgroup.columns || []);
     if (!subgroupRows.length && !state.statusShowEmptyGroups) return '';
-    return `<section class="status-matrix-scope subgroup" data-status-matrix-subgroup="${subgroup.id}"><header><button type="button" data-status-matrix-toggle="${subKey}" aria-expanded="${!subCollapsed}"><span>${subCollapsed ? '▸' : '▾'}</span><span><b>${escapeHtml(subgroup.name)}</b>${subgroup.description ? `<small>${escapeHtml(subgroup.description)}</small>` : ''}</span>${statusMatrixProgressHtml(subMetrics)}</button></header>${subCollapsed ? '' : statusMatrixTableHtml(subgroupRows, subgroup.columns || [], 'Brak punktów w tej podgrupie.', `${subKey}:`, Boolean(subgroup.pivot_view))}</section>`;
+    return `<section class="status-matrix-scope subgroup" data-status-matrix-subgroup="${subgroup.id}"><header><button type="button" data-status-matrix-toggle="${subKey}" aria-expanded="${!subCollapsed}"><span>${subCollapsed ? '▸' : '▾'}</span><span><b>${escapeHtml(subgroup.name)}</b>${subgroup.description ? `<small>${escapeHtml(subgroup.description)}</small>` : ''}</span>${statusMatrixProgressHtml(subMetrics)}</button></header>${subCollapsed ? '' : statusMatrixTableHtml(subgroupRows, subgroup.columns || [], 'Brak punktów w tej podgrupie.', `${subKey}:`, Boolean(subgroup.pivot_view), functionalWithin)}</section>`;
   }).join('')}</div>`}</section>`;
 }
 

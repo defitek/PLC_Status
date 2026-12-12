@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { openDatabase } from '../database.js';
-import { matchesStatusStates, statusPivotBuckets } from '../public/modules/status-pivot.js';
+import { matchesStatusStates, sortStatusPivotRows } from '../public/modules/status-pivot.js';
 
 Object.assign(process.env, { APP_USER: 'pivot-admin', APP_PASSWORD: 'test-password', SEED_DEMO_DATA: 'false' });
 function fixture() {
@@ -91,16 +91,23 @@ test('state multi-filter matches any status subpoint and keeps text, hidden and 
   assert.equal(matchesStatusStates({ status: 'Never checked', matrix_values: {} }, columns, new Set(['Never checked'])), true);
 });
 
-test('pivot keeps duplicate document names separate across records, PLCs, areas and functional groups', () => {
+test('pivot orders document columns by name and scope without merging equal names or changing source rows', () => {
   const rows = [
     { id: 1, controller_id: 1, function_group_id: 1, function_detail: 'BFW' },
     { id: 2, controller_id: 1, function_group_id: 2, function_detail: 'BFW' },
     { id: 3, controller_id: 2, function_group_id: 1, function_detail: 'BFW' },
-    { id: 4, controller_id: 1, controller_group_id: 1, function_detail: 'BFW' }
+    { id: 4, controller_id: 1, controller_group_id: 1, function_detail: 'BFW' },
+    { id: 5, controller_id: 1, function_detail: 'Eplan' }
   ];
-  const normal = statusPivotBuckets(rows);
-  assert.equal(normal.length, 3); assert.deepEqual(normal[0].rows.map(item => item.id), [1, 2]);
-  assert.equal(statusPivotBuckets(rows, true).length, 4);
+  const result = sortStatusPivotRows(rows, [], row => row.controller_group_id ? 'Area 1' : `PLC ${row.controller_id}`);
+  assert.deepEqual(result.map(item => item.id), [4, 1, 2, 3, 5]);
+  assert.equal(new Set(result.map(item => item.id)).size, rows.length);
+  assert.deepEqual(rows.map(item => item.id), [1, 2, 3, 4, 5]);
+  const text = [{ id: 7, column_role: 'basic', field_type: 'text' }];
+  assert.deepEqual(sortStatusPivotRows([
+    { id: 2, function_detail: 'Old name', matrix_values: { 7: 'Document 10' } },
+    { id: 1, function_detail: 'Old name', matrix_values: { 7: 'Document 2' } }
+  ], text, () => 'PLC').map(item => item.id), [1, 2]);
 });
 
 test('upgrading a pre-pivot database preserves its data and defaults every scope to normal view', () => {
