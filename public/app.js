@@ -1,4 +1,4 @@
-import { matchesStatusStates, sortStatusPivotRows, statusPivotMinWidth, statusPivotTableHtml } from './modules/status-pivot.js?v=1.1.0';
+import { matchesStatusStates, statusPivotMinWidth, statusPivotTableHtml } from './modules/status-pivot.js?v=2.0.0';
 import { createStatusStateSetUI } from './modules/status-state-sets.js?v=1.0.0';
 import { createStatusColumnUI } from './modules/status-columns.js?v=1.1.0';
 import { createStatusConfiguratorUI } from './modules/status-configurator.js?v=1.3.0';
@@ -5171,7 +5171,8 @@ function statusVisibilityColumns() {
   const columns = new Map();
   const groupMap = new Map(groups.map(group => [Number(group.id), group]));
   for (const group of groups) {
-    for (const column of [...(group.columns || []), ...(group.subgroups || []).flatMap(subgroup => subgroup.columns || [])]) {
+    for (const scope of [group, ...(group.subgroups || [])]) for (const column of scope.columns || []) {
+      if (scope.pivot_view && column.column_role === 'basic') continue;
       const owner = groupMap.get(Number(column.status_group_id)) || group;
       const subgroup = (owner.subgroups || []).find(item => Number(item.id) === Number(column.status_subgroup_id));
       const key = `matrix_${column.id}`;
@@ -5317,6 +5318,7 @@ function drawStatusRows() {
   bindStatusColumnResizers(root);
   $$('[data-status-cell]').forEach(button => button.addEventListener('click', event => { event.stopPropagation(); const item = state.status.find(row => row.id === Number(button.dataset.id)); const column = (state.config.status_groups || []).flatMap(group => [...(group.columns || []), ...(group.subgroups || []).flatMap(subgroup => subgroup.columns || [])]).find(value => value.id === Number(button.dataset.column)); editStatusMatrixCell(item, column, button); }));
   $$('[data-status-open]').forEach(button => button.addEventListener('click', event => { event.stopPropagation(); openRecord('status', state.status.find(item => item.id === Number(button.dataset.statusOpen))); }));
+  $$('#status-matrix-content [data-status-comparison-point]').forEach(block => block.addEventListener('click', event => { if (!event.target.closest('button,a,input,select,textarea')) openRecord('status', state.status.find(item => item.id === Number(block.dataset.statusComparisonPoint))); }));
   $$('#status-matrix-content [data-status-pivot-record]').forEach(cell => cell.addEventListener('contextmenu', event => showStatusContext(event, state.status.find(item => item.id === Number(cell.dataset.statusPivotRecord)))));
   $$('#status-matrix-content tr[data-id]').forEach(row => {
     const item = state.status.find(entry => entry.id === Number(row.dataset.id));
@@ -5352,7 +5354,7 @@ function bindStatusColumnResizers(root) {
       const startX = event.clientX; const startWidth = header?.getBoundingClientRect().width || 92;
       document.body.classList.add('status-column-resizing');
       const move = moveEvent => {
-        const width = Math.max(key === 'controller' ? 64 : 72, Math.min(560, Math.round(startWidth + moveEvent.clientX - startX)));
+        const width = Math.max(key.startsWith('comparison-scope:') ? 160 : key.startsWith('comparison-doc:') ? 150 : key === 'controller' ? 64 : 72, Math.min(560, Math.round(startWidth + moveEvent.clientX - startX)));
         ensureStatusColumnWidths()[key] = width;
         applyWidth(key, width);
       };
@@ -5441,22 +5443,23 @@ function statusMatrixProgressHtml(metrics) {
   return `<span class="matrix-progress"><b>${metrics.done}/${metrics.total}</b><i><u style="width:${metrics.progress}%"></u></i><strong>${metrics.progress}%</strong></span>`;
 }
 
-function statusMatrixCellButton(item, column) {
+function statusMatrixCellButton(item, column, tooltip = null) {
   const value = item.matrix_values?.[column.id] ?? (column.field_type === 'status' ? item.status : '');
-  return `<button type="button" data-status-cell data-id="${item.id}" data-column="${column.id}" aria-label="${escapeHtml(`${item.function_detail} · ${column.name}`)}" title="${escapeHtml(column.description || (column.field_type === 'status' ? `${column.name}: ${badgeMap[value]?.[0] || value}` : `Edytuj: ${column.name}`))}">${column.field_type === 'status' ? statusSymbol(value, true) : `<span class="matrix-text-value">${escapeHtml(value || '—')}</span>`}</button>`;
+  return `<button type="button" data-status-cell data-id="${item.id}" data-column="${column.id}" aria-label="${escapeHtml(`${item.function_detail} · ${column.name}`)}" title="${escapeHtml(tooltip || column.description || (column.field_type === 'status' ? `${column.name}: ${badgeMap[value]?.[0] || value}` : `Edytuj: ${column.name}`))}">${column.field_type === 'status' ? statusSymbol(value, true) : `<span class="matrix-text-value">${escapeHtml(value || '—')}</span>`}</button>`;
 }
 
 function statusMatrixTableHtml(rows, columns, emptyLabel, keyPrefix = '', pivot = false, functionalWithin = false) {
   if (!rows.length) return `<div class="empty compact-empty">${escapeHtml(emptyLabel)}</div>`;
   const hidden = state.hiddenColumns.status || new Set();
   const visibleColumns = columns.filter(column => !hidden.has(`matrix_${column.id}`));
+  if (pivot) return statusPivotTableHtml(rows, visibleColumns, { state, escapeHtml, cellHtml: statusMatrixCellButton, columnAttributes: statusColumnAttributes, displayDateTime, keyPrefix, allColumns: columns });
   const updateHidden = hidden.has('progress_updated');
   const showController = Boolean(state.statusShowControllerColumn || functionalWithin && new Set(rows.map(item => item.controller_id)).size > 1);
   const within = state.statusFunctionGroupingMode === 'within' || functionalWithin;
   const controllerSortActive = state.statusMatrixSort.key === 'controller';
   const activeSortColumn = state.statusMatrixSort.key === 'column' ? columns.find(column => Number(column.id) === Number(state.statusMatrixSort.columnId)) : null;
   const sortedRows = [...rows].sort((a, b) => {
-    const functional = !pivot && within ? `${a.function_group_name || 'Bez grupy funkcyjnej'}\u001f${a.controller_id || 0}\u001f${a.function_group_id || 0}`.localeCompare(`${b.function_group_name || 'Bez grupy funkcyjnej'}\u001f${b.controller_id || 0}\u001f${b.function_group_id || 0}`, 'pl', { numeric: true }) : 0;
+    const functional = within ? `${a.function_group_name || 'Bez grupy funkcyjnej'}\u001f${a.controller_id || 0}\u001f${a.function_group_id || 0}`.localeCompare(`${b.function_group_name || 'Bez grupy funkcyjnej'}\u001f${b.controller_id || 0}\u001f${b.function_group_id || 0}`, 'pl', { numeric: true }) : 0;
     if (functional) return functional;
     if (controllerSortActive) {
       const compared = String(controllerLabel(a) || '').localeCompare(String(controllerLabel(b) || ''), 'pl', { numeric: true, sensitivity: 'base' });
@@ -5471,7 +5474,6 @@ function statusMatrixTableHtml(rows, columns, emptyLabel, keyPrefix = '', pivot 
     }
     return controllerHierarchyOrder(a) - controllerHierarchyOrder(b) || Number(a.id) - Number(b.id);
   });
-  if (pivot) return statusPivotTableHtml(activeSortColumn || controllerSortActive ? sortedRows : sortStatusPivotRows(rows, columns, controllerLabel), visibleColumns, { state, escapeHtml, controllerLabel, cellHtml: statusMatrixCellButton, columnAttributes: statusColumnAttributes, displayDateTime, keyPrefix });
   let previousFunctionGroup = null;
   const body = sortedRows.map(item => {
     const functionGroup = `${functionalWithin ? `${controllerLabel(item)} · ` : ''}${item.function_group_name || 'Bez grupy funkcyjnej'}`;
@@ -7049,7 +7051,7 @@ async function editStatusGroup(id = null) {
   const result = await uiForm({ title: item ? 'Edytuj grupę statusu' : 'Dodaj grupę statusu', description: 'Grupa może mieć własne kolumny albo dziedziczyć układ z dowolnej innej grupy lub podgrupy.', submitLabel: item ? 'Zapisz grupę' : 'Dodaj grupę', fields: [
     { name: 'name', label: 'Nazwa grupy', value: item?.name || '', required: true },
     { name: 'inheritance_source', label: 'Układ kolumn i podpunktów', type: 'select', value: statusInheritanceValue(item), options: statusInheritanceOptions(item?.id), full: true },
-    { name: 'pivot_view', label: 'Pivot — podpunkty w wierszach, punkty w kolumnach', type: 'checkbox', value: Boolean(item?.pivot_view), full: true, hint: 'Tylko punkty bezpośrednio w tej grupie. Podgrupy mają osobne ustawienie. Zmienia wyłącznie widok.' },
+    { name: 'pivot_view', label: 'Pivot — porównanie obszarów i sterowników', type: 'checkbox', value: Boolean(item?.pivot_view), full: true, hint: 'Wiersze: obszary i sterowniki. Kolumny: nazwy z kolumn podstawowych. Komórki: stany podpunktów. Dotyczy punktów bezpośrednio w tej grupie; podgrupy mają osobne ustawienie.' },
     { name: 'description', label: 'Opis (opcjonalnie)', type: 'textarea', value: item?.description || '', rows: 3, full: true }
   ] });
   if (!result) return;
@@ -7121,7 +7123,7 @@ async function editStatusSubgroup(groupId, id = null) {
   const fields = [
     { name: 'name', label: 'Nazwa podgrupy', value: item?.name || '', required: true },
     { name: 'inheritance_source', label: 'Układ kolumn i podpunktów', type: 'select', value: statusInheritanceValue(item, true), options: statusInheritanceOptions(group.id, item?.id, true), full: true },
-    { name: 'pivot_view', label: 'Pivot — podpunkty w wierszach, punkty w kolumnach', type: 'checkbox', value: Boolean(item?.pivot_view), full: true, hint: 'Dotyczy tylko tej podgrupy, niezależnie od widoku grupy nadrzędnej i źródła kolumn.' },
+    { name: 'pivot_view', label: 'Pivot — porównanie obszarów i sterowników', type: 'checkbox', value: Boolean(item?.pivot_view), full: true, hint: 'Wiersze: obszary i sterowniki. Kolumny: nazwy z kolumn podstawowych. Komórki: stany podpunktów. Dotyczy tylko tej podgrupy, niezależnie od widoku grupy i źródła kolumn.' },
     { name: 'description', label: 'Opis (opcjonalnie)', type: 'textarea', value: item?.description || '', rows: 3, full: true }
   ];
   const result = await uiForm({ title: item ? `Edytuj podgrupę · ${group.name}` : `Dodaj podgrupę · ${group.name}`, submitLabel: item ? 'Zapisz podgrupę' : 'Dodaj podgrupę', fields });

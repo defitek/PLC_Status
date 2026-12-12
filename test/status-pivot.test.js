@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { openDatabase } from '../database.js';
-import { matchesStatusStates, sortStatusPivotRows } from '../public/modules/status-pivot.js';
+import { matchesStatusStates, buildStatusComparison } from '../public/modules/status-pivot.js';
 
 Object.assign(process.env, { APP_USER: 'pivot-admin', APP_PASSWORD: 'test-password', SEED_DEMO_DATA: 'false' });
 function fixture() {
@@ -91,7 +91,7 @@ test('state multi-filter matches any status subpoint and keeps text, hidden and 
   assert.equal(matchesStatusStates({ status: 'Never checked', matrix_values: {} }, columns, new Set(['Never checked'])), true);
 });
 
-test('pivot orders document columns by name and scope without merging equal names or changing source rows', () => {
+test('comparison shares document columns across controllers and retains every duplicate record in its own scope', () => {
   const rows = [
     { id: 1, controller_id: 1, function_group_id: 1, function_detail: 'BFW' },
     { id: 2, controller_id: 1, function_group_id: 2, function_detail: 'BFW' },
@@ -99,15 +99,39 @@ test('pivot orders document columns by name and scope without merging equal name
     { id: 4, controller_id: 1, controller_group_id: 1, function_detail: 'BFW' },
     { id: 5, controller_id: 1, function_detail: 'Eplan' }
   ];
-  const result = sortStatusPivotRows(rows, [], row => row.controller_group_id ? 'Area 1' : `PLC ${row.controller_id}`);
-  assert.deepEqual(result.map(item => item.id), [4, 1, 2, 3, 5]);
-  assert.equal(new Set(result.map(item => item.id)).size, rows.length);
+  const result = buildStatusComparison(rows, [], {
+    controllers: [{ id: 1, group_id: 1, leaf_code: 'SPS1' }, { id: 2, group_id: 1, leaf_code: 'SPS2' }],
+    controllerGroups: [{ id: 1, name: 'Linia montażowa', path_label: 'Zakład / Linia montażowa' }]
+  });
+  assert.deepEqual(result.documents.map(item => item.title), ['BFW', 'Eplan']);
+  const bfw = result.documents[0].key;
+  assert.deepEqual(result.scopes.map(item => item.key), ['plc:1', 'plc:2', 'area:1']);
+  assert.deepEqual(result.scopes[0].cells.get(bfw).map(item => item.id), [1, 2]);
+  assert.equal(result.scopes[1].cells.get(bfw)[0].id, 3);
+  assert.equal(result.scopes[2].cells.get(bfw)[0].id, 4, 'whole-area scope is separate even when its ID equals a PLC ID');
+  assert.ok(result.scopes.every(scope => scope.label === 'Zakład / Linia montażowa'));
+  assert.deepEqual(result.roots[0].scopes.map(scope => scope.subtitle), ['Cały obszar', 'SPS1', 'SPS2']);
   assert.deepEqual(rows.map(item => item.id), [1, 2, 3, 4, 5]);
-  const text = [{ id: 7, column_role: 'basic', field_type: 'text' }];
-  assert.deepEqual(sortStatusPivotRows([
+});
+
+test('comparison uses all basic values as document identity, sorts naturally and builds only populated area branches', () => {
+  const text = [{ id: 7, name: 'Dokument', column_role: 'basic', field_type: 'text' }, { id: 8, name: 'Wersja', column_role: 'basic', field_type: 'text' }];
+  const result = buildStatusComparison([
     { id: 2, function_detail: 'Old name', matrix_values: { 7: 'Document 10' } },
-    { id: 1, function_detail: 'Old name', matrix_values: { 7: 'Document 2' } }
-  ], text, () => 'PLC').map(item => item.id), [1, 2]);
+    { id: 1, controller_id: 1, function_detail: 'Old name', matrix_values: { 7: 'Document 2', 8: 'R2' } },
+    { id: 3, controller_id: 1, matrix_values: { 7: 'Document 2', 8: 'R1' } },
+    { id: 4, controller_id: 1, matrix_values: { 7: 'document 2', 8: 'R1' } }
+  ], text, {
+    controllers: [{ id: 1, group_id: 3, leaf_code: 'SPS1' }],
+    controllerGroups: [{ id: 1, name: 'Zakład' }, { id: 2, parent_id: 1, name: 'Pusta linia' }, { id: 3, parent_id: 1, name: 'Montaż', path_label: 'Zakład / Montaż' }]
+  });
+  assert.equal(result.documents.length, 4, 'different versions and exact names must not silently merge');
+  assert.deepEqual(result.documents.map(doc => doc.title.toLowerCase()), ['document 2', 'document 2', 'document 2', 'document 10']);
+  assert.deepEqual(result.documents.find(doc => doc.details[0]?.value === 'R2').details, [{ name: 'Wersja', value: 'R2' }]);
+  assert.equal(result.roots.length, 1); assert.equal(result.roots[0].id, 1);
+  assert.deepEqual(result.roots[0].children.map(area => area.id), [3]);
+  assert.equal(result.roots[0].count, 1);
+  assert.equal(result.unassigned.length, 1, 'legacy records with no controller remain accessible');
 });
 
 test('upgrading a pre-pivot database preserves its data and defaults every scope to normal view', () => {
