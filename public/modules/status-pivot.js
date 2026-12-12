@@ -64,13 +64,44 @@ export function statusPivotWidthStyle(keys, widths = {}) {
   return width(keys[0], 0) ? `${width(keys[0], 0) + valuesWidth}px` : `calc(var(--comparison-scope-width, 240px) + ${valuesWidth}px)`;
 }
 
-export function statusPivotTableHtml(rows, columns, { state, escapeHtml: esc, cellHtml, columnAttributes, displayDateTime, keyPrefix, allColumns = columns }) {
+// Fill the viewport without taking away each column's readable base width.
+export function fitStatusPivotTable(table, widths = {}) {
+  const columns = [...table.querySelectorAll('colgroup col')];
+  if (!columns.length) return;
+  const available = table.parentElement.clientWidth;
+  if (!available) return;
+  const scopeWidth = parseFloat(getComputedStyle(table).getPropertyValue('--comparison-scope-width')) || 240;
+  const saved = key => Number.isFinite(Number(widths[key])) && Number(widths[key]) > 0;
+  const base = columns.map((column, index) => {
+    const key = column.dataset.statusColumnKey;
+    const value = saved(key) ? Number(widths[key]) : index ? key.endsWith(':text') ? 160 : 88 : scopeWidth;
+    return index ? value : scopeWidth <= 160 ? Math.min(value, Math.max(160, available / 2)) : value;
+  });
+  const minimum = base.reduce((sum, value) => sum + value, 0);
+  const auto = columns.flatMap((column, index) => saved(column.dataset.statusColumnKey) ? [] : [index]);
+  const grow = auto.length ? auto : columns.map((_, index) => index);
+  const extra = Math.max(0, available - minimum) / grow.length;
+  const growing = new Set(grow);
+  const sizes = base.map((value, index) => value + (growing.has(index) ? extra : 0));
+  if (scopeWidth <= 160) {
+    const excess = Math.max(0, sizes[0] - Math.max(160, available / 2));
+    const others = grow.filter(index => index > 0);
+    const recipients = others.length ? others : columns.slice(1).map((_, index) => index + 1);
+    if (excess && recipients.length) { sizes[0] -= excess; recipients.forEach(index => { sizes[index] += excess / recipients.length; }); }
+  }
+  columns.forEach((column, index) => { column.style.width = `${sizes[index]}px`; });
+  table.style.width = `${Math.max(available, minimum)}px`;
+  table.style.minWidth = `${minimum}px`;
+}
+
+export function statusPivotTableHtml(rows, columns, { state, escapeHtml: esc, cellHtml, displayDateTime, keyPrefix, allColumns = columns }) {
   const model = buildStatusComparison(rows, allColumns, state);
   const fields = columns.filter(column => column.column_role !== 'basic');
   // An all-hidden or basic-only layout still provides access to each original record.
   const slots = fields.length ? fields : [null];
   const definitions = new Map((state.config?.status_workflow_states || []).map(item => [item.value, item.label]));
   const scopeKey = `${keyPrefix}comparison`, labelKey = `comparison-scope:${keyPrefix}`;
+  const columnAttributes = key => `data-status-column-key="${esc(key)}"`;
   const fieldKey = (doc, field) => `comparison-field:${keyPrefix}${doc.key}:${field?.id || 0}:${field?.field_type || 'details'}`;
   const resize = key => `<i class="status-column-resizer" data-status-column-resizer="${esc(key)}" title="Przeciągnij, aby zmienić szerokość. Dwuklik przywraca dopasowanie."></i>`;
   const showUpdated = !state.hiddenColumns.status?.has('progress_updated');
@@ -119,5 +150,5 @@ export function statusPivotTableHtml(rows, columns, { state, escapeHtml: esc, ce
   const keys = [labelKey, ...model.documents.flatMap(doc => slots.map(field => fieldKey(doc, field)))];
   const width = statusPivotWidthStyle(keys, state.statusColumnWidths);
   const notice = fields.length ? '' : `<p class="status-comparison-notice">${allColumns.some(column => column.column_role !== 'basic') ? 'Wszystkie podpunkty są ukryte. Zmień wybór kolumn lub otwórz szczegóły punktu.' : 'Brak podpunktów w tym układzie. Punkty są dostępne przez szczegóły.'}</p>`;
-  return `<section class="status-comparison">${notice}<div class="tablewrap status-matrix-table status-pivot-table status-comparison-table" data-status-pivot-scroll="${esc(scopeKey)}"><table style="width:${width};min-width:${width}"><caption>Porównanie punktów według obszarów i sterowników. Kreska oznacza brak punktu w widoku.</caption><colgroup><col ${columnAttributes(labelKey)}>${model.documents.map(doc => slots.map(field => `<col class="status-comparison-${field?.field_type || 'details'}-col" ${columnAttributes(fieldKey(doc, field))}>`).join('')).join('')}</colgroup><thead>${headers}</thead><tbody>${body}</tbody></table></div><small class="status-comparison-empty-note">— brak punktu w widoku</small></section>`;
+  return `<section class="status-comparison">${notice}<div class="tablewrap status-matrix-table status-pivot-table status-comparison-table" data-status-pivot-scroll="${esc(scopeKey)}"><table style="width:100%;min-width:${width}"><caption>Porównanie punktów według obszarów i sterowników. Kreska oznacza brak punktu w widoku.</caption><colgroup><col ${columnAttributes(labelKey)}>${model.documents.map(doc => slots.map(field => `<col class="status-comparison-${field?.field_type || 'details'}-col" ${columnAttributes(fieldKey(doc, field))}>`).join('')).join('')}</colgroup><thead>${headers}</thead><tbody>${body}</tbody></table></div><small class="status-comparison-empty-note">— brak punktu w widoku</small></section>`;
 }

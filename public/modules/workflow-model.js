@@ -31,7 +31,7 @@ export function meetingPriorityDefinition(value, fallback = 'Medium') {
 }
 
 export const DEFAULT_STATUS_WORKFLOW_STATES = freezeDefinitions([
-  { system_key: 'never_checked', value: 'Never checked', label: 'Nigdy nie sprawdzone', icon: '◎', description: 'Nikt jeszcze nie zweryfikował tego punktu.', included: 1, counts_as_done: 0, tone: 'gray' },
+  { system_key: 'never_checked', value: 'Never checked', label: 'Nigdy nie sprawdzone', icon: '◎', description: 'Nikt jeszcze nie zweryfikował tego punktu.', included: 1, counts_as_done: 0, tone: 'unchecked' },
   { system_key: 'ready', value: 'Ready to test', label: 'Gotowe do sprawdzenia', icon: '○', description: 'Można rozpocząć lub kontynuować pracę.', included: 1, counts_as_done: 0, tone: 'amber' },
   { system_key: 'progress', value: 'In progress', label: 'W trakcie', icon: '●', description: 'Praca nad punktem trwa.', included: 1, counts_as_done: 0, tone: 'blue' },
   { system_key: 'blocked', value: 'Blocked', label: 'Zablokowany', icon: '⊘', description: 'Praca oczekuje na zależność albo wskazaną przyczynę.', included: 1, counts_as_done: 0, tone: 'red' },

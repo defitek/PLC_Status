@@ -67,6 +67,7 @@
   --amber:#ffd076; --amber-soft:#3c321c;
   --red:#ff8b82; --red-soft:#47242a;
   --status-progress:#74c7f8; --status-progress-soft:#12324e;
+  --status-unchecked:#c4a0ff; --status-unchecked-soft:#302246;
   --status-ready:#ffd076; --status-ready-soft:#3c321c;
   --status-done:#65d49c; --status-done-soft:#153c30;
   --status-blocked:#ff8b82; --status-blocked-soft:#47242a;

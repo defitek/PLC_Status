@@ -1,4 +1,4 @@
-import { matchesStatusStates, statusPivotWidthStyle, statusPivotTableHtml } from './modules/status-pivot.js?v=2.2.0';
+import { matchesStatusStates, fitStatusPivotTable, statusPivotTableHtml } from './modules/status-pivot.js?v=2.3.0';
 import { createStatusStateSetUI } from './modules/status-state-sets.js?v=1.0.0';
 import { createStatusColumnUI } from './modules/status-columns.js?v=1.1.0';
 import { createStatusConfiguratorUI } from './modules/status-configurator.js?v=1.3.0';
@@ -17,7 +17,7 @@ import {
   statusValues,
   workflowLabel,
   workflowTone
-} from './modules/workflow-model.js?v=1.1.0';
+} from './modules/workflow-model.js?v=1.2.0';
 
 const state = {
   view: 'mine', controller: 'all', me: null, projects: [], controllerGroups: [], controllers: [], users: [],
@@ -1252,6 +1252,7 @@ async function setView(view) {
 }
 
 function render() {
+  state.statusColumnResizeCleanup?.(); state.statusColumnResizeCleanup = null;
   const copy = pageCopy[state.view];
   $('#title').textContent = copy[0];
   $('#desc').textContent = copy[1];
@@ -5306,7 +5307,6 @@ function drawStatusRows() {
     const unassigned = matchedRows.filter(item => !item.status_group_id);
     root.innerHTML = sections + (state.statusShowUnassigned && unassigned.length ? statusMatrixFallbackHtml(unassigned) : '') || '<div class="empty">Brak punktów statusu w wybranym zakresie.</div>';
   }
-  root.querySelectorAll('[data-status-pivot-scroll]').forEach(table => { const saved = pivotScroll.get(table.dataset.statusPivotScroll); table.scrollLeft = saved?.left || 0; table.scrollTop = saved?.top || 0; });
   $$('[data-status-matrix-toggle]').forEach(button => button.addEventListener('click', () => { const key = button.dataset.statusMatrixToggle; if (state.collapsedStatusGroups.has(key)) state.collapsedStatusGroups.delete(key); else state.collapsedStatusGroups.add(key); drawStatusRows(); }));
   $$('[data-status-global-toggle]').forEach(button => button.addEventListener('click', () => { const key = button.dataset.statusGlobalToggle; if (state.collapsedStatusGroups.has(key)) state.collapsedStatusGroups.delete(key); else state.collapsedStatusGroups.add(key); drawStatusRows(); }));
   $$('[data-status-sort-column]').forEach(button => button.addEventListener('click', () => {
@@ -5322,6 +5322,7 @@ function drawStatusRows() {
     drawStatusRows();
   }));
   bindStatusColumnResizers(root);
+  root.querySelectorAll('[data-status-pivot-scroll]').forEach(table => { const saved = pivotScroll.get(table.dataset.statusPivotScroll); table.scrollLeft = saved?.left || 0; table.scrollTop = saved?.top || 0; });
   $$('[data-status-cell]').forEach(button => button.addEventListener('click', event => { event.stopPropagation(); const item = state.status.find(row => row.id === Number(button.dataset.id)); const column = (state.config.status_groups || []).flatMap(group => [...(group.columns || []), ...(group.subgroups || []).flatMap(subgroup => subgroup.columns || [])]).find(value => value.id === Number(button.dataset.column)); editStatusMatrixCell(item, column, button); }));
   $$('[data-status-open]').forEach(button => button.addEventListener('click', event => { event.stopPropagation(); openRecord('status', state.status.find(item => item.id === Number(button.dataset.statusOpen))); }));
   $$('#status-matrix-content [data-status-comparison-point]').forEach(block => block.addEventListener('click', event => { if (!event.target.closest('button,a,input,select,textarea')) openRecord('status', state.status.find(item => item.id === Number(block.dataset.statusComparisonPoint))); }));
@@ -5339,17 +5340,24 @@ function bindStatusColumnResizers(root) {
   if (!handles.length) { state.statusColumnResizeCleanup = null; return; }
   let removeActiveListeners = null;
   const stopActiveResize = () => { removeActiveListeners?.(); removeActiveListeners = null; document.body.classList.remove('status-column-resizing'); };
-  state.statusColumnResizeCleanup = stopActiveResize;
-  const applyWidth = (key, width) => {
-    const pivotTables = new Set();
+  const pivotTables = [...root.querySelectorAll('.status-pivot-table table')];
+  const observedWidths = new WeakMap();
+  const fit = table => { fitStatusPivotTable(table, ensureStatusColumnWidths()); observedWidths.set(table, table.parentElement.clientWidth); };
+  pivotTables.forEach(fit);
+  const observer = new ResizeObserver(entries => entries.forEach(entry => {
+    const table = entry.target.querySelector('table');
+    if (table && observedWidths.get(table) !== entry.target.clientWidth) fit(table);
+  }));
+  pivotTables.forEach(table => observer.observe(table.parentElement));
+  state.statusColumnResizeCleanup = () => { stopActiveResize(); observer.disconnect(); };
+  const applyWidth = (key, width, pivot) => {
+    if (pivot) { fit(pivot); return; }
     root.querySelectorAll('[data-status-column-key]').forEach(element => {
       if (element.dataset.statusColumnKey !== key) return;
       element.style.width = `${width}px`;
       element.style.minWidth = `${width}px`;
       element.style.maxWidth = `${width}px`;
-      const table = element.closest('.status-pivot-table table'); if (table) pivotTables.add(table);
     });
-    pivotTables.forEach(table => { const width = statusPivotWidthStyle([...table.querySelectorAll('colgroup col')].map(column => column.dataset.statusColumnKey), ensureStatusColumnWidths()); table.style.width = width; table.style.minWidth = width; });
   };
   handles.forEach(handle => {
     handle.addEventListener('pointerdown', event => {
@@ -5358,11 +5366,21 @@ function bindStatusColumnResizers(root) {
       const key = handle.dataset.statusColumnResizer;
       const header = handle.closest('th');
       const startX = event.clientX; const startWidth = header?.getBoundingClientRect().width || 92;
+      const pivot = header?.closest('.status-pivot-table table');
+      const pivotColumns = pivot ? [...pivot.querySelectorAll('colgroup col')] : [];
+      const initial = pivotColumns.map(column => ({ key: column.dataset.statusColumnKey, width: column.getBoundingClientRect().width }));
+      const minimum = name => name.startsWith('comparison-scope:') ? 160 : name.endsWith(':text') ? 120 : name.startsWith('comparison-field:') ? 88 : name === 'controller' ? 64 : 72;
+      const fullySized = pivot && initial.filter(column => column.key !== key).every(column => Number(ensureStatusColumnWidths()[column.key]) > 0);
       document.body.classList.add('status-column-resizing');
       const move = moveEvent => {
-        const width = Math.max(key.startsWith('comparison-scope:') ? 160 : key.startsWith('comparison-field:') ? key.endsWith(':text') ? 120 : 88 : key === 'controller' ? 64 : 72, Math.min(560, Math.round(startWidth + moveEvent.clientX - startX)));
+        const width = Math.max(minimum(key), Math.min(pivot ? 10000 : 560, Math.round(startWidth + moveEvent.clientX - startX)));
+        if (fullySized) {
+          initial.forEach(column => { ensureStatusColumnWidths()[column.key] = column.width; });
+          const neighbour = initial[(initial.findIndex(column => column.key === key) + 1) % initial.length];
+          ensureStatusColumnWidths()[neighbour.key] = Math.max(minimum(neighbour.key), neighbour.width - (width - startWidth));
+        }
         ensureStatusColumnWidths()[key] = width;
-        applyWidth(key, width);
+        applyWidth(key, width, pivot);
       };
       const up = () => { persistStatusColumnWidths(); stopActiveResize(); };
       document.addEventListener('pointermove', move);
@@ -5458,7 +5476,7 @@ function statusMatrixTableHtml(rows, columns, emptyLabel, keyPrefix = '', pivot 
   if (!rows.length) return `<div class="empty compact-empty">${escapeHtml(emptyLabel)}</div>`;
   const hidden = state.hiddenColumns.status || new Set();
   const visibleColumns = columns.filter(column => !hidden.has(`matrix_${column.id}`));
-  if (pivot) return statusPivotTableHtml(rows, visibleColumns, { state, escapeHtml, cellHtml: statusMatrixCellButton, columnAttributes: statusColumnAttributes, displayDateTime, keyPrefix, allColumns: columns });
+  if (pivot) return statusPivotTableHtml(rows, visibleColumns, { state, escapeHtml, cellHtml: statusMatrixCellButton, displayDateTime, keyPrefix, allColumns: columns });
   const updateHidden = hidden.has('progress_updated');
   const showController = Boolean(state.statusShowControllerColumn || functionalWithin && new Set(rows.map(item => item.controller_id)).size > 1);
   const within = state.statusFunctionGroupingMode === 'within' || functionalWithin;

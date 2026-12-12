@@ -1327,7 +1327,7 @@ test('motywy zachowują kontrast tablicy, kalendarza, statusów i zakładek', as
   const contrast = await page.evaluate(themeIds => {
     const host = document.createElement('div');
     host.style.cssText = 'position:fixed;left:-10000px;top:0';
-    host.innerHTML = '<section class="lane progressing"><div class="lanehead">W trakcie</div></section><header class="calendar-day-head today">Dzisiaj</header><nav class="announcement-tabs workspace-tabs"><button class="active">Zadania</button></nav><button class="primary">Zapisz</button><span class="status-symbol progress">P</span><span class="status-symbol blocked">B</span>';
+    host.innerHTML = '<section class="lane progressing"><div class="lanehead">W trakcie</div></section><header class="calendar-day-head today">Dzisiaj</header><nav class="announcement-tabs workspace-tabs"><button class="active">Zadania</button></nav><button class="primary">Zapisz</button><span class="status-symbol progress">P</span><span class="status-symbol blocked">B</span><span class="status-symbol unchecked">U</span><span class="badge unchecked">Nigdy nie sprawdzone</span><span class="status-symbol na">N/A</span>';
     host.querySelectorAll('*').forEach(element => { element.style.transition = 'none'; });
     document.body.append(host);
     const parseColor = value => {
@@ -1346,17 +1346,18 @@ test('motywy zachowują kontrast tablicy, kalendarza, statusów i zakładek', as
       const background = luminance(parseColor(styles.backgroundColor));
       return (Math.max(foreground, background) + .05) / (Math.min(foreground, background) + .05);
     };
-    const selectors = ['.lane', '.calendar-day-head', '.workspace-tabs .active', '.primary', '.status-symbol.progress', '.status-symbol.blocked'];
+    const selectors = ['.lane', '.calendar-day-head', '.workspace-tabs .active', '.primary', '.status-symbol.progress', '.status-symbol.blocked', '.status-symbol.unchecked', '.badge.unchecked'];
     const result = {};
     for (const id of themeIds) {
       document.documentElement.dataset.theme = id;
       result[id] = selectors.map(selector => ratio(host.querySelector(selector)));
+      if (getComputedStyle(host.querySelector('.status-symbol.unchecked')).color === getComputedStyle(host.querySelector('.status-symbol.na')).color) throw new Error(`${id}: Nigdy nie sprawdzone nie odróżnia się od N/A`);
     }
     host.remove();
     document.documentElement.dataset.theme = 'industrial-pro';
     return result;
   }, themes);
-  const surfaces = ['kolumna W trakcie', 'dzisiejszy dzień', 'aktywna zakładka', 'przycisk główny', 'status W trakcie', 'status Zablokowane'];
+  const surfaces = ['kolumna W trakcie', 'dzisiejszy dzień', 'aktywna zakładka', 'przycisk główny', 'status W trakcie', 'status Zablokowane', 'symbol Nigdy nie sprawdzone', 'etykieta Nigdy nie sprawdzone'];
   for (const id of themes) {
     contrast[id].forEach((ratio, index) => expect(ratio, `${id} · ${surfaces[index]} powinien zachować czytelny kontrast`).toBeGreaterThanOrEqual(4.5));
   }
@@ -1617,6 +1618,38 @@ test('punkty domyślne mają zakres hierarchii, podgląd bez duplikatów i osobn
   expect(exported.groups).toHaveLength(1);
   expect(exported.groups[0].default_points.rows[0].values).toEqual({ 'Nazwa urządzenia': 'Silnik M1', Instrukcja: 'Sprawdź zasilanie' });
   expect(JSON.stringify(exported.groups[0].default_points)).not.toContain('controller_ids');
+  await expectViewportContained(page);
+});
+
+test('konfigurator statusu wyrównuje opisy, pola tekstowe, listy i przyciski w wierszach', async ({ page }, testInfo) => {
+  const setup = await createPivotExample(page, `Wyrównanie-${testInfo.project.name}-${Date.now()}`);
+  await page.reload(); await openView(page, 'settings'); await page.locator('[data-config-panel="status_matrix"]').click();
+  await page.locator('[data-status-board-select]').selectOption(String(setup.board.id));
+  await selectStatusConfigScope(page, setup.group.id);
+  const rows = page.locator('.sc-column-table tbody tr');
+  const checkCentres = async () => {
+    const centres = await rows.evaluateAll(rows => rows.map(row => [...row.querySelectorAll('input,textarea,select,button')].filter(control => !control.hidden && control.getBoundingClientRect().height > 0).map(control => { const bounds = control.getBoundingClientRect(); return bounds.y + bounds.height / 2; })));
+    centres.forEach(positions => expect(Math.max(...positions) - Math.min(...positions)).toBeLessThan(1));
+  };
+  await expect(rows).toHaveCount(3); await checkCentres();
+  const selectDisplays = await page.locator('.sc-column-table select:not([hidden])').evaluateAll(selects => {
+    const reference = document.createElement('select'); document.body.append(reference);
+    const display = getComputedStyle(reference).display; reference.remove();
+    return selects.map(select => ({ expected: display, actual: getComputedStyle(select).display }));
+  });
+  selectDisplays.forEach(display => expect(display.actual).toBe(display.expected));
+  const heights = await rows.evaluateAll(rows => rows.map(row => [...row.querySelectorAll('input:not([type="checkbox"]),textarea,select,button')].filter(control => !control.hidden).map(control => control.getBoundingClientRect().height)));
+  heights.forEach(values => expect(Math.max(...values) - Math.min(...values)).toBeLessThan(1));
+  await page.screenshot({ path: `/tmp/status-config-aligned-${testInfo.project.name}.png` });
+  const row = page.locator(`[data-status-config-column="${setup.checked.id}"]`);
+  const description = row.locator('textarea');
+  await description.fill('Opis kontroli z możliwością rozwinięcia pola i wpisania kilku linii.');
+  await description.evaluate(control => { control.style.height = '72px'; });
+  await checkCentres();
+  await row.locator('[data-sc-column-field="field_type"]').selectOption('text');
+  await expect(row.locator('[data-sc-column-field="state_set_id"]')).not.toBeVisible();
+  await checkCentres();
+  await page.locator('[data-sc-column-cancel]').click(); await page.locator('#config-full-close').click();
   await expectViewportContained(page);
 });
 
@@ -1882,8 +1915,10 @@ test('Status Pivot ma osobny widok grupy i podgrup oraz edytuje właściwy punkt
   await expect(firstTable.locator('thead [data-status-comparison-document]').first()).toHaveAttribute('colspan', '2');
   await expect(group.locator('.direct .status-comparison-legend')).toHaveCount(0);
   await expect(firstTable.locator('thead [data-status-cell]')).toHaveCount(0);
-  expect(Math.abs((await firstTable.locator('thead .status-comparison-scope-label').boundingBox()).width - (page.viewportSize().width <= 700 ? 160 : 240))).toBeLessThan(2);
-  for (const width of await firstTable.locator('thead [data-status-comparison-field]').evaluateAll(headers => headers.map(header => header.getBoundingClientRect().width))) expect(Math.abs(width - 88)).toBeLessThan(2);
+  expect((await firstTable.locator('thead .status-comparison-scope-label').boundingBox()).width).toBeGreaterThanOrEqual(page.viewportSize().width <= 700 ? 159 : 239);
+  const initialWidths = await firstTable.locator('thead [data-status-comparison-field]').evaluateAll(headers => headers.map(header => header.getBoundingClientRect().width));
+  for (const width of initialWidths) expect(width).toBeGreaterThanOrEqual(87);
+  expect(await firstTable.evaluate(wrap => wrap.querySelector('table').getBoundingClientRect().width + 1 >= wrap.clientWidth)).toBe(true);
   const unchanged = await page.evaluate(async board => (await fetch(`/api/status?board_id=${board}`).then(r => r.json())).map(point => ({ id: point.id, values: point.matrix_values, status: point.status, updated_at: point.updated_at })), setup.board.id);
   expect(unchanged.sort((a,b) => a.id-b.id)).toEqual(setup.points.map(point => ({ id: point.id, values: point.matrix_values, status: point.status, updated_at: point.updated_at })).sort((a,b) => a.id-b.id));
   for (const mode of ['global', 'within', '']) {
@@ -1918,7 +1953,8 @@ test('Status Pivot ma osobny widok grupy i podgrup oraz edytuje właściwy punkt
   await expect(missing).toHaveAttribute('colspan', '2'); await expect(missing).toHaveAttribute('rowspan', '3');
   await expect(missing).toHaveText('—');
   await page.screenshot({ path: `/tmp/status-pivot-metadata-${testInfo.project.name}.png` });
-  for (const width of await firstTable.locator('thead [data-status-comparison-field]').evaluateAll(headers => headers.map(header => header.getBoundingClientRect().width))) expect(Math.abs(width - 88)).toBeLessThan(2);
+  const editedWidths = await firstTable.locator('thead [data-status-comparison-field]').evaluateAll(headers => headers.map(header => header.getBoundingClientRect().width));
+  editedWidths.forEach((width, index) => expect(Math.abs(width - initialWidths[index])).toBeLessThan(2));
   const otherPlc = await page.evaluate(async id => fetch(`/api/status/${id}`).then(r => r.json()), setup.points[2].id);
   expect(otherPlc.matrix_values).toEqual(setup.points[2].matrix_values);
   await firstTable.locator(`[data-status-open="${setup.points[0].id}"]`).click();
@@ -1947,7 +1983,49 @@ test('Status Pivot ma osobny widok grupy i podgrup oraz edytuje właściwy punkt
   await page.reload(); await openView(page, 'status'); await page.locator(`[data-status-board="${setup.board.id}"]`).click();
   await expect(group.locator('.status-pivot-table')).toHaveCount(0);
   await expect(group.locator('tr[data-id]')).toHaveCount(5);
+  const headingFonts = await group.locator('thead th').evaluateAll(headers => headers.map(header => {
+    const label = header.querySelector('.matrix-sort-button > span') || header.querySelector(':scope > span') || header;
+    const style = getComputedStyle(label);
+    return [style.fontFamily, style.fontSize, style.fontWeight];
+  }));
+  expect(new Set(headingFonts.map(font => JSON.stringify(font))).size).toBe(1);
   await expectViewportContained(page);
+});
+
+test('Pivot wypełnia szerokość okna, zachowuje minima i ręczne rozmiary kolumn', async ({ page }, testInfo) => {
+  const setup = await createPivotExample(page, `Szerokość-${testInfo.project.name}-${Date.now()}`);
+  await page.evaluate(async group => fetch(`/api/status-groups/${group.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...group, pivot_view: 1 }) }), setup.group);
+  await page.reload(); await openView(page, 'status'); await page.locator(`[data-status-board="${setup.board.id}"]`).click();
+  const table = page.locator(`[data-status-matrix-group="${setup.group.id}"] .direct .status-pivot-table`);
+  const originalViewport = page.viewportSize();
+  const checkFit = async () => {
+    await expect.poll(() => table.evaluate(wrap => Math.abs(wrap.querySelector('table').getBoundingClientRect().width - Math.max(wrap.clientWidth, parseFloat(wrap.querySelector('table').style.minWidth))))).toBeLessThan(2);
+    const widths = await table.locator('colgroup col').evaluateAll(columns => columns.map(column => column.getBoundingClientRect().width));
+    expect(widths[0]).toBeGreaterThanOrEqual(159);
+    widths.slice(1).forEach(width => expect(width).toBeGreaterThanOrEqual(87));
+  };
+  for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }, { width: 1280, height: 720 }]) {
+    await page.setViewportSize(viewport); await checkFit();
+    if (viewport.width > 700) expect(await table.evaluate(wrap => wrap.scrollWidth - wrap.clientWidth)).toBeLessThan(2);
+    else expect(await table.evaluate(wrap => wrap.scrollWidth > wrap.clientWidth)).toBe(true);
+  }
+  // Resize every column, including the final automatic column, in a table that already fills the viewport.
+  const headings = table.locator('thead [data-status-column-key]');
+  for (let index = 0; index < await headings.count(); index++) {
+    const heading = headings.nth(index), handle = heading.locator('[data-status-column-resizer]');
+    await handle.scrollIntoViewIfNeeded();
+    const before = (await heading.boundingBox()).width, box = await handle.boundingBox();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2); await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 + 20, box.y + box.height / 2); await page.mouse.up();
+    expect(Math.abs((await heading.boundingBox()).width - before - 20)).toBeLessThan(2);
+  }
+  const resized = await headings.evaluateAll(headers => headers.map(header => header.getBoundingClientRect().width));
+  await page.reload(); await openView(page, 'status'); await page.locator(`[data-status-board="${setup.board.id}"]`).click();
+  const restored = await headings.evaluateAll(headers => headers.map(header => header.getBoundingClientRect().width));
+  restored.forEach((width, index) => expect(Math.abs(width - resized[index])).toBeLessThan(2));
+  await page.setViewportSize({ width: 390, height: 844 }); await checkFit();
+  expect((await table.locator('thead .status-comparison-scope-label').boundingBox()).width).toBeLessThan(200);
+  await page.setViewportSize(originalViewport); await expectViewportContained(page);
 });
 
 test('porównanie Pivot zachowuje duplikaty, tekst, drzewo obszarów i przewinięcie po edycji', async ({ page }, testInfo) => {

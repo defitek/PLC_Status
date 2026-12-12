@@ -8,6 +8,7 @@
   --todo-soft:#eef2f7; --progress-soft:#e7efff; --done-soft:#e4f5ec; --shadow:0 18px 48px #14213d22;
   --logo-start:#b9d9ff; --logo-mid:#5ea8ff; --logo-end:#006fff; --on-accent:#fff;
   --status-progress:#1769d2; --status-progress-soft:#e7f1ff; --status-ready:#925d00; --status-ready-soft:#fff2cc;
+  --status-unchecked:#6d28d9; --status-unchecked-soft:#efe7fc;
   --status-done:#117a4d; --status-done-soft:#e4f5ec; --status-blocked:#b42318; --status-blocked-soft:#ffebe9;
   --today-surface:color-mix(in srgb,var(--blue) 6%,var(--surface)); --today-border:color-mix(in srgb,var(--blue) 55%,var(--line));
   font-family:"Segoe UI",Arial,sans-serif; color-scheme:light;
@@ -19,7 +20,8 @@ button { cursor:pointer; }
 /* Shared control tokens: regular forms and compact operational tables. */
 :root {
   --control-height:34px; --control-padding:7px 10px; --control-radius:6px;
-  --control-font-size:11px; --control-font-weight:650; --control-gap:6px;
+  --control-font-size:11px; --control-font-weight:650;
+  --table-heading-font-size:11px; --table-heading-font-weight:500; --control-gap:6px;
   --control-focus:0 0 0 3px color-mix(in srgb,var(--blue) 22%,transparent);
 }
 :is(.filters,.tablewrap,.inline-edit-popover,.module-toolbar) {
@@ -92,7 +94,7 @@ main { min-width:0; padding:20px; }
 .tablewrap { overflow:auto; }
 table { width:100%; border-collapse:collapse; }
 th,td { padding:10px; border-bottom:1px solid var(--line); font-size:13px; text-align:left; vertical-align:top; }
-th { position:sticky; top:0; z-index:2; color:var(--muted); background:var(--panel-alt); font-size:11px; white-space:nowrap; }
+th { position:sticky; top:0; z-index:2; color:var(--muted); background:var(--panel-alt); font-size:var(--table-heading-font-size); font-weight:var(--table-heading-font-weight); white-space:nowrap; }
 th.sortable { cursor:pointer; user-select:none; }
 th.sortable:hover { color:var(--blue); }
 thead .filters th { top:35px; padding:5px; }
@@ -102,6 +104,7 @@ tbody tr[data-id]:hover { background:var(--panel-alt); }
 .maincell { min-width:230px; font-weight:650; }
 .sub { display:block; margin-top:3px; color:var(--muted); font-size:11px; font-weight:400; }
 .badge { display:inline-block; padding:3px 7px; color:var(--muted); background:var(--badge-soft); border-radius:99px; font-size:11px; font-weight:700; white-space:nowrap; }
+.badge.unchecked { color:var(--status-unchecked); background:var(--status-unchecked-soft); }
 .badge.green { color:var(--status-done); background:var(--status-done-soft); }
 .badge.blue { color:var(--status-progress); background:var(--status-progress-soft); }
 .badge.amber { color:var(--status-ready); background:var(--status-ready-soft); }
@@ -523,7 +526,7 @@ dialog::backdrop { background:#101827a3; }
 .status-symbol-legend small { font-size:8px; white-space:nowrap; }
 .status-symbol { display:inline-flex; align-items:center; justify-content:center; flex:0 0 24px; width:24px; height:24px; padding:0; color:var(--muted); vertical-align:middle; background:var(--badge-soft); border:1px solid color-mix(in srgb,currentColor 30%,var(--line)); border-radius:999px; font-size:15px; font-weight:800; line-height:1; font-family:Arial,sans-serif; }.status-symbol>i { display:grid; place-items:center; width:1em; height:1em; font-style:normal; line-height:1; }.status-symbol>svg { width:18px; height:18px; overflow:visible; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }.status-symbol>svg .status-icon-fill { fill:currentColor; stroke:none; }
 .status-symbol.ready { color:var(--status-ready); background:var(--status-ready-soft); }.status-symbol.progress { color:var(--status-progress); background:var(--status-progress-soft); }
-.status-symbol.blocked,.status-symbol.retest { color:var(--status-blocked); background:var(--status-blocked-soft); }.status-symbol.done { color:var(--status-done); background:var(--status-done-soft); }.status-symbol.na,.status-symbol.unchecked { color:var(--muted); }
+.status-symbol.blocked,.status-symbol.retest { color:var(--status-blocked); background:var(--status-blocked-soft); }.status-symbol.done { color:var(--status-done); background:var(--status-done-soft); }.status-symbol.na { color:var(--muted); }.status-symbol.unchecked { color:var(--status-unchecked); background:var(--status-unchecked-soft); border-color:color-mix(in srgb,currentColor 60%,var(--line)); }
 .status-symbol.interactive { transition:transform .12s ease,box-shadow .12s ease; }.matrix-cell button:hover .status-symbol.interactive { transform:scale(1.08); box-shadow:0 0 0 2px color-mix(in srgb,currentColor 18%,transparent); }
 .status-symbol-legend.compact { flex-wrap:nowrap; gap:4px 8px; max-width:100%; padding:2px 4px; overflow-x:auto; white-space:nowrap; }.status-symbol-legend.compact>span { grid-template-columns:18px auto; gap:3px; }.status-symbol-legend.compact .status-symbol { width:18px; height:18px; flex-basis:18px; font-size:11px; }.status-symbol-legend.compact .status-symbol>svg { width:14px; height:14px; }.status-symbol-legend.compact small { font-size:7px; }
 .status-state-config { grid-column:1/-1; width:min(100%,900px); padding:9px; }.status-state-config>header { display:flex; gap:10px; align-items:center; justify-content:space-between; }.status-state-config>header h3 { margin:0; }.status-state-config>header .sub { display:block; max-width:660px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }.status-state-config .settings-row { display:grid; grid-template-columns:auto minmax(0,1fr) auto auto auto; gap:7px; min-height:34px; padding:4px 6px; }.status-state-config .settings-row .sub { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }.status-state-config .dictionary-legend { display:grid; place-items:center; }.dictionary-row { display:grid; grid-template-columns:auto minmax(0,1fr) auto auto; gap:7px; }.dictionary-add { display:grid; grid-template-columns:minmax(120px,.7fr) minmax(180px,1.3fr) auto; }
@@ -566,7 +569,7 @@ dialog::backdrop { background:#101827a3; }
 .status-matrix-table { max-height:none; overflow:auto; }
 .status-matrix-table table { width:max-content; min-width:100%; table-layout:fixed; font-size:10px; }
 .status-matrix-table th { position:sticky; top:0; z-index:2; min-width:92px; padding:6px 8px; text-align:center; vertical-align:middle; background:var(--surface); }
-.matrix-sort-button { display:flex; gap:5px; align-items:center; justify-content:center; width:100%; min-width:0; min-height:26px; overflow:hidden; padding:3px 5px; color:var(--muted); background:transparent; border:0; border-radius:5px; font-size:9px; font-weight:800; }.matrix-sort-button span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }.matrix-sort-button i { flex:0 0 auto; color:var(--blue); font-size:9px; font-style:normal; }.matrix-sort-button:hover,.matrix-sort-button.active { color:var(--blue); background:var(--blue-soft); }
+.matrix-sort-button { display:flex; gap:5px; align-items:center; justify-content:center; width:100%; min-width:0; min-height:26px; overflow:hidden; padding:3px 5px; color:var(--muted); background:transparent; border:0; border-radius:5px; font:inherit; }.matrix-sort-button span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }.matrix-sort-button i { flex:0 0 auto; color:var(--blue); font-size:9px; font-style:normal; }.matrix-sort-button:hover,.matrix-sort-button.active { color:var(--blue); background:var(--blue-soft); }
 .status-resizable-column { overflow:visible; }.status-column-resizer { position:absolute; top:0; right:-4px; z-index:7; width:9px; height:100%; cursor:col-resize; touch-action:none; }.status-column-resizer::after { position:absolute; top:18%; bottom:18%; left:4px; width:1px; content:""; background:transparent; }.status-column-resizer:hover::after,.status-column-resizing .status-column-resizer::after { background:var(--blue); }.status-column-resizing { cursor:col-resize!important; user-select:none!important; }.status-column-resizing * { cursor:col-resize!important; }
 .status-matrix-table th:first-child { left:0; z-index:3; min-width:140px; }.status-matrix-table th small { display:block; margin-top:2px; color:var(--muted); font-size:7px; font-weight:400; }
 .status-matrix-table td { min-width:92px; overflow:hidden; padding:3px 6px; text-align:center; }.status-matrix-table td:first-child { position:sticky; left:0; z-index:1; min-width:140px; background:var(--surface); }
