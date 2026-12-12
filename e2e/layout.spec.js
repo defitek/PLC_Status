@@ -1877,8 +1877,13 @@ test('Status Pivot ma osobny widok grupy i podgrup oraz edytuje właściwy punkt
     await expect(scope).toContainText(plc.group_path_label || plc.group_name || plc.leaf_code || plc.code);
     await expect(scope.locator('small')).toHaveText(plc.leaf_code || plc.code);
   }
-  await expect(group.locator('.direct .status-comparison-legend [data-status-comparison-legend]')).toHaveText(['1Delivered', '2Checked']);
+  await expect(firstTable.locator('thead tr')).toHaveCount(2);
+  await expect(firstTable.locator('thead tr:last-child th > span')).toHaveText(['Delivered', 'Checked', 'Delivered', 'Checked']);
+  await expect(firstTable.locator('thead [data-status-comparison-document]').first()).toHaveAttribute('colspan', '2');
+  await expect(group.locator('.direct .status-comparison-legend')).toHaveCount(0);
   await expect(firstTable.locator('thead [data-status-cell]')).toHaveCount(0);
+  expect(Math.abs((await firstTable.locator('thead .status-comparison-scope-label').boundingBox()).width - (page.viewportSize().width <= 700 ? 160 : 240))).toBeLessThan(2);
+  for (const width of await firstTable.locator('thead [data-status-comparison-field]').evaluateAll(headers => headers.map(header => header.getBoundingClientRect().width))) expect(Math.abs(width - 88)).toBeLessThan(2);
   const unchanged = await page.evaluate(async board => (await fetch(`/api/status?board_id=${board}`).then(r => r.json())).map(point => ({ id: point.id, values: point.matrix_values, status: point.status, updated_at: point.updated_at })), setup.board.id);
   expect(unchanged.sort((a,b) => a.id-b.id)).toEqual(setup.points.map(point => ({ id: point.id, values: point.matrix_values, status: point.status, updated_at: point.updated_at })).sort((a,b) => a.id-b.id));
   for (const mode of ['global', 'within', '']) {
@@ -1895,6 +1900,7 @@ test('Status Pivot ma osobny widok grupy i podgrup oraz edytuje właściwy punkt
   await expect(page.locator('.matrix-status-popover')).not.toBeVisible();
   const edited = await page.evaluate(async id => fetch(`/api/status/${id}`).then(r => r.json()), setup.points[0].id);
   expect(edited.matrix_values[setup.checked.id]).toBe('Done');
+  for (const width of await firstTable.locator('thead [data-status-comparison-field]').evaluateAll(headers => headers.map(header => header.getBoundingClientRect().width))) expect(Math.abs(width - 88)).toBeLessThan(2);
   const otherPlc = await page.evaluate(async id => fetch(`/api/status/${id}`).then(r => r.json()), setup.points[2].id);
   expect(otherPlc.matrix_values).toEqual(setup.points[2].matrix_values);
   await firstTable.locator(`[data-status-open="${setup.points[0].id}"]`).click();
@@ -1951,21 +1957,26 @@ test('porównanie Pivot zachowuje duplikaty, tekst, drzewo obszarów i przewini�
   }, setup);
   await page.reload(); await openView(page, 'status'); await page.locator(`[data-status-board="${setup.board.id}"]`).click();
   const table = page.locator(`[data-status-matrix-group="${setup.group.id}"] .direct .status-pivot-table`);
-  await expect(table).toHaveCount(1); await expect(table.locator('thead tr')).toHaveCount(1);
+  await expect(table).toHaveCount(1); await expect(table.locator('thead tr')).toHaveCount(2);
   await expect(table.locator('thead [data-status-comparison-document]')).toHaveCount(9);
   await expect(table.locator('thead')).toContainText('Wersja: R2');
-  await expect(table.locator('[data-status-comparison-scope]')).toHaveCount(20);
-  const duplicates = table.locator(`[data-status-comparison-scope="plc:${setup.plcs[0].id}"] td`).filter({ has: page.locator(`[data-status-comparison-point="${setup.points[0].id}"]`) });
-  await expect(duplicates.locator('[data-status-comparison-point]')).toHaveCount(2);
-  await expect(duplicates.locator('.status-comparison-identifier')).toHaveText([setup.points[0].test_id, extra.duplicate.test_id]);
+  await expect(table.locator('[data-status-comparison-scope] > th')).toHaveCount(20);
+  const duplicates = table.locator(`[data-status-comparison-scope="plc:${setup.plcs[0].id}"]`);
+  await expect(duplicates).toHaveCount(2);
+  await expect(duplicates.locator('th')).toHaveAttribute('rowspan', '2');
+  for (const point of [setup.points[0], extra.duplicate]) {
+    await expect(duplicates.locator(`td[data-status-comparison-point="${point.id}"]`)).toHaveCount(3);
+    await expect(duplicates.locator(`td[data-status-comparison-point="${point.id}"] .status-comparison-identifier:not([aria-hidden])`)).toHaveText(point.test_id);
+    await expect(duplicates.locator(`[data-status-open="${point.id}"]`)).toHaveCount(1);
+  }
   const note = table.locator(`[data-status-cell][data-id="${extra.duplicate.id}"][data-column="${extra.note.id}"]`);
   await expect(note).toHaveText('Osobny punkt');
   await note.click(); await page.locator('.matrix-text-popover input').fill('Sprawdzono duplikat');
   await page.locator('.matrix-text-popover .confirm').click(); await expect(note).toHaveText('Sprawdzono duplikat');
   await expect(table.locator('.status-comparison-empty').first()).toHaveText('—');
   const areaToggle = table.locator(`.status-comparison-area [data-status-global-toggle]`).filter({ hasText: 'Linia porównawcza' });
-  await areaToggle.click(); await expect(table.locator('[data-status-comparison-scope]')).toHaveCount(2);
-  await areaToggle.click(); await expect(table.locator('[data-status-comparison-scope]')).toHaveCount(20);
+  await areaToggle.click(); await expect(table.locator('[data-status-comparison-scope] > th')).toHaveCount(2);
+  await areaToggle.click(); await expect(table.locator('[data-status-comparison-scope] > th')).toHaveCount(20);
   const before = await table.evaluate(element => {
     const top = element.querySelector('thead').getBoundingClientRect().top;
     const left = element.querySelector('tbody th').getBoundingClientRect().left;
@@ -1975,7 +1986,7 @@ test('porównanie Pivot zachowuje duplikaty, tekst, drzewo obszarów i przewini�
   expect(before.scrollable).toBe(true);
   const after = await table.evaluate(element => ({ top: element.querySelector('thead').getBoundingClientRect().top, left: element.querySelector('tbody th').getBoundingClientRect().left }));
   expect(Math.abs(after.top - before.top)).toBeLessThan(2); expect(Math.abs(after.left - before.left)).toBeLessThan(2);
-  const heading = table.locator('thead [data-status-comparison-document]').last();
+  const heading = table.locator('thead tr:last-child th').last();
   const handle = heading.locator('[data-status-column-resizer]'); await handle.scrollIntoViewIfNeeded();
   const width = (await heading.boundingBox()).width, bounds = await handle.boundingBox();
   await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2); await page.mouse.down();
@@ -1987,6 +1998,79 @@ test('porównanie Pivot zachowuje duplikaty, tekst, drzewo obszarów i przewini�
   await page.locator('[data-matrix-status-value="Done"]').click();
   await expect(page.locator('.matrix-status-popover')).not.toBeVisible();
   expect(await table.evaluate(element => ({ left: element.scrollLeft, top: element.scrollTop }))).toEqual(position);
+  await expectViewportContained(page);
+});
+
+test('Pivot obsługuje mieszane podpunkty, własne stany i układy bez widocznych pól', async ({ page }, testInfo) => {
+  const setup = await createPivotExample(page, `Nietypowy-${testInfo.project.name}-${Date.now()}`);
+  const extra = await page.evaluate(async setup => {
+    const request = async (path, method, body) => {
+      const response = await fetch(path, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const value = await response.json(); if (!response.ok) throw new Error(value.error); return value;
+    };
+    await request(`/api/status-groups/${setup.group.id}`, 'PATCH', { ...setup.group, pivot_view: 1 });
+    const note = await request(`/api/status-groups/${setup.group.id}/columns`, 'POST', { name: 'Opis dla pracownika — dłuższa nazwa pola', column_role: 'subpoint', field_type: 'text' });
+    const set = await request('/api/status-state-sets', 'POST', { name: `Odbiór ${setup.board.id}`, state_ids: [] });
+    const custom = await request('/api/status-workflow-states', 'POST', { state_set_id: set.id, label: `Zaakceptowane ${setup.board.id}`, icon: '✓', counts_as_done: 1 });
+    const check = await request(`/api/status-groups/${setup.group.id}/columns`, 'POST', { name: 'Odbiór końcowy', column_role: 'subpoint', field_type: 'status', state_set_id: set.id, include_in_progress: 1 });
+    const own = await request(`/api/status-groups/${setup.group.id}/subgroups`, 'POST', { name: 'Własny układ', pivot_view: 1 });
+    const ownName = await request(`/api/status-groups/${setup.group.id}/subgroups/${own.id}/columns`, 'POST', { name: 'Osobna nazwa', column_role: 'basic', field_type: 'text' });
+    const ownCheck = await request(`/api/status-groups/${setup.group.id}/subgroups/${own.id}/columns`, 'POST', { name: 'Osobna kontrola', column_role: 'subpoint', field_type: 'status', state_set_id: set.id });
+    await request('/api/status', 'POST', { controller: setup.plcs[0].code, board_id: setup.board.id, status_group_id: setup.group.id, status_subgroup_id: own.id, matrix_values: { [ownName.id]: 'Osobny dokument', [ownCheck.id]: custom.value } });
+    const group = name => request('/api/status-groups', 'POST', { name, board_id: setup.board.id, pivot_view: 1 });
+    const column = (group, name, role = 'subpoint', type = 'text') => request(`/api/status-groups/${group.id}/columns`, 'POST', { name, column_role: role, field_type: type });
+    const point = (group, body) => request('/api/status', 'POST', { controller: setup.plcs[0].code, board_id: setup.board.id, status_group_id: group.id, ...body });
+    const basicOnly = await group('Tylko kolumny podstawowe');
+    const name = await column(basicOnly, 'Nazwa', 'basic');
+    const basicPoint = await point(basicOnly, { matrix_values: { [name.id]: 'BFW' } });
+    const textOnly = await group('Tylko podpunkty tekstowe');
+    const text = await column(textOnly, 'Uwagi');
+    const textPoint = await point(textOnly, { function_detail: 'Kontrola bez kolumn podstawowych', matrix_values: { [text.id]: 'Tekst przed edycją' } });
+    const noColumns = await group('Bez kolumn');
+    const emptyPoint = await point(noColumns, { function_detail: 'Punkt bez skonfigurowanych kolumn' });
+    return { note, custom, check, own, basicOnly, basicPoint, textOnly, text, textPoint, noColumns, emptyPoint };
+  }, setup);
+  await page.reload(); await openView(page, 'status'); await page.locator(`[data-status-board="${setup.board.id}"]`).click();
+  const group = page.locator(`[data-status-matrix-group="${setup.group.id}"]`);
+  const table = group.locator('.direct .status-pivot-table');
+  await expect(table.locator('thead [data-status-comparison-document]').first()).toHaveAttribute('colspan', '4');
+  const own = group.locator(`[data-status-matrix-subgroup="${extra.own.id}"]`);
+  await expect(own.locator('thead [data-status-comparison-document]')).toHaveAttribute('colspan', '1');
+  await expect(own.locator('thead tr:last-child th > span')).toHaveText(['Osobna kontrola']);
+  await expect(table.locator('thead tr:last-child th > span')).toHaveText(Array(2).fill(['Delivered', 'Checked', extra.note.name, 'Odbiór końcowy']).flat());
+  const customCell = table.locator(`[data-status-cell][data-id="${setup.points[0].id}"][data-column="${extra.check.id}"]`);
+  await customCell.click();
+  await expect(page.locator('.matrix-status-options')).toContainText(extra.custom.label);
+  await expect(page.locator('[data-matrix-status-value="Done"]')).toHaveCount(0);
+  await page.locator(`[data-matrix-status-value="${extra.custom.value}"]`).click();
+  const picker = page.locator('#status-panel .column-picker'); await picker.locator(':scope > summary').click();
+  const options = picker.locator('.column-picker-group').filter({ has: page.locator('summary > span', { hasText: setup.group.name }) });
+  await options.locator(':scope > summary').click();
+  await options.locator(`[data-column-toggle="matrix_${setup.delivered.id}"]`).uncheck();
+  await expect(table.locator('thead [data-status-comparison-document]').first()).toHaveAttribute('colspan', '3');
+  await expect(table.locator('thead [data-status-comparison-field]').first()).toHaveAttribute('data-status-comparison-field', String(setup.checked.id));
+  await expect(picker).toHaveAttribute('open', '');
+  await options.locator('[data-column-group-clear]').click();
+  await expect(table.locator('thead tr:last-child th > span')).toHaveText(['Szczegóły', 'Szczegóły']);
+  await expect(group.locator('.direct .status-comparison-notice')).toContainText('Wszystkie podpunkty są ukryte');
+  await expect(table.locator(`[data-status-open="${setup.points[0].id}"]`)).toHaveCount(1);
+  await options.locator('[data-column-group-all]').click();
+  await expect(table.locator('thead [data-status-comparison-document]').first()).toHaveAttribute('colspan', '4');
+  await picker.locator(':scope > summary').click();
+  const basic = page.locator(`[data-status-matrix-group="${extra.basicOnly.id}"]`);
+  await expect(basic.locator('.status-comparison-notice')).toContainText('Brak podpunktów');
+  await basic.locator(`[data-status-open="${extra.basicPoint.id}"]`).click(); await expect(page.locator('#modal')).toBeVisible(); await page.locator('#close').click();
+  const empty = page.locator(`[data-status-matrix-group="${extra.noColumns.id}"]`);
+  await expect(empty.locator('thead')).toContainText('Punkt bez skonfigurowanych kolumn');
+  await expect(empty.locator(`[data-status-open="${extra.emptyPoint.id}"]`)).toHaveCount(1);
+  const text = page.locator(`[data-status-matrix-group="${extra.textOnly.id}"]`);
+  await expect(text.locator('thead')).toContainText('Kontrola bez kolumn podstawowych');
+  await expect(text.locator('thead tr:last-child')).toHaveText('Uwagi');
+  await text.locator(`[data-status-cell][data-id="${extra.textPoint.id}"][data-column="${extra.text.id}"]`).click();
+  await page.locator('.matrix-text-popover input').fill('Dłuższy tekst po edycji, który może zawijać się w komórce');
+  await page.locator('.matrix-text-popover .confirm').click();
+  await expect(text.locator('.matrix-text-value')).toHaveText('Dłuższy tekst po edycji, który może zawijać się w komórce');
+  await page.screenshot({ path: `/tmp/status-pivot-edge-${testInfo.project.name}.png` });
   await expectViewportContained(page);
 });
 

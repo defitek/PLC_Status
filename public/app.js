@@ -1,4 +1,4 @@
-import { matchesStatusStates, statusPivotMinWidth, statusPivotTableHtml } from './modules/status-pivot.js?v=2.0.0';
+import { matchesStatusStates, statusPivotWidthStyle, statusPivotTableHtml } from './modules/status-pivot.js?v=2.1.0';
 import { createStatusStateSetUI } from './modules/status-state-sets.js?v=1.0.0';
 import { createStatusColumnUI } from './modules/status-columns.js?v=1.1.0';
 import { createStatusConfiguratorUI } from './modules/status-configurator.js?v=1.3.0';
@@ -730,7 +730,13 @@ function installDropdownLayers() {
   document.addEventListener('close', event => {
     if (event.target instanceof HTMLDialogElement) event.target.querySelectorAll(selector).forEach(menu => { menu.open = false; });
   }, true);
-  document.addEventListener('scroll', event => { if (!event.target.closest?.('.dropdown-layer')) closeMenus(); }, true);
+  document.addEventListener('scroll', event => {
+    if (event.target.closest?.('.dropdown-layer')) return;
+    // Scrolling another pane, including a redrawn matrix, leaves the menu's anchor in place.
+    document.querySelectorAll(selector).forEach(menu => {
+      if (menu.open && (!(event.target instanceof Element) || event.target.contains(menu))) menu.open = false;
+    });
+  }, true);
   window.addEventListener('resize', closeMenus);
 }
 
@@ -5343,7 +5349,7 @@ function bindStatusColumnResizers(root) {
       element.style.maxWidth = `${width}px`;
       const table = element.closest('.status-pivot-table table'); if (table) pivotTables.add(table);
     });
-    pivotTables.forEach(table => { table.style.minWidth = `${statusPivotMinWidth([...table.querySelectorAll('colgroup col')].map(column => column.dataset.statusColumnKey), ensureStatusColumnWidths())}px`; });
+    pivotTables.forEach(table => { const width = statusPivotWidthStyle([...table.querySelectorAll('colgroup col')].map(column => column.dataset.statusColumnKey), ensureStatusColumnWidths()); table.style.width = width; table.style.minWidth = width; });
   };
   handles.forEach(handle => {
     handle.addEventListener('pointerdown', event => {
@@ -5354,7 +5360,7 @@ function bindStatusColumnResizers(root) {
       const startX = event.clientX; const startWidth = header?.getBoundingClientRect().width || 92;
       document.body.classList.add('status-column-resizing');
       const move = moveEvent => {
-        const width = Math.max(key.startsWith('comparison-scope:') ? 160 : key.startsWith('comparison-doc:') ? 150 : key === 'controller' ? 64 : 72, Math.min(560, Math.round(startWidth + moveEvent.clientX - startX)));
+        const width = Math.max(key.startsWith('comparison-scope:') ? 160 : key.startsWith('comparison-field:') ? key.endsWith(':text') ? 120 : 88 : key === 'controller' ? 64 : 72, Math.min(560, Math.round(startWidth + moveEvent.clientX - startX)));
         ensureStatusColumnWidths()[key] = width;
         applyWidth(key, width);
       };
@@ -7051,7 +7057,7 @@ async function editStatusGroup(id = null) {
   const result = await uiForm({ title: item ? 'Edytuj grupę statusu' : 'Dodaj grupę statusu', description: 'Grupa może mieć własne kolumny albo dziedziczyć układ z dowolnej innej grupy lub podgrupy.', submitLabel: item ? 'Zapisz grupę' : 'Dodaj grupę', fields: [
     { name: 'name', label: 'Nazwa grupy', value: item?.name || '', required: true },
     { name: 'inheritance_source', label: 'Układ kolumn i podpunktów', type: 'select', value: statusInheritanceValue(item), options: statusInheritanceOptions(item?.id), full: true },
-    { name: 'pivot_view', label: 'Pivot — porównanie obszarów i sterowników', type: 'checkbox', value: Boolean(item?.pivot_view), full: true, hint: 'Wiersze: obszary i sterowniki. Kolumny: nazwy z kolumn podstawowych. Komórki: stany podpunktów. Dotyczy punktów bezpośrednio w tej grupie; podgrupy mają osobne ustawienie.' },
+    { name: 'pivot_view', label: 'Pivot — porównanie obszarów i sterowników', type: 'checkbox', value: Boolean(item?.pivot_view), full: true, hint: 'Wiersze: obszary i sterowniki. Nagłówki: nazwa z kolumn podstawowych i osobne kolumny podpunktów. Dotyczy punktów bezpośrednio w tej grupie; podgrupy mają osobne ustawienie.' },
     { name: 'description', label: 'Opis (opcjonalnie)', type: 'textarea', value: item?.description || '', rows: 3, full: true }
   ] });
   if (!result) return;
@@ -7123,7 +7129,7 @@ async function editStatusSubgroup(groupId, id = null) {
   const fields = [
     { name: 'name', label: 'Nazwa podgrupy', value: item?.name || '', required: true },
     { name: 'inheritance_source', label: 'Układ kolumn i podpunktów', type: 'select', value: statusInheritanceValue(item, true), options: statusInheritanceOptions(group.id, item?.id, true), full: true },
-    { name: 'pivot_view', label: 'Pivot — porównanie obszarów i sterowników', type: 'checkbox', value: Boolean(item?.pivot_view), full: true, hint: 'Wiersze: obszary i sterowniki. Kolumny: nazwy z kolumn podstawowych. Komórki: stany podpunktów. Dotyczy tylko tej podgrupy, niezależnie od widoku grupy i źródła kolumn.' },
+    { name: 'pivot_view', label: 'Pivot — porównanie obszarów i sterowników', type: 'checkbox', value: Boolean(item?.pivot_view), full: true, hint: 'Wiersze: obszary i sterowniki. Nagłówki: nazwa z kolumn podstawowych i osobne kolumny podpunktów. Dotyczy tylko tej podgrupy, niezależnie od widoku grupy i źródła kolumn.' },
     { name: 'description', label: 'Opis (opcjonalnie)', type: 'textarea', value: item?.description || '', rows: 3, full: true }
   ];
   const result = await uiForm({ title: item ? `Edytuj podgrupę · ${group.name}` : `Dodaj podgrupę · ${group.name}`, submitLabel: item ? 'Zapisz podgrupę' : 'Dodaj podgrupę', fields });
