@@ -1046,7 +1046,7 @@ dialog>.dialog-actions .primary,dialog>form>.dialog-actions .primary { min-width
 
 .operations-shell { display:grid; grid-template-rows:auto minmax(0,1fr); min-height:100%; background:var(--surface); border:1px solid var(--line); border-radius:11px; overflow:hidden; }
 .operations-tabs { display:flex; gap:7px; padding:6px; overflow-x:auto; background:color-mix(in srgb,var(--panel-alt) 80%,var(--bg)); border-bottom:1px solid color-mix(in srgb,var(--blue) 24%,var(--line)); box-shadow:0 4px 14px color-mix(in srgb,var(--text) 7%,transparent); }
-.operations-tabs button { display:flex; gap:7px; align-items:center; flex:0 0 auto; min-height:36px; padding:7px 13px; color:var(--text); white-space:nowrap; background:var(--surface); border:1px solid var(--line); border-radius:7px; font-weight:750; }
+.operations-tabs button { display:flex; gap:7px; align-items:center; flex:0 0 auto; min-height:30px; padding:5px 10px; color:var(--text); white-space:nowrap; background:var(--surface); border:1px solid var(--line); border-radius:7px; font-weight:750; }
 .operations-tabs button:hover { color:var(--blue); border-color:var(--blue); }.operations-tabs button b { min-width:20px; padding:2px 5px; color:var(--blue); background:var(--blue-soft); border-radius:99px; font-size:8px; }
 .operations-tabs button.active { color:var(--on-accent); background:var(--blue); border-color:var(--blue); box-shadow:0 3px 10px color-mix(in srgb,var(--blue) 28%,transparent); }.operations-tabs button.active b { color:inherit; background:color-mix(in srgb,var(--on-accent) 18%,transparent); }
 #operations-content { min-height:0; overflow:auto; }.operation-view { padding:12px; }.operation-head { display:flex; justify-content:space-between; gap:14px; align-items:center; margin-bottom:10px; }.operation-head h2,.operation-head p { margin:0; }.operation-head h2 { font-size:16px; }.operation-head p { margin-top:2px; color:var(--muted); font-size:9px; }.operation-actions { display:flex; gap:5px; flex-wrap:wrap; }.operation-summary { color:var(--blue); font-size:10px; font-weight:750; }
@@ -2045,14 +2045,17 @@ input:is([type=checkbox],[type=radio]) { accent-color:var(--blue); cursor:pointe
 .planner-table .plan-chip.project-work .mode-label,
 .planner-table .combined-plan-segment.project { background-color:var(--project-color,#2563eb); background-image:none; }
 .planner-table .plan-chip.project-work.offline-work .mode-label,
+.personal-plan-chip .combined-plan-segment.project.offline-work,
 .planner-table .combined-plan-segment.project.offline-work {
   background-image:repeating-linear-gradient(0deg,transparent 0 4px,color-mix(in srgb,var(--project-contrast,#fff) 25%,transparent) 4px 5px),repeating-linear-gradient(90deg,transparent 0 4px,color-mix(in srgb,var(--project-contrast,#fff) 25%,transparent) 4px 5px);
 }
 .planner-table .plan-chip.project-work.night-shift .mode-label,
+.personal-plan-chip .combined-plan-segment.project.night-shift,
 .planner-table .combined-plan-segment.project.night-shift {
   background-image:repeating-linear-gradient(135deg,transparent 0 5px,color-mix(in srgb,var(--project-contrast,#fff) 32%,transparent) 5px 6px);
 }
 .planner-table .plan-chip.project-work.offline-work.night-shift .mode-label,
+.personal-plan-chip .combined-plan-segment.project.offline-work.night-shift,
 .planner-table .combined-plan-segment.project.offline-work.night-shift {
   background-image:repeating-linear-gradient(135deg,transparent 0 5px,color-mix(in srgb,var(--project-contrast,#fff) 32%,transparent) 5px 6px),repeating-linear-gradient(0deg,transparent 0 4px,color-mix(in srgb,var(--project-contrast,#fff) 22%,transparent) 4px 5px),repeating-linear-gradient(90deg,transparent 0 4px,color-mix(in srgb,var(--project-contrast,#fff) 22%,transparent) 4px 5px);
 }

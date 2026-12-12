@@ -1,0 +1,13 @@
+/* Project totals scroll vertically; only the overall total remains pinned. */
+.planner-unified .planner-table tfoot .requirement-project-row td { position:static; }
+.planner-unified .planner-table tfoot .requirement-project-row th { top:auto; bottom:auto; }
+
+@media (max-width:760px) {
+  /* Keep the pinned controls usable without covering most of the plan. */
+  .planner-command .planner-controls { flex-wrap:nowrap; align-items:center; max-width:100%; overflow-x:auto; padding:6px; }
+  .planner-command .planner-controls>* { flex:0 0 auto; white-space:nowrap; }
+  .planner-command .planner-controls .planner-raw-controls { flex-wrap:nowrap; }
+  .planner-command .planner-controls .planner-range-label { display:none; }
+  .planner-controls-manager #planner-show-hours { margin-left:0; }
+  .planner-unified .planner-scroll { max-height:max(210px,calc(100dvh - var(--plan-header-height,180px) - 190px)); scroll-padding-block:82px 42px; }
+}

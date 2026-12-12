@@ -70,6 +70,39 @@ function totp(secret) {
   return String((digest.readUInt32BE(offset) & 0x7fffffff) % 1_000_000).padStart(6, '0');
 }
 
+test('API keeps draft announcements and meeting revisions private across search, history and timelines', async t => {
+  const { baseUrl } = await startApplication(t);
+  const admin = await login(baseUrl, 'security-admin', 'security-test-password');
+  const projectId = admin.data.projects[0].id;
+  await selectProject(baseUrl, admin.cookie, projectId);
+  const create = async (path, body, method = 'POST') => {
+    const response = await request(baseUrl, path, { cookie: admin.cookie, method, body });
+    assert.ok(response.ok, `${path}: ${await response.clone().text()}`);
+    return response.json();
+  };
+  await create('/api/users', { username: 'draft-worker', display_name: 'Draft Worker', password: 'worker-password', project_role: 'user' });
+  const controller = await create('/api/controllers', { leaf_code: 'PRIVATE' });
+  const task = await create('/api/tasks', { controller: controller.code, title: 'Public API task' });
+  const meeting = await create('/api/project-meetings', { title: 'Private draft plan', items: [{ entity_type: 'task', entity_id: task.id, decision: 'Private draft agenda' }] });
+  const announcement = await create('/api/announcements', { title: 'Private draft information', content: 'Private draft content', decision_status: 'draft', links: [{ entity_type: 'task', entity_id: task.id }] });
+  const worker = await login(baseUrl, 'draft-worker', 'worker-password');
+  await selectProject(baseUrl, worker.cookie, projectId);
+  for (const path of ['/api/announcements', '/api/search?q=Private', `/api/timeline/task/${task.id}`, `/api/audit?type=task&id=${task.id}`, '/api/history', '/api/notifications']) {
+    const response = await request(baseUrl, path, { cookie: worker.cookie });
+    assert.equal(response.status, 200);
+    assert.equal((await response.text()).includes('Private draft'), false, path);
+  }
+  const conversion = await request(baseUrl, `/api/announcements/${announcement.id}/create-work`, { cookie: worker.cookie, method: 'POST', body: { entity_type: 'task' } });
+  assert.equal(conversion.status, 404);
+  assert.match((await conversion.json()).error, /wiadomości/);
+  await create(`/api/project-meetings/${meeting.id}/publish`, {});
+  await create(`/api/project-meetings/${meeting.id}`, { ...meeting, title: 'Secret revised plan' }, 'PATCH');
+  const search = await request(baseUrl, '/api/search?q=Secret', { cookie: worker.cookie });
+  assert.equal((await search.text()).includes('Secret revised'), false);
+  const timeline = await request(baseUrl, `/api/timeline/task/${task.id}`, { cookie: worker.cookie });
+  assert.equal((await timeline.json()).find(item => item.event_type === 'meeting').title, meeting.title);
+});
+
 test('API protects manager data, project directory and account sessions', async t => {
   const { baseUrl } = await startApplication(t);
   const loginLogo = await request(baseUrl, '/assets/commissioning-hub-login.png');

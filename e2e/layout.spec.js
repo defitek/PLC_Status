@@ -100,6 +100,201 @@ test.afterEach(async ({ page }) => {
   expect(page.__pageErrors || []).toEqual([]);
 });
 
+for (const [view, button, endpoint] of [['tasks', '+ Nowe zadanie', '/api/tasks'], ['points', '+ Nowy punkt', '/api/open-points']]) {
+  test(`przegląd: ${view} zapisuje nowy rekord tylko raz mimo ponowienia formularza`, async ({ page }) => {
+    await openView(page, 'tasks');
+    if (view === 'points') await page.locator('[data-workspace-tab]').filter({ hasText: /^Otwarte punkty/ }).click();
+    await page.getByRole('button', { name: button, exact: true }).click();
+    const title = `Zapis pojedynczy ${view} ${Date.now()}`;
+    await page.locator('#fields [name="title"]').fill(title);
+    await page.locator('#fields [name="status"]').selectOption(view === 'tasks' ? 'To do' : 'Open');
+    let release, posts = 0;
+    const gate = new Promise(resolve => { release = resolve; });
+    await page.route(`**${endpoint}`, async route => {
+      if (route.request().method() === 'POST') { posts++; await gate; }
+      await route.continue();
+    });
+    try {
+      await page.locator('#record-save').click();
+      await expect.poll(() => posts).toBe(1);
+      await expect(page.locator('#record-save')).toBeDisabled();
+      await page.locator('#form').evaluate(form => form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
+    } finally { release(); }
+    await expect(page.locator('#modal')).not.toBeVisible();
+    expect(posts).toBe(1);
+    const count = await page.evaluate(async ({ endpoint, title }) => (await (await fetch(endpoint)).json()).filter(item => item.title === title).length, { endpoint, title });
+    expect(count).toBe(1);
+  });
+}
+
+test('przegląd: pierwsze podzadanie i polskie nazwy są dostępne w zadaniach', async ({ page }) => {
+  const task = await page.evaluate(async () => {
+    const controller = (await (await fetch('/api/controllers')).json())[0];
+    const response = await fetch('/api/tasks', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ controller: controller.code, title: `Pierwsze podzadanie ${Date.now()}`, status: 'In progress', priority: 'High' }) });
+    if (!response.ok) throw new Error((await response.json()).error);
+    return response.json();
+  });
+  await openView(page, 'tasks');
+  await page.locator('#task-board-mode').click();
+  await page.locator('#task-search').fill('W trakcie');
+  const card = page.locator(`.task-card[data-task-id="${task.id}"]`);
+  await expect(card).toBeVisible();
+  await page.locator('#task-search').fill('Wysoki');
+  await expect(card).toBeVisible();
+  await card.locator('[data-checklist-task]').click();
+  await page.locator('#popup-add-check').click();
+  await page.locator('#popup-checklist [data-check-text]').fill('Pierwsze sprawdzenie');
+  await page.locator('#task-checklist-save').click();
+  await expect(page.locator('#task-checklist-dialog')).not.toBeVisible();
+  await page.locator('#task-list-mode').click();
+  await page.locator('#task-group').selectOption('status');
+  await expect(page.locator('[data-task-group="In progress"] .group-toggle > b').first()).toHaveText('W trakcie');
+  await expectViewportContained(page);
+});
+
+test('przegląd: opóźniony zapis zadania nie zamyka kolejnego otwartego rekordu', async ({ page }) => {
+  const records = await createRelatedData(page, `save-context-${Date.now()}`);
+  await openView(page, 'tasks');
+  await page.locator('#task-board-mode').click();
+  await page.locator(`.task-card[data-task-id="${records.source.id}"]`).click();
+  await page.locator('#edit-record').click();
+  await page.locator('#fields [name="title"]').fill('Opóźniony zapis źródła');
+  let release, started = false;
+  const gate = new Promise(resolve => { release = resolve; });
+  await page.route(`**/api/tasks/${records.source.id}`, async route => {
+    if (route.request().method() === 'PATCH') { started = true; await gate; }
+    await route.continue();
+  });
+  try {
+    await page.locator('#record-save').click();
+    await expect.poll(() => started).toBe(true);
+    await page.locator('#close').click();
+    await page.locator(`.task-card[data-task-id="${records.dependent.id}"]`).click();
+  } finally { release(); }
+  await expect(page.locator('#modal')).toBeVisible();
+  await expect(page.locator('#fields [name="title"]')).toHaveValue(records.dependent.title);
+  await expect.poll(async () => {
+    const response = await page.request.get('/api/tasks');
+    return (await response.json()).find(item => item.id === records.source.id)?.title;
+  }).toBe('Opóźniony zapis źródła');
+  await expect(page.locator('#modal')).toBeVisible();
+  await expect(page.locator('#fields [name="title"]')).toHaveValue(records.dependent.title);
+});
+
+test('przegląd: Moja praca zachowuje kolejność i wygląd Plannera oraz pokazuje nieobecności', async ({ page }) => {
+  const fixture = await page.evaluate(async () => {
+    const request = async (path, body, method = 'POST') => {
+      const response = await fetch(path, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+      if (!response.ok) throw new Error((await response.json()).error);
+      return response.json();
+    };
+    const me = await request('/api/me', null, 'GET');
+    await request(`/api/users/${me.id}/planner`, { planner_enabled: 1 }, 'PUT');
+    const date = new Date().toISOString().slice(0, 10), next = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
+    const config = await request('/api/config', null, 'GET');
+    const vehicle = config.planner_vehicles.find(item => item.code === 'T8') || await request('/api/planner/vehicles', { code: 'T8', registration_number: 'UI8', active: 1 });
+    await request('/api/planner/day', { user_id: me.id, plan_date: date, day_comment: 'Komentarz planu osobistego', entries: [
+      { activity_type: 'work', allow_without_area: 1, work_mode: 'offline', shift: 'Noc', allocated_hours: 8, activity_order: 0 },
+      { activity_type: 'transport', transport_mode: 'transport_only', vehicle_id: vehicle.id, duration_hours: 1, activity_order: 1 }
+    ] }, 'PUT');
+    await request('/api/planner/day', { user_id: me.id, plan_date: next, absence_type: 'vacation', entries: [] }, 'PUT');
+    return { me, date, next };
+  });
+  await openView(page, 'mine');
+  const personal = page.locator(`[data-personal-plan-date="${fixture.date}"]`);
+  await expect(personal.locator('.combined-plan-segment.transport')).toHaveText('T8');
+  await expect(personal.locator('.combined-plan-segment.project')).toHaveClass(/offline-work.*night-shift/);
+  await expect(personal.locator('.personal-plan-note')).toHaveAttribute('title', /Komentarz planu osobistego/);
+  await expect(page.locator(`[data-personal-plan-date="${fixture.next}"] .personal-absence`)).toHaveText('URLOP');
+  const personalSegments = await personal.locator('.combined-plan-segment').allTextContents();
+  for (const theme of ['industrial-pro', 'modern-light', 'dark-professional', 'siemens-inspired', 'rockwell-inspired', 'green-automation', 'amber-industrial', 'tech-purple', 'steel-blue', 'minimal-pro']) {
+    await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
+    await expect.poll(() => personal.locator('.combined-plan-segment.project').evaluate(label => label.getBoundingClientRect().width)).toBeGreaterThan(15);
+    const appearance = await personal.locator('.combined-plan-segment.project').evaluate(label => ({ image: getComputedStyle(label).backgroundImage, align: getComputedStyle(label).textAlign }));
+    expect(appearance.image).not.toBe('none');
+    expect(appearance.align).toBe('center');
+    await expectViewportContained(page);
+  }
+  await openView(page, 'planner');
+  const cell = page.locator(`.planner-cell[data-user-id="${fixture.me.id}"][data-date="${fixture.date}"]`);
+  await expect(cell).toBeVisible();
+  expect(await cell.locator('.combined-plan-segment').allTextContents()).toEqual(personalSegments);
+  await page.request.put(`/api/users/${fixture.me.id}/planner`, { data: { planner_enabled: Number(fixture.me.current_project.planner_enabled) || 0 } });
+});
+
+test('przegląd: główne moduły i zakładki mieszczą się w oknie', async ({ page }) => {
+  for (const view of ['mine', 'status', 'tasks', 'planner', 'operations', 'announcements', 'settings']) {
+    await openView(page, view);
+    await expect(page.locator('#content')).not.toBeEmpty();
+    await expectViewportContained(page);
+    const tabs = await page.locator('#content > .workspace-tabs [data-workspace-tab]').allTextContents();
+    for (let index = 0; index < tabs.length; index++) {
+      await page.locator('#content > .workspace-tabs [data-workspace-tab]').nth(index).click();
+      await expect(page.locator('#content .loading')).toHaveCount(0, { timeout: 20_000 });
+      await expectViewportContained(page);
+    }
+  }
+});
+
+test('przegląd: kamień milowy otwiera się klawiaturą, a zamknięta zależność zachowuje okno źródłowe', async ({ page }) => {
+  const records = await page.evaluate(async () => {
+    const request = async (path, body, method = 'POST') => {
+      const response = await fetch(path, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+      if (!response.ok) throw new Error((await response.json()).error);
+      return response.json();
+    };
+    const controller = (await request('/api/controllers', null, 'GET'))[0];
+    const goal = await request('/api/goals', { controller: controller.code, title: `Milestone keyboard ${Date.now()}` });
+    const point = await request('/api/open-points', { controller: controller.code, title: `Closed external review ${Date.now()}` });
+    const dependency = await request('/api/external-dependencies', { entity_type: 'point', entity_id: point.id, party: 'Design', contact_person: 'Contact' });
+    await request(`/api/open-points/${point.id}`, { ...point, status: 'Closed' }, 'PATCH');
+    return { goal, point, dependency };
+  });
+  await openView(page, 'tasks');
+  await page.locator('[data-workspace-tab]').filter({ hasText: /^Kamienie milowe/ }).click();
+  await page.locator(`.edit-goal[data-id="${records.goal.id}"]`).focus();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('#modal')).toBeVisible();
+  await expect(page.locator('#fields [name="title"]')).toHaveValue(records.goal.title);
+  await page.locator('#close').click();
+  await page.locator('[data-workspace-tab]').filter({ hasText: /^Zależności zewnętrzne/ }).click();
+  await page.locator(`[data-external-details="${records.dependency.id}"]`).click();
+  await expect(page.locator('#external-update-add')).toHaveCount(0);
+  await expect(page.locator('#external-detail-edit')).toHaveCount(0);
+  await page.locator('#insight-content [data-operation-jump]').click();
+  await expect(page.locator('#fields [name="title"]')).toHaveValue(records.point.title);
+  await expectViewportContained(page);
+  await page.locator('#close').click();
+  await expect(page.locator('#insight-dialog')).toBeVisible();
+  await expect(page.locator('#point-content')).toBeVisible();
+});
+
+test('przegląd: opóźniona oś czasu nie nadpisuje kolejnego rekordu', async ({ page }) => {
+  const records = await createRelatedData(page, `timeline-context-${Date.now()}`);
+  await openView(page, 'tasks');
+  await page.locator('#task-board-mode').click();
+  await page.locator(`.task-card[data-task-id="${records.source.id}"]`).click();
+  let release, started = false;
+  const gate = new Promise(resolve => { release = resolve; });
+  await page.route(`**/api/timeline/task/${records.source.id}`, async route => {
+    started = true; await gate;
+    await route.fulfill({ json: [{ id: 'old-response', event_type: 'comment', title: 'Historia poprzedniego rekordu', description: 'Treść poprzedniego rekordu' }] });
+  });
+  const response = page.waitForResponse(response => response.url().endsWith(`/api/timeline/task/${records.source.id}`));
+  try {
+    await page.locator('#audit-toggle').click();
+    await expect.poll(() => started).toBe(true);
+    await page.locator('#close').click();
+    await page.locator(`.task-card[data-task-id="${records.dependent.id}"]`).click();
+    await page.locator('#comment-content').fill('Niezapisany komentarz do kolejnego rekordu');
+  } finally { release(); }
+  await response;
+  await page.locator('#audit-toggle').click();
+  await expect(page.locator('#audit-section')).toBeVisible();
+  await expect(page.locator('#audit-list')).not.toContainText('Historia poprzedniego rekordu');
+  await expect(page.locator('#comment-content')).toHaveValue('Niezapisany komentarz do kolejnego rekordu');
+});
+
 test('konfigurator pokazuje kalendarz świąt z natychmiastową podpowiedzią i uporządkowaną listę aut', async ({ page }) => {
   await page.evaluate(async()=>{
     const response=await fetch('/api/planner/holidays',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({holiday_date:'2034-12-25',name:'Święto testowe kalendarza'})});
@@ -2531,7 +2726,22 @@ test('Status ukrywa puste sekcje i grupuje wybór kolumn bez zamykania listy', a
 });
 
 test('Status przełącza globalne i wewnętrzne grupowanie funkcyjne', async ({ page }) => {
+  const boardId = await page.evaluate(async () => {
+    const request = async (path, body, method = 'POST') => {
+      const response = await fetch(path, { method, headers: { 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+      if (!response.ok) throw new Error((await response.json()).error);
+      return response.json();
+    };
+    const controllers = await request('/api/controllers', null, 'GET');
+    const board = await request('/api/status-boards', { name: `Functional grouping ${Date.now()}` });
+    const group = await request('/api/status-groups', { board_id: board.id, name: 'Functional grouping fixture' });
+    await request(`/api/status-groups/${group.id}/columns`, { name: 'Nazwa', field_type: 'text', column_role: 'basic' });
+    await request(`/api/status-groups/${group.id}/columns`, { name: 'Kontrola', field_type: 'status', column_role: 'subpoint', include_in_progress: 1 });
+    for (const controller of controllers.slice(0, 2)) await request('/api/status', { board_id: board.id, status_group_id: group.id, controller: controller.code, function_detail: `Functional ${controller.code}` });
+    return board.id;
+  });
   await openView(page, 'status');
+  await page.locator(`[data-status-board="${boardId}"]`).click();
   await page.locator('#status-group-functional').click();
   await page.locator('#action-fields [name="mode"]').selectOption('global');
   await page.locator('#action-submit').click();

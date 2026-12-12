@@ -1,0 +1,12 @@
+.personal-plan-scroll { max-width:100%; overflow-x:auto; }
+.personal-plan-days { min-width:1120px; overflow:visible; grid-template-columns:repeat(14,minmax(80px,1fr)); }
+.personal-plan-day>div { position:relative; }
+.personal-plan-chip,.personal-absence { display:flex; align-items:center; box-sizing:border-box; width:100%; height:20px; padding:2px; border:1px solid color-mix(in srgb,var(--project-color,#0e7490) 55%,var(--line)); border-radius:4px; background:var(--surface); }
+.personal-plan-chip .combined-plan-track { display:flex; align-items:center; width:100%; min-width:0; height:14px; gap:1px; }
+.personal-plan-chip .combined-plan-track>i { flex:none; color:var(--muted); font-style:normal; font-size:9px; }
+.personal-plan-chip .combined-plan-segment { display:grid; place-items:center; flex:1 1 0; min-width:0; height:14px; overflow:hidden; border-radius:3px; font-size:9px; font-weight:500; line-height:14px; color:var(--project-contrast,#fff); background-color:var(--project-color,#2563eb); text-align:center; }
+.personal-plan-chip .combined-plan-segment.transport { color:#fff; background:#0e7490; }
+.personal-absence { --absence-color:#ea580c; border-color:var(--absence-color); background:var(--absence-color); }
+.personal-absence.vacation { --absence-color:#7c3aed; }
+.personal-absence>b { flex:1; color:#fff; font-size:9px; font-weight:500; text-align:center; }
+.personal-plan-note { position:absolute; right:0; top:15px; display:grid; place-items:center; width:13px; height:13px; color:var(--text); background:var(--surface); border:1px solid var(--line); border-radius:50%; font-size:9px; }

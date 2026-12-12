@@ -41,7 +41,13 @@ const PRIORITY_VALUE_SET = new Set(PRIORITY_VALUES);
 const TASK_STATUS_VALUE_SET = new Set(sharedStatusValues('task'));
 const POINT_STATUS_VALUE_SET = new Set(sharedStatusValues('point'));
 const GOAL_STATUS_VALUE_SET = new Set(sharedStatusValues('goal'));
-const nullableDate = value => /^\d{4}-\d{2}-\d{2}$/.test(clean(value)) ? clean(value) : null;
+const nullableDate = value => {
+  const text = clean(value);
+  if (!text) return null;
+  const parsed = new Date(`${text}T00:00:00Z`);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(text) || Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== text) throw appError('Nieprawidłowa data kalendarzowa. Użyj formatu RRRR-MM-DD.');
+  return text;
+};
 const nullableTime = value => /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(clean(value)) ? clean(value) : null;
 const nullableNumber = value => value === '' || value === null || value === undefined || !Number.isFinite(Number(value)) ? null : Number(value);
 const asId = value => Number(value) > 0 ? Number(value) : null;
@@ -81,6 +87,13 @@ function createRepository(db, defaultProjectId) {
   const one = (sql, ...params) => db.prepare(sql).get(...params);
   const all = (sql, ...params) => db.prepare(sql).all(...params);
   const refreshControllerCodes = () => refreshControllerCodesForProject(db, activeProjectId());
+  let workSavepointSequence = 0;
+  function workRecordWrite(operation) {
+    const name = `work_record_${++workSavepointSequence}`;
+    db.exec(`SAVEPOINT ${name}`);
+    try { const result = operation(); db.exec(`RELEASE SAVEPOINT ${name}`); return result; }
+    catch (error) { db.exec(`ROLLBACK TO SAVEPOINT ${name}`); db.exec(`RELEASE SAVEPOINT ${name}`); throw error; }
+  }
 
   const stateSets = createStatusStateSets({ db, projectId: activeProjectId, error: appError });
   const pointDefaults = createStatusDefaults({ db, projectId: activeProjectId, error: appError,
@@ -654,7 +667,7 @@ function createRepository(db, defaultProjectId) {
     }
     const aggregate = ['comment', 'automation', 'watch'].includes(kind) && ['status', 'task', 'point', 'goal'].includes(entityType)
       ? one(`SELECT id,event_count FROM notifications WHERE project_id=? AND user_id=? AND entity_type=? AND entity_id=?
-          AND read_at IS NULL ORDER BY updated_at DESC,id DESC LIMIT 1`, activeProjectId(), recipientId, entityType, asId(entityId))
+          AND kind IN ('comment','automation','watch') AND read_at IS NULL ORDER BY updated_at DESC,id DESC LIMIT 1`, activeProjectId(), recipientId, entityType, asId(entityId))
       : null;
     if (aggregate) {
       db.prepare(`UPDATE notifications SET kind=?,title=?,message=?,event_count=event_count+1,snoozed_until=NULL,
@@ -804,7 +817,7 @@ function createRepository(db, defaultProjectId) {
   }
 
   function completionActor(type, id) {
-    const completeValues = type === 'task' ? new Set(['Done']) : type === 'status' ? new Set(['Done', 'N/A']) : new Set(['Closed']);
+    const completeValues = type === 'task' ? new Set(['Done']) : type === 'status' ? new Set(statusWorkflowRows().filter(item => Number(item.counts_as_done)).map(item => item.value)) : new Set(['Closed']);
     for (const audit of auditRowsForEntity(type, id)) {
       let changes = {};
       try { changes = JSON.parse(audit.changes_json || '{}'); } catch {}
@@ -1381,15 +1394,20 @@ function createRepository(db, defaultProjectId) {
   }
 
   function goalRows(code, currentUser) {
+    const completedStatuses = new Set(statusWorkflowRows().filter(item => Number(item.counts_as_done)).map(item => item.value));
     return filterRowsByHierarchyScope(all(`SELECT g.*,c.code controller,c.sort_order controller_order,creator.display_name created_by_name
       FROM goals g LEFT JOIN controllers c ON c.id=g.controller_id LEFT JOIN users creator ON creator.id=g.created_by
-      WHERE g.project_id=? ORDER BY g.due_date IS NULL,g.due_date,g.id DESC`, activeProjectId()), code).map(goal => ({
+      WHERE g.project_id=? ORDER BY g.due_date IS NULL,g.due_date,g.id DESC`, activeProjectId()), code).map(goal => {
+      const links = all('SELECT * FROM goal_links WHERE project_id=? AND goal_id=? ORDER BY entity_type,entity_id', activeProjectId(), goal.id).map(link => ({ ...link, is_complete: link.entity_type === 'status' ? completedStatuses.has(linkedItemStatus(link)) : dependencyComplete(link.entity_type, linkedItemStatus(link)) }));
+      const completed = links.filter(link => link.is_complete).length;
+      return {
         ...attachControllerMeta(goal),
-        links: all('SELECT * FROM goal_links WHERE project_id=? AND goal_id=? ORDER BY entity_type,entity_id', activeProjectId(), goal.id),
+        links, completed_link_count: completed, progress: links.length ? Math.round(completed * 100 / links.length) : 0,
         comments: commentRows('goal', goal.id),
         can_delete: ['system_admin', 'project_admin', 'moderator'].includes(currentUser.role),
         ...editLockState('goal', goal.id, currentUser)
-      }));
+      };
+    });
   }
 
   function dashboardForController(controllerId) {
@@ -2737,7 +2755,8 @@ function createRepository(db, defaultProjectId) {
     const row=one('SELECT * FROM planner_snapshots WHERE id=? AND project_id=?',asId(id),activeProjectId());
     if(!row) throw appError('Nie znaleziono snapshotu',404);
     const payload=JSON.parse(row.snapshot_json||'{}'); const range=plannerQuarterRange(row.year,row.quarter);
-    if((input.from&&!nullableDate(input.from))||(input.to&&!nullableDate(input.to)))throw appError('Podaj prawidłowy zakres dat');
+    try { nullableDate(input.from); nullableDate(input.to); }
+    catch { throw appError('Podaj prawidłowy zakres dat'); }
     const from=nullableDate(input.from)||range.from; const to=nullableDate(input.to)||range.to;
     if(from<range.from||to>range.to||from>to) throw appError('Zakres przywracania musi mieścić się w kwartale snapshotu');
     const userIds=plannerProjectUsers().map(user=>Number(user.id));
@@ -3623,16 +3642,17 @@ function createRepository(db, defaultProjectId) {
     const noteList = noteRows(input.scope || 'all', null, null, currentUser);
     const goalList = goalRows(input.scope || 'all', currentUser);
     if (types.has('task')) for (const row of taskList) {
-      if (!row.start_date || !row.due_date) continue;
-      const start = row.start_date;
-      const end = row.due_date;
+      const start = row.start_date || row.due_date;
+      const end = row.due_date || row.start_date;
+      if (!start || !end) continue;
       if (end < range.from || start > range.to) continue;
       const ownSubtasks = row.checklist.filter(item => item.owner_user_id === currentUser.id);
       push({ entity_type: 'task', entity_id: row.id, title: row.title, start_date: start, end_date: end, controller: row.controller, controller_label: row.controller_label, controller_id: row.controller_id, controller_group_id: row.controller_group_id, category: row.category, priority: row.priority, status: row.status, assigned_names: row.owner_name, due_date: row.due_date, color: row.status === 'Done' ? 'green' : row.due_date && row.due_date < new Date().toISOString().slice(0, 10) ? 'red' : 'blue', related_to_me: row.assignee_user_ids.includes(currentUser.id) || row.created_by === currentUser.id || isMentioned('task', row.id) || ownSubtasks.length > 0 });
     }
     if (types.has('point')) for (const row of pointList) {
       const mine = row.owner_user_id === currentUser.id || row.created_by === currentUser.id || isMentioned('point', row.id);
-      if (row.start_date && row.due_date && row.due_date >= range.from && row.start_date <= range.to) push({ entity_type: 'point', entity_id: row.id, title: row.title, start_date: row.start_date, end_date: row.due_date, controller: row.controller, controller_label: row.controller_label, controller_id: row.controller_id, controller_group_id: row.controller_group_id, category: row.category, priority: row.priority, status: row.status, assigned_names: row.owner_name, due_date: row.due_date, color: row.status === 'Closed' ? 'green' : row.due_date < new Date().toISOString().slice(0, 10) ? 'red' : 'amber', related_to_me: mine });
+      const start = row.start_date || row.due_date, end = row.due_date || row.start_date;
+      if (start && end && end >= range.from && start <= range.to) push({ entity_type: 'point', entity_id: row.id, title: row.title, start_date: start, end_date: end, controller: row.controller, controller_label: row.controller_label, controller_id: row.controller_id, controller_group_id: row.controller_group_id, category: row.category, priority: row.priority, status: row.status, assigned_names: row.owner_name, due_date: row.due_date, color: row.status === 'Closed' ? 'green' : row.due_date < new Date().toISOString().slice(0, 10) ? 'red' : 'amber', related_to_me: mine });
       if (row.reminder_date && row.reminder_date >= range.from && row.reminder_date <= range.to) push({ entity_type: 'point', entity_id: row.id, title: `Przypomnienie · ${row.title}`, start_date: row.reminder_date, end_date: row.reminder_date, controller: row.controller, controller_label: row.controller_label, controller_id: row.controller_id, controller_group_id: row.controller_group_id, category: row.category, priority: row.priority, status: row.status, assigned_names: row.owner_name, due_date: row.due_date, color: row.status === 'Closed' ? 'green' : row.reminder_date < new Date().toISOString().slice(0, 10) ? 'red' : 'amber', related_to_me: mine });
     }
     if (types.has('status')) for (const row of statusList) {
@@ -3668,7 +3688,7 @@ function createRepository(db, defaultProjectId) {
       const row = maps[placement.entity_type]?.get(placement.entity_id);
       if (!row) continue;
       const common = { entity_type: placement.entity_type, entity_id: row.id, start_date: placement.calendar_date, end_date: placement.calendar_date, controller: row.controller, controller_label: row.controller_label, controller_id: row.controller_id, controller_group_id: row.controller_group_id, category: row.category || row.type || (placement.entity_type === 'goal' ? 'Kamień milowy' : ''), priority: row.priority || row.criticality || 'Medium', status: row.status || row.shift, due_date: row.due_date, scheduled: true };
-      if (placement.entity_type === 'task' && row.start_date && row.due_date) push({ ...common, start_date: row.start_date, end_date: row.due_date, title: row.title, assigned_names: row.owner_name, color: 'blue', related_to_me: row.assignee_user_ids.includes(currentUser.id) || row.created_by === currentUser.id || isMentioned('task', row.id) });
+      if (placement.entity_type === 'task') push({ ...common, title: row.title, assigned_names: row.owner_name, color: 'blue', related_to_me: row.assignee_user_ids.includes(currentUser.id) || row.created_by === currentUser.id || isMentioned('task', row.id) });
       if (placement.entity_type === 'point') push({ ...common, title: row.title, assigned_names: row.owner_name, color: 'amber', related_to_me: row.owner_user_id === currentUser.id || row.created_by === currentUser.id || isMentioned('point', row.id) });
       if (placement.entity_type === 'status') push({ ...common, title: row.function_detail, assigned_names: row.responsible_name, color: 'violet', related_to_me: row.responsible_user_ids.includes(currentUser.id) || row.created_by === currentUser.id });
       if (placement.entity_type === 'note') push({ ...common, title: `${row.type} · ${row.content.slice(0, 70)}`, assigned_names: row.created_by_name || row.author, color: 'gray', related_to_me: row.created_by === currentUser.id || isMentioned('note', row.id) });
@@ -3767,7 +3787,7 @@ function createRepository(db, defaultProjectId) {
     const hierarchy = hierarchyData();
     const groupMap = new Map(hierarchy.groups.map(group => [group.id, group]));
     return all(`SELECT a.*,u.display_name created_by_name FROM announcements a
-      LEFT JOIN users u ON u.id=a.created_by WHERE a.project_id=? ORDER BY a.created_at DESC,a.id DESC`, activeProjectId()).map(row => {
+      LEFT JOIN users u ON u.id=a.created_by WHERE a.project_id=? ORDER BY a.created_at DESC,a.id DESC`, activeProjectId()).filter(row => row.decision_status !== 'draft' || ['system_admin', 'project_admin', 'moderator'].includes(currentUser?.role)).map(row => {
       const scopeIds = all('SELECT controller_group_id FROM announcement_scopes WHERE announcement_id=? ORDER BY controller_group_id', row.id).map(item => item.controller_group_id);
       const recipientIds = all('SELECT user_id FROM announcement_users WHERE announcement_id=? ORDER BY user_id', row.id).map(item => item.user_id);
       const reads = all(`SELECT ar.user_id,ar.read_at,u.display_name FROM announcement_reads ar JOIN users u ON u.id=ar.user_id
@@ -3776,7 +3796,7 @@ function createRepository(db, defaultProjectId) {
         WHERE pm.project_id=? AND pm.active=1 AND u.active=1 ORDER BY u.sort_order,u.display_name`, activeProjectId()).map(item => Number(item.user_id));
       const critical = clean(row.importance).toLocaleLowerCase('pl-PL').includes('krytycz');
       const audienceIds = recipientIds.length ? recipientIds.map(Number) : projectAudienceIds;
-      const acknowledgementAudience = (recipientIds.length || critical ? audienceIds : []).filter(userId => Number(userId) !== Number(row.created_by));
+      const acknowledgementAudience = (row.decision_status !== 'draft' && (recipientIds.length || critical) ? audienceIds : []).filter(userId => Number(userId) !== Number(row.created_by));
       const acknowledgementSet = new Set(acknowledgementAudience);
       const audienceReads = reads.filter(item => acknowledgementSet.has(Number(item.user_id)));
       const labels = all(`SELECT al.* FROM announcement_label_links allk JOIN announcement_labels al ON al.id=allk.label_id
@@ -3824,14 +3844,14 @@ function createRepository(db, defaultProjectId) {
     for (const labelId of labelIds) if (!one('SELECT 1 FROM announcement_labels WHERE id=? AND project_id=? AND active=1', labelId, activeProjectId())) throw appError('Wybrana etykieta nie należy do projektu');
     for (const link of links) if (!one(`SELECT 1 FROM ${TABLES[link.entity_type]} WHERE id=? AND project_id=?`, link.entity_id, activeProjectId())) throw appError('Powiązany element nie należy do projektu');
     let recordId = asId(id);
-    const isNew = !recordId;
+    const previous = recordId ? one('SELECT decision_status FROM announcements WHERE id=? AND project_id=?', recordId, activeProjectId()) : null;
+    const newlyPublished = decisionStatus !== 'draft' && (!recordId || previous?.decision_status === 'draft');
     if (recordId && input.updated_at) {
       const current = one('SELECT updated_at FROM announcements WHERE id=? AND project_id=?', recordId, activeProjectId());
       if (!current) throw appError('Nie znaleziono wiadomości', 404);
       if (String(current.updated_at) !== String(input.updated_at)) throw appError('Ta wiadomość została w międzyczasie zmieniona. Otwórz ją ponownie przed zapisaniem.', 409);
     }
-    db.exec('BEGIN IMMEDIATE');
-    try {
+    return workRecordWrite(() => {
       if (recordId) {
         const result = db.prepare("UPDATE announcements SET title=?,content=?,info_link=?,importance=?,entry_type=?,rationale=?,effective_date=?,decision_status=?,updated_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE id=? AND project_id=?").run(title, content, clean(input.info_link), importance, entryType, rationale, effectiveDate, decisionStatus, recordId, activeProjectId());
         if (!result.changes) throw appError('Nie znaleziono wiadomości', 404);
@@ -3848,21 +3868,23 @@ function createRepository(db, defaultProjectId) {
       recipientIds.forEach(userId => insertUser.run(recordId, userId));
       links.forEach(link => insertLink.run(recordId, link.entity_type, link.entity_id));
       labelIds.forEach(labelId => insertLabel.run(recordId, labelId));
-      if (isNew && !input.suppress_notifications) {
+      if (newlyPublished && !input.suppress_notifications) {
         const notificationIds = (recipientIds.length ? recipientIds : all('SELECT user_id FROM project_memberships WHERE project_id=? AND active=1', activeProjectId()).map(item => item.user_id)).filter(userId => Number(userId) !== Number(currentUser.id));
         const notificationAudience = notificationIds.map(user_id => ({ user_id }));
         for (const member of notificationAudience) {
           createNotification(member.user_id, 'announcement', 'announcement', recordId, `Nowa wiadomość (${importance}): ${title}`, content.slice(0, 240));
         }
       }
-      db.exec('COMMIT');
-    } catch (error) { db.exec('ROLLBACK'); throw error; }
-    return announcementRows(currentUser).find(row => row.id === recordId);
+      return announcementRows(currentUser).find(row => row.id === recordId);
+    });
   }
 
   function deleteAnnouncement(id) {
-    const result = db.prepare('DELETE FROM announcements WHERE id=? AND project_id=?').run(asId(id), activeProjectId());
-    if (!result.changes) throw appError('Nie znaleziono wiadomości', 404);
+    return workRecordWrite(() => {
+      const result = db.prepare('DELETE FROM announcements WHERE id=? AND project_id=?').run(asId(id), activeProjectId());
+      if (!result.changes) throw appError('Nie znaleziono wiadomości', 404);
+      db.prepare("DELETE FROM notifications WHERE project_id=? AND entity_type='announcement' AND entity_id=?").run(activeProjectId(), asId(id));
+    });
   }
 
   function acknowledgeAnnouncement(id, currentUser) {
@@ -3877,8 +3899,11 @@ function createRepository(db, defaultProjectId) {
     return announcementRows(currentUser).find(item => item.id === asId(id));
   }
 
+  const notificationVisibilitySql = `(entity_type!='announcement' OR EXISTS(SELECT 1 FROM announcements source
+    WHERE source.id=notifications.entity_id AND source.project_id=notifications.project_id AND source.decision_status!='draft'))`;
+
   function notificationsData(currentUser, limit = 100) {
-    return all(`SELECT * FROM notifications WHERE project_id=? AND user_id=? ORDER BY read_at IS NULL DESC,updated_at DESC,id DESC LIMIT ?`, activeProjectId(), currentUser.id, Math.max(10, Math.min(250, Number(limit) || 100))).map(({planner_changes_json,...row})=>({...row,has_planner_changes:Boolean(planner_changes_json)}));
+    return all(`SELECT * FROM notifications WHERE project_id=? AND user_id=? AND ${notificationVisibilitySql} ORDER BY read_at IS NULL DESC,updated_at DESC,id DESC LIMIT ?`, activeProjectId(), currentUser.id, Math.max(10, Math.min(250, Number(limit) || 100))).map(({planner_changes_json,...row})=>({...row,has_planner_changes:Boolean(planner_changes_json)}));
   }
 
   function plannerNotificationDetails(id,currentUser){
@@ -3888,7 +3913,7 @@ function createRepository(db, defaultProjectId) {
   }
 
   function markNotificationRead(id, currentUser) {
-    const row = one('SELECT * FROM notifications WHERE id=? AND project_id=? AND user_id=?', asId(id), activeProjectId(), currentUser.id);
+    const row = one(`SELECT * FROM notifications WHERE id=? AND project_id=? AND user_id=? AND ${notificationVisibilitySql}`, asId(id), activeProjectId(), currentUser.id);
     if (!row) throw appError('Nie znaleziono powiadomienia', 404);
     db.prepare('UPDATE notifications SET read_at=COALESCE(read_at,CURRENT_TIMESTAMP) WHERE id=?').run(row.id);
     return { ...row, read_at: row.read_at || new Date().toISOString() };
@@ -3897,12 +3922,13 @@ function createRepository(db, defaultProjectId) {
   function markAllNotificationsRead(currentUser) {
     const result = db.prepare(`UPDATE notifications SET read_at=COALESCE(read_at,CURRENT_TIMESTAMP)
       WHERE project_id=? AND user_id=? AND read_at IS NULL
+        AND ${notificationVisibilitySql}
         AND (snoozed_until IS NULL OR snoozed_until<=CURRENT_TIMESTAMP)`).run(activeProjectId(), currentUser.id);
     return { updated: Number(result.changes || 0), notifications: notificationsData(currentUser, 100) };
   }
 
   function snoozeNotification(id, until, currentUser) {
-    const row = one('SELECT * FROM notifications WHERE id=? AND project_id=? AND user_id=?', asId(id), activeProjectId(), currentUser.id);
+    const row = one(`SELECT * FROM notifications WHERE id=? AND project_id=? AND user_id=? AND ${notificationVisibilitySql}`, asId(id), activeProjectId(), currentUser.id);
     if (!row) throw appError('Nie znaleziono powiadomienia', 404);
     const value = new Date(until);
     if (!until || Number.isNaN(value.getTime()) || value <= new Date()) throw appError('Wybierz przyszły termin przypomnienia');
@@ -4000,6 +4026,20 @@ function createRepository(db, defaultProjectId) {
     return { ...one(`SELECT ec.*,u.display_name user_name FROM entity_comments ec JOIN users u ON u.id=ec.user_id WHERE ec.id=?`, commentId), mentions: mentionedUsers, entity_updated_at: entityState.updated_at || null, progress_updated_at: entityState.progress_updated_at || null };
   }
 
+  function visibleAuditChanges(changes, type, id, currentUser) {
+    if (!currentUser || ['system_admin', 'project_admin', 'moderator'].includes(currentUser.role) || !changes.meeting_assignment) return changes;
+    const result = { ...changes };
+    const assignment = changes.meeting_assignment.to || changes.meeting_assignment.from;
+    const meeting = one('SELECT published_snapshot_json FROM project_meetings WHERE id=? AND project_id=? AND published_at IS NOT NULL', assignment?.meeting_id, activeProjectId());
+    const snapshot = parseJson(meeting?.published_snapshot_json, {});
+    if (!snapshot.items?.some(item => item.entity_type === type && Number(item.entity_id) === Number(id))) delete result.meeting_assignment;
+    else {
+      const metadata = { meeting_id: assignment.meeting_id, title: snapshot.title, period_from: snapshot.period_from, period_to: snapshot.period_to };
+      result.meeting_assignment = { from: changes.meeting_assignment.from ? metadata : null, to: changes.meeting_assignment.to ? metadata : null };
+    }
+    return result;
+  }
+
   function entityTimeline(type, id, currentUser) {
     const entityId = asId(id);
     if (!['status', 'task', 'point', 'goal'].includes(type) || !baseSnapshot(type, entityId)) throw appError('Nie znaleziono elementu', 404);
@@ -4008,18 +4048,25 @@ function createRepository(db, defaultProjectId) {
       WHERE a.project_id=? AND a.entity_type=? AND a.entity_id=? ORDER BY a.changed_at DESC,a.id DESC`, activeProjectId(), type, entityId).forEach(row => {
       let changes = {};
       try { changes = JSON.parse(row.changes_json || '{}'); } catch {}
-      if (Object.keys(changes).length === 1 && changes.comment) return;
+      changes = visibleAuditChanges(changes, type, entityId, currentUser);
+      if (!Object.keys(changes).length || (Object.keys(changes).length === 1 && changes.comment)) return;
       items.push({ id: `audit:${row.id}`, event_type: 'change', occurred_at: row.changed_at, author: row.user_name || 'System', title: row.action === 'create' ? 'Utworzono element' : row.action === 'delete' ? 'Usunięto element' : 'Zmieniono element', changes });
     });
     commentRows(type, entityId).forEach(row => items.push({ id: `comment:${row.id}`, event_type: 'comment', occurred_at: row.created_at, author: row.user_name, title: 'Komentarz', description: row.content, mentions: row.mentions }));
-    const meetingVisibility = ['system_admin', 'project_admin', 'moderator'].includes(currentUser?.role) ? '' : ' AND pm.published_at IS NOT NULL';
-    all(`SELECT pmi.id,pmi.decision,pmi.objective,pmi.outcome_comment,pmi.item_status,pm.id meeting_id,pm.title,pm.meeting_date,pm.updated_at,pm.published_at
-      FROM project_meeting_items pmi JOIN project_meetings pm ON pm.id=pmi.meeting_id
-      WHERE pm.project_id=? AND pmi.entity_type=? AND pmi.entity_id=?${meetingVisibility} ORDER BY pm.updated_at DESC`, activeProjectId(), type, entityId)
-      .forEach(row => items.push({ id: `meeting:${row.id}`, event_type: 'meeting', occurred_at: row.published_at || row.updated_at, author: 'Odprawa', title: row.title, description: [row.objective, row.decision, row.outcome_comment].filter(Boolean).join(' · '), meeting_id: row.meeting_id, status: row.item_status }));
+    if (['system_admin', 'project_admin', 'moderator'].includes(currentUser?.role)) {
+      all(`SELECT pmi.id,pmi.decision,pmi.objective,pmi.outcome_comment,pmi.item_status,pm.id meeting_id,pm.title,pm.meeting_date,pm.updated_at,pm.published_at
+        FROM project_meeting_items pmi JOIN project_meetings pm ON pm.id=pmi.meeting_id
+        WHERE pm.project_id=? AND pmi.entity_type=? AND pmi.entity_id=? ORDER BY pm.updated_at DESC`, activeProjectId(), type, entityId)
+        .forEach(row => items.push({ id: `meeting:${row.id}`, event_type: 'meeting', occurred_at: row.updated_at || row.meeting_date, author: 'Odprawa projektu', title: row.title, description: [row.decision, row.outcome_comment].filter(Boolean).join(' · '), meeting_id: row.meeting_id }));
+    } else {
+      for (const meeting of meetingSummaryRows(currentUser)) {
+        const item = meeting.items.find(row => row.entity_type === type && Number(row.entity_id) === entityId);
+        if (item) items.push({ id: `meeting:${item.id}`, event_type: 'meeting', occurred_at: meeting.published_at, author: 'Odprawa projektu', title: meeting.title, description: [item.decision, item.outcome_comment].filter(Boolean).join(' · '), meeting_id: meeting.id });
+      }
+    }
     all(`SELECT a.id,a.title,a.content,a.importance,a.created_at,u.display_name author FROM announcement_links al
       JOIN announcements a ON a.id=al.announcement_id LEFT JOIN users u ON u.id=a.created_by
-      WHERE a.project_id=? AND al.entity_type=? AND al.entity_id=? ORDER BY a.created_at DESC`, activeProjectId(), type, entityId)
+      WHERE a.project_id=? AND al.entity_type=? AND al.entity_id=? ${['system_admin', 'project_admin', 'moderator'].includes(currentUser?.role) ? '' : "AND a.decision_status!='draft'"} ORDER BY a.created_at DESC`, activeProjectId(), type, entityId)
       .forEach(row => items.push({ id: `announcement:${row.id}`, event_type: 'announcement', occurred_at: row.created_at, author: row.author || 'System', title: row.title, description: row.content, announcement_id: row.id, importance: row.importance }));
     all(`SELECT ed.id dependency_id,ed.party,ed.note,ed.created_at,u.display_name author FROM external_dependencies ed
       LEFT JOIN users u ON u.id=ed.created_by WHERE ed.project_id=? AND ed.entity_type=? AND ed.entity_id=?`, activeProjectId(), type, entityId)
@@ -4032,7 +4079,7 @@ function createRepository(db, defaultProjectId) {
   }
 
   function createWorkFromAnnouncement(id, input, currentUser) {
-    const announcement = one('SELECT * FROM announcements WHERE id=? AND project_id=?', asId(id), activeProjectId());
+    const announcement = announcementRows(currentUser).find(row => row.id === asId(id));
     if (!announcement) throw appError('Nie znaleziono wiadomości', 404);
     const entityType = clean(input.entity_type);
     if (!['task', 'point'].includes(entityType)) throw appError('Z wiadomości można utworzyć zadanie albo otwarty punkt');
@@ -4065,9 +4112,12 @@ function createRepository(db, defaultProjectId) {
     append('point', all(`SELECT * FROM open_points WHERE project_id=? AND (title LIKE ? COLLATE NOCASE OR description LIKE ? COLLATE NOCASE OR next_action LIKE ? COLLATE NOCASE) ORDER BY updated_at DESC LIMIT 20`, activeProjectId(), like, like, like), row => row.title, row => row.description || row.next_action);
     append('goal', all(`SELECT * FROM goals WHERE project_id=? AND (title LIKE ? COLLATE NOCASE OR description LIKE ? COLLATE NOCASE) ORDER BY updated_at DESC LIMIT 20`, activeProjectId(), like, like), row => row.title);
     append('note', all(`SELECT * FROM daily_notes WHERE project_id=? AND (title LIKE ? COLLATE NOCASE OR content LIKE ? COLLATE NOCASE) ORDER BY updated_at DESC LIMIT 20`, activeProjectId(), like, like), row => row.title, row => row.content, row => row.type);
-    append('announcement', all(`SELECT * FROM announcements WHERE project_id=? AND (title LIKE ? COLLATE NOCASE OR content LIKE ? COLLATE NOCASE) ORDER BY updated_at DESC LIMIT 20`, activeProjectId(), like, like), row => row.title, row => row.content, row => row.importance);
-    const meetingVisibility = ['system_admin', 'project_admin', 'moderator'].includes(currentUser?.role) ? '' : ' AND published_at IS NOT NULL';
-    append('meeting', all(`SELECT * FROM project_meetings WHERE project_id=? AND (title LIKE ? COLLATE NOCASE OR summary LIKE ? COLLATE NOCASE)${meetingVisibility} ORDER BY updated_at DESC LIMIT 20`, activeProjectId(), like, like), row => row.title, row => row.summary, row => row.status);
+    const manager = ['system_admin', 'project_admin', 'moderator'].includes(currentUser?.role);
+    append('announcement', all(`SELECT * FROM announcements WHERE project_id=? ${manager ? '' : "AND decision_status!='draft'"} AND (title LIKE ? COLLATE NOCASE OR content LIKE ? COLLATE NOCASE) ORDER BY updated_at DESC LIMIT 20`, activeProjectId(), like, like), row => row.title, row => row.content, row => row.importance);
+    const meetingMatches = manager
+      ? all(`SELECT * FROM project_meetings WHERE project_id=? AND (title LIKE ? COLLATE NOCASE OR summary LIKE ? COLLATE NOCASE) ORDER BY updated_at DESC LIMIT 20`, activeProjectId(), like, like)
+      : meetingSummaryRows(currentUser).filter(row => `${row.title} ${row.summary}`.toLocaleLowerCase('pl').includes(value.toLocaleLowerCase('pl'))).slice(0, 20);
+    append('meeting', meetingMatches, row => row.title, row => row.summary, row => row.status);
     append('external', all(`SELECT ed.*,op.controller_id,op.controller_group_id,op.title point_title FROM external_dependencies ed LEFT JOIN open_points op ON op.id=ed.entity_id AND ed.entity_type='point'
       WHERE ed.project_id=? AND (ed.party LIKE ? COLLATE NOCASE OR ed.note LIKE ? COLLATE NOCASE OR ed.contact_person LIKE ? COLLATE NOCASE OR op.title LIKE ? COLLATE NOCASE)
       ORDER BY ed.updated_at DESC LIMIT 20`, activeProjectId(), like, like, like, like), row => row.point_title || row.party, row => [row.party, row.note].filter(Boolean).join(' · '), row => row.dependency_status);
@@ -4093,7 +4143,7 @@ function createRepository(db, defaultProjectId) {
     if (!result.changes) throw appError('Nie znaleziono zapotrzebowania', 404);
   }
 
-  function historyData(input = {}) {
+  function historyData(input = {}, currentUser = null) {
     const allowed = new Set(['status', 'task', 'point', 'note']);
     const types = Array.isArray(input.types) && input.types.length ? input.types.filter(type => allowed.has(type)) : [...allowed];
     if (!types.length) return [];
@@ -4104,12 +4154,13 @@ function createRepository(db, defaultProjectId) {
         let changes = {}; let snapshot = {};
         try { changes = JSON.parse(row.changes_json || '{}'); } catch {}
         try { snapshot = JSON.parse(row.snapshot_json || '{}'); } catch {}
+        changes = visibleAuditChanges(changes, row.entity_type, row.entity_id, currentUser);
         const label = snapshot.function_detail || snapshot.title || snapshot.content?.slice(0, 80) || ({ status: 'Punkt statusu', task: 'Zadanie', point: 'Otwarty punkt', note: 'Przekazanie statusu' })[row.entity_type] || 'Element';
         const exists = Boolean(one(`SELECT 1 FROM ${TABLES[row.entity_type]} WHERE id=? AND project_id=?`, row.entity_id, activeProjectId()));
         const hierarchy = hierarchyData();
         const controllerItem = hierarchy.controllers.find(item => item.id === Number(snapshot.controller_id));
         const groupItem = snapshot.controller_group_id ? hierarchy.groupMap.get(Number(snapshot.controller_group_id)) : null;
-        return { ...row, changes, snapshot, label, exists, controller_id: snapshot.controller_id || null, controller_group_id: snapshot.controller_group_id || null, controller_label: groupItem?.path_label || controllerItem?.display_name || '', controller_path: groupItem?.path_label || controllerItem?.hierarchy_label || '', root_group_id: groupItem?.root_group_id || controllerItem?.root_group_id || null };
+        return { ...row, changes_json: JSON.stringify(changes), changes, snapshot, label, exists, controller_id: snapshot.controller_id || null, controller_group_id: snapshot.controller_group_id || null, controller_label: groupItem?.path_label || controllerItem?.display_name || '', controller_path: groupItem?.path_label || controllerItem?.hierarchy_label || '', root_group_id: groupItem?.root_group_id || controllerItem?.root_group_id || null };
       }).filter(row => Object.keys(row.changes).length);
   }
 
@@ -4662,7 +4713,9 @@ function createRepository(db, defaultProjectId) {
     const before = baseSnapshot(item.entity_type, item.entity_id);
     const targetStatus = clean(item.target_status);
     const requestedDueDate = nullableDate(item.due_date);
-    let savedThroughTaskWorkflow = false;
+    let savedThroughWorkflow = false;
+    const allowedStatuses = item.entity_type === 'status' ? statusWorkflowValueSet() : item.entity_type === 'task' ? TASK_STATUS_VALUE_SET : item.entity_type === 'point' ? POINT_STATUS_VALUE_SET : GOAL_STATUS_VALUE_SET;
+    if (targetStatus && !allowedStatuses.has(targetStatus)) throw appError('Nieprawidłowy stan elementu odprawy');
     if (item.entity_type === 'task') {
       const nextStatus = TASK_STATUS_VALUE_SET.has(targetStatus) ? targetStatus : before.status;
       const nextDueDate = requestedDueDate || before.due_date;
@@ -4675,19 +4728,23 @@ function createRepository(db, defaultProjectId) {
           status_change_comment: requiresStatusComment('task', nextStatus) ? clean(item.outcome_comment) || clean(item.decision) || `Zmiana ustalona podczas odprawy „${meeting.title}”.` : '',
           recurrence_enabled: Number(before.recurrence_interval || 0) > 0 ? 1 : 0
         }, currentUser);
-        savedThroughTaskWorkflow = true;
+        savedThroughWorkflow = true;
       }
-    } else if (item.entity_type === 'point' && requestedDueDate && requestedDueDate !== before.due_date) db.prepare("UPDATE open_points SET due_date=?,updated_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE id=? AND project_id=?").run(requestedDueDate, item.entity_id, activeProjectId());
-    else if (item.entity_type === 'goal' && requestedDueDate && requestedDueDate !== before.due_date) db.prepare("UPDATE goals SET due_date=?,updated_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE id=? AND project_id=?").run(requestedDueDate, item.entity_id, activeProjectId());
-    if (targetStatus && item.entity_type !== 'task') {
-      const allowed = item.entity_type === 'status' ? statusWorkflowValueSet() : item.entity_type === 'task' ? TASK_STATUS_VALUE_SET : item.entity_type === 'point' ? POINT_STATUS_VALUE_SET : GOAL_STATUS_VALUE_SET;
-      if (allowed.has(targetStatus) && targetStatus !== before.status) db.prepare(`UPDATE ${TABLES[item.entity_type]} SET status=?,updated_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE id=? AND project_id=?`).run(targetStatus, item.entity_id, activeProjectId());
+    } else if ((targetStatus && targetStatus !== before.status) || (requestedDueDate && requestedDueDate !== before.due_date)) {
+      const save = item.entity_type === 'point' ? 'savePoint' : item.entity_type === 'goal' ? 'saveGoal' : item.entity_type === 'status' ? 'saveStatus' : null;
+      if (save) {
+        repository[save](item.entity_id, {
+          ...before, status: targetStatus || before.status, due_date: requestedDueDate || before.due_date,
+          status_change_comment: clean(item.outcome_comment) || clean(item.decision)
+        }, currentUser);
+        savedThroughWorkflow = true;
+      }
     }
     const after = baseSnapshot(item.entity_type, item.entity_id);
-    if (!savedThroughTaskWorkflow && JSON.stringify(before) !== JSON.stringify(after)) writeAudit(item.entity_type, item.entity_id, 'update', currentUser, before, after);
+    if (!savedThroughWorkflow && JSON.stringify(before) !== JSON.stringify(after)) writeAudit(item.entity_type, item.entity_id, 'update', currentUser, before, after);
     const decisionChanged = Boolean(previous) && clean(item.decision) && clean(item.decision) !== clean(previous.decision);
     const outcomeChanged = clean(item.outcome_comment) && clean(item.outcome_comment) !== clean(previous?.outcome_comment);
-    if (decisionChanged || (Number(item.review_confirmed) && outcomeChanged)) {
+    if (Number(item.review_confirmed) && (decisionChanged || outcomeChanged)) {
       const workers = all(`SELECT u.display_name FROM project_meeting_item_workers pmiw JOIN users u ON u.id=pmiw.user_id WHERE pmiw.meeting_item_id=? ORDER BY u.display_name`, item.id).map(row => row.display_name);
       const lines = [`Komentarz z odprawy „${meeting.title}” (${meeting.period_from}–${meeting.period_to}).`, `Decyzję podjął(a): ${currentUser.display_name}.`, `Osoby faktycznie realizujące: ${workers.join(', ') || assigneeIds.map(userName).filter(Boolean).join(', ') || 'nie wskazano'}.`];
       if (decisionChanged) lines.push(`Ustalenie: ${clean(item.decision)}`);
@@ -4856,6 +4913,9 @@ function createRepository(db, defaultProjectId) {
     const recordId = asId(id);
     const previous = recordId ? one("SELECT * FROM external_dependencies WHERE id=? AND project_id=? AND entity_type='point'", recordId, activeProjectId()) : null;
     if (recordId && !previous) throw appError('Nie znaleziono zależności zewnętrznej', 404);
+    if (previous && Number(previous.entity_id) !== entityId) throw appError('Nie można przenieść zależności do innego punktu');
+    const ownerId = asId(input.owner_user_id);
+    if (ownerId && !one('SELECT 1 FROM users u JOIN project_memberships pm ON pm.user_id=u.id WHERE u.id=? AND u.active=1 AND pm.project_id=? AND pm.active=1', ownerId, activeProjectId())) throw appError('Właściciel follow-upu musi być aktywnym uczestnikiem projektu');
     if (!recordId && one("SELECT 1 FROM external_dependencies WHERE project_id=? AND entity_type='point' AND entity_id=?", activeProjectId(), entityId)) throw appError('Ten otwarty punkt jest już widoczny w zależnościach zewnętrznych');
     const party = clean(input.party || point.waiting_for); if (!party) throw appError('Wskaż dział lub stronę, na którą czekamy');
     const contactPerson = clean(input.contact_person); if (!contactPerson) throw appError('Wskaż osobę kontaktową dla zależności');
@@ -4889,6 +4949,7 @@ function createRepository(db, defaultProjectId) {
   function saveExternalDependencyUpdate(id, input, currentUser) {
     const dependency = one("SELECT * FROM external_dependencies WHERE id=? AND project_id=? AND entity_type='point' AND configuration_pending=0", asId(id), activeProjectId());
     if (!dependency) throw appError('Najpierw skonfiguruj i zgłoś zależność zewnętrzną', 404);
+    if (one('SELECT status FROM open_points WHERE id=? AND project_id=?', dependency.entity_id, activeProjectId())?.status === 'Closed') throw appError('Zależność zamkniętego punktu nie może być ponownie aktywowana. Najpierw otwórz punkt.');
     const dependencyStatus = ['waiting', 'responded'].includes(clean(input.dependency_status)) ? clean(input.dependency_status) : null;
     if (!dependencyStatus) throw appError('Wybierz status aktualizacji zależności');
     const context = clean(input.response_context); if (!context) throw appError('Dodaj kontekst aktualizacji lub odpowiedzi');
@@ -5211,7 +5272,7 @@ function createRepository(db, defaultProjectId) {
         JOIN project_memberships pm ON pm.project_id=p.id AND pm.user_id=?
         WHERE p.active=1 AND pm.active=1 ORDER BY p.sort_order,p.name`, userId);
       const unread = new Map(all(`SELECT a.project_id,COUNT(*) count FROM announcements a
-        WHERE COALESCE(a.created_by,0)!=?
+        WHERE a.decision_status!='draft' AND COALESCE(a.created_by,0)!=?
           AND NOT EXISTS(SELECT 1 FROM announcement_reads r WHERE r.announcement_id=a.id AND r.user_id=?)
           AND NOT EXISTS(SELECT 1 FROM project_meetings m WHERE m.published_announcement_id=a.id)
           AND (EXISTS(SELECT 1 FROM announcement_users recipient WHERE recipient.announcement_id=a.id AND recipient.user_id=?)
@@ -6214,8 +6275,8 @@ function createRepository(db, defaultProjectId) {
     assignPlannerWork(input, currentUser) { return assignPlannerWork(input, currentUser); },
     calendar(input, currentUser) { return calendarData(input || {}, currentUser); },
     calendarAnnotations() { return calendarAnnotationRows(); },
-    saveCalendarItems(input, currentUser) { return saveCalendarItems(input, currentUser); },
-    saveCalendarAnnotation(id, input, currentUser) { return saveCalendarAnnotation(id, input, currentUser); },
+    saveCalendarItems(input, currentUser) { return workRecordWrite(() => saveCalendarItems(input, currentUser)); },
+    saveCalendarAnnotation(id, input, currentUser) { return workRecordWrite(() => saveCalendarAnnotation(id, input, currentUser)); },
     deleteCalendarAnnotation(id) { return deleteCalendarAnnotation(id); },
     announcements(currentUser) { return announcementRows(currentUser); },
     saveAnnouncement(id, input, currentUser) { return saveAnnouncement(id, input, currentUser); },
@@ -6239,7 +6300,7 @@ function createRepository(db, defaultProjectId) {
     clearEntityEditLock(type, id, currentUser) { return clearEntityEditLock(type, id, currentUser); },
     saveCompletionRequirement(id, input) { return saveCompletionRequirement(id, input); },
     deleteCompletionRequirement(id) { return deleteCompletionRequirement(id); },
-    history(input) { return historyData(input); },
+    history(input, currentUser = null) { return historyData(input, currentUser); },
     dailySummary(from, to, currentUser) { return dailySummaryData(from, to, currentUser); },
     savedViews(currentUser) { return savedViewRows(currentUser); },
     saveSavedView(id, input, currentUser) { return saveSavedView(id, input, currentUser); },
@@ -6248,12 +6309,12 @@ function createRepository(db, defaultProjectId) {
     triageBatch(input, currentUser) { return triageBatch(input, currentUser); },
     deleteOrphanLink(id) { return deleteOrphanLink(id); },
     saveProjectMeeting(id, input, currentUser) { return saveProjectMeeting(id, input, currentUser); },
-    publishProjectMeeting(id, currentUser) { return publishProjectMeeting(id, currentUser); },
+    publishProjectMeeting(id, currentUser) { return workRecordWrite(() => publishProjectMeeting(id, currentUser)); },
     meetingCandidates(from, to, currentUser) { return meetingCandidateRows(from, to, currentUser); },
     meetingSummaries(currentUser) { return meetingSummaryRows(currentUser); },
     deleteProjectMeeting(id) { return deleteProjectMeeting(id); },
     externalDependencies(currentUser) { return externalDependencyRows(currentUser); },
-    saveExternalDependency(id, input, currentUser) { return saveExternalDependency(id, input, currentUser); },
+    saveExternalDependency(id, input, currentUser) { return workRecordWrite(() => saveExternalDependency(id, input, currentUser)); },
     saveExternalDependencyUpdate(id, input, currentUser) { return saveExternalDependencyUpdate(id, input, currentUser); },
     deleteExternalDependency(id) { return deleteExternalDependency(id); },
     similarHistory(type, query, currentUser) { return similarHistory(type, query, currentUser); },
@@ -6386,131 +6447,133 @@ function createRepository(db, defaultProjectId) {
       return statusRows('all', currentUser, true, Number(statusId))[0];
     },
     saveStatus(id, input, currentUser) {
-      const before = id ? baseSnapshot('status', id) : null;
-      if (id && !before) throw appError('Nie znaleziono punktu statusu', 404);
-      assertEntityEditable('status', id, currentUser);
-      assertFresh('status', id, input.updated_at);
-      const requestedDependencies = Array.isArray(input.dependency_refs) ? input.dependency_refs : before?.dependency_refs || [];
-      if (id) validateEntityDependencies('status', id, requestedDependencies);
-      const ownerInputProvided = Array.isArray(input.responsible_user_ids) || Object.hasOwn(input, 'responsible_user_id');
-      const requestedOwners = Array.isArray(input.responsible_user_ids) ? input.responsible_user_ids
-        : asId(input.responsible_user_id) ? [asId(input.responsible_user_id)] : before?.responsible_user_ids || [];
-      const ownerIds = [...new Set(requestedOwners.map(asId).filter(Boolean))];
-      const ownerId = ownerIds[0] || null;
-      const hierarchyScope = resolveHierarchyTarget(input, before);
-      const scopeGroup = hierarchyScope.controller_group_id ? hierarchyData().groupMap.get(Number(hierarchyScope.controller_group_id)) : null;
-      const selectedGroup = !hierarchyScope.controller_group_id && asId(input.function_group_id) ? functionGroup(input.function_group_id) : null;
-      if (selectedGroup && Number(selectedGroup.controller_id) !== Number(hierarchyScope.controller.id)) throw appError('Wybrana grupa funkcyjna nie należy do wybranego sterownika');
-      const elementId = hierarchyScope.controller_group_id ? null : asId(input.function_group_element_id);
-      if (elementId && (!selectedGroup || !one('SELECT 1 FROM function_group_elements WHERE id=? AND function_group_id=?', elementId, selectedGroup.id))) throw appError('Wybrany element nie należy do grupy funkcyjnej');
-      const groupSubcategoryId = hierarchyScope.controller_group_id ? null : asId(input.function_group_subcategory_id);
-      if (groupSubcategoryId && (!selectedGroup || !one('SELECT 1 FROM function_group_subcategories WHERE id=? AND function_group_id=?', groupSubcategoryId, selectedGroup.id))) throw appError('Wybrana podkategoria nie należy do grupy funkcyjnej');
-      const defaultFunction = clean(input.subcategory) ? one(`SELECT s.default_function FROM subcategories s JOIN categories c ON c.id=s.category_id
-        WHERE c.project_id=? AND c.name=? COLLATE NOCASE AND s.name=? COLLATE NOCASE`, activeProjectId(), clean(input.category), clean(input.subcategory))?.default_function : '';
-      let matrixGroupId = Object.hasOwn(input, 'status_group_id') ? asId(input.status_group_id) : asId(before?.status_group_id);
-      let matrixSubgroupId = Object.hasOwn(input, 'status_subgroup_id') ? asId(input.status_subgroup_id) : asId(before?.status_subgroup_id);
-      const boardId = boards.get(input.board_id ?? before?.board_id ?? (matrixGroupId ? one('SELECT board_id FROM status_groups WHERE id=? AND project_id=?', matrixGroupId, activeProjectId())?.board_id : null), true).id;
-      if (before && before.board_id !== boardId) throw appError('Punktu nie można przenieść do innej tablicy; utwórz kopię');
-      if (!matrixGroupId && !id) matrixGroupId = asId(one('SELECT id FROM status_groups WHERE project_id=? AND board_id=? AND name=? COLLATE NOCASE AND active=1', activeProjectId(), boardId, clean(input.category) || 'General')?.id);
-      const matrixScope = matrixGroupId ? statusMatrixScope(matrixGroupId, matrixSubgroupId) : null;
-      if (matrixScope && matrixScope.group.board_id !== boardId) throw appError('Grupa nie należy do wybranej tablicy');
-      if (!matrixGroupId) matrixSubgroupId = null;
-      const requestedStatus = normalizeStatusWorkflow(input.status) || 'Never checked';
-      const allowedStatuses = statusWorkflowValueSet();
-      if (!allowedStatuses.has(requestedStatus)) throw appError('Nieprawidłowy status punktu');
-      const statusChanged = Boolean(before && requestedStatus !== before.status);
-      const blockers = unresolvedDependencies(requestedDependencies);
-      const statusComment = clean(input.status_change_comment);
-      if (statusComment.length > 3000) throw appError('Komentarz zmiany statusu może mieć maksymalnie 3000 znaków');
-      const commentAlreadyAdded = Boolean(input.status_comment_already_added);
-      const dependencyOverride = Boolean(statusChanged && blockers.length && requestedStatus !== 'Blocked');
-      const manualBlock = Boolean(statusChanged && requestedStatus === 'Blocked' && !blockers.length);
-      if (statusChanged && requestedStatus === 'NOK / Retest required' && !statusComment && !commentAlreadyAdded) throw appError('Ta zmiana statusu wymaga komentarza');
-      if (dependencyOverride && !statusComment && !commentAlreadyAdded) throw appError('Pominięcie blokady zależności wymaga komentarza');
-      if (manualBlock && !statusComment && !commentAlreadyAdded) throw appError('Status „Zablokowany” wymaga niespełnionej zależności albo komentarza z przyczyną blokady');
-      let effectiveStatus = requestedStatus;
-      let overrideFlag = Number(before?.dependency_override || 0);
-      if (blockers.length) {
-        if (dependencyOverride) overrideFlag = 1;
-        else if (requestedStatus === 'Blocked') overrideFlag = 0;
-        else if (!overrideFlag) { effectiveStatus = 'Blocked'; overrideFlag = 0; }
-      } else {
-        overrideFlag = 0;
-        if (before?.status === 'Blocked' && !Number(before.dependency_override) && (before.dependency_refs || []).length && requestedStatus === 'Blocked') effectiveStatus = 'Ready to test';
-      }
-      const effectiveStatusChanged = Boolean(before && effectiveStatus !== before.status);
-      const values = {
-        project_id: activeProjectId(),
-        controller_id: hierarchyScope.controller.id,
-        controller_group_id: hierarchyScope.controller_group_id,
-        function_group_id: selectedGroup?.id || null,
-        function_group_element_id: elementId,
-        function_group_subcategory_id: groupSubcategoryId,
-        board_id: boardId,
-        status_group_id: matrixGroupId,
-        status_subgroup_id: matrixSubgroupId,
-        station: scopeGroup?.path_label || selectedGroup?.name || clean(input.station), function_detail: defaultFunction || clean(input.function_detail) || before?.function_detail || matrixScope?.subgroup?.name || matrixScope?.group?.name || 'Element statusu',
-        category: matrixScope?.group.name || clean(input.category) || before?.category || 'General', subcategory: matrixScope?.subgroup?.name || (Object.hasOwn(input, 'subcategory') ? clean(input.subcategory) : before?.subcategory || ''), milestone: '',
-        criticality: clean(input.criticality) || 'Medium', responsible_user_id: ownerId, responsible: userName(ownerId),
-        status: effectiveStatus, dependency_override: overrideFlag, checked_by: clean(input.checked_by), checked_on: nullableDate(input.checked_on),
-        current_note: clean(input.current_note), evidence_link: clean(input.evidence_link)
-      };
-      if (!values.function_detail) throw appError('Pole „Test / funkcja” jest wymagane');
-      if (matrixGroupId) for (const column of applicableStatusColumns(matrixGroupId, matrixSubgroupId).filter(column => column.field_type === 'status')) {
-        const allowed = stateSets.values(column.state_set_id);
-        const explicit = !id && input.matrix_values && Object.hasOwn(input.matrix_values, column.id) ? clean(input.matrix_values[column.id]) : '';
-        if (explicit && !allowed.has(normalizeStatusWorkflow(explicit))) throw appError(`Stan w polu „${column.name}” nie należy do przypisanego zestawu`);
-        if ((!id || effectiveStatusChanged) && !explicit && !allowed.has(effectiveStatus)) throw appError(`Stan początkowy nie pasuje do zestawu pola „${column.name}”. Wybierz inny stan.`);
-      }
-
-      assertDependencyTransition('status', before?.status || null, values.status, requestedDependencies, dependencyOverride);
-      if (id) values.test_id = before.test_id;
-      if (id && before.function_group_id !== values.function_group_id) values.function_group_check_id = null;
-      ensureDuplicateChanged('status', input.duplicate_source_id, { ...values, responsible_user_ids: ownerIds, dependency_refs: requestedDependencies, requirement_ids: input.requirement_ids || [], links: input.links || [] });
-      let recordId = id;
-      if (id) updateRecord('status_items', id, values, Object.keys(values));
-      else {
-        values.test_id = nextProjectIdentifier('status', 'ST', 'status_items', 'test_id');
-        recordId = insertRecord('status_items', { ...values, created_by: currentUser.id });
-      }
-      if (effectiveStatusChanged) db.prepare("UPDATE status_items SET progress_updated_at=strftime('%Y-%m-%d %H:%M:%f','now'),progress_updated_by=? WHERE id=? AND project_id=?").run(currentUser.id, recordId, activeProjectId());
-      ensureStatusCells(recordId, matrixGroupId, matrixSubgroupId, effectiveStatus, currentUser.id);
-      if (!id && input.matrix_values && typeof input.matrix_values === 'object' && matrixGroupId) {
-        const columns = applicableStatusColumns(matrixGroupId, matrixSubgroupId);
-        const upsertCell = db.prepare(`INSERT INTO status_cell_values(status_item_id,column_id,value,updated_by,updated_at) VALUES(?,?,?,?,CURRENT_TIMESTAMP)
-          ON CONFLICT(status_item_id,column_id) DO UPDATE SET value=excluded.value,updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP`);
-        for (const column of columns) {
-          if (!Object.hasOwn(input.matrix_values, column.id)) continue;
-          let cellValue = clean(input.matrix_values[column.id]);
-          if (column.field_type === 'status') cellValue = stateSets.values(column.state_set_id).has(normalizeStatusWorkflow(cellValue)) ? normalizeStatusWorkflow(cellValue) : effectiveStatus;
-          else cellValue = cellValue.slice(0, 4000);
-          upsertCell.run(recordId, column.id, cellValue, currentUser.id);
+      return workRecordWrite(() => {
+        const before = id ? baseSnapshot('status', id) : null;
+        if (id && !before) throw appError('Nie znaleziono punktu statusu', 404);
+        assertEntityEditable('status', id, currentUser);
+        assertFresh('status', id, input.updated_at);
+        const requestedDependencies = Array.isArray(input.dependency_refs) ? input.dependency_refs : before?.dependency_refs || [];
+        if (id) validateEntityDependencies('status', id, requestedDependencies);
+        const ownerInputProvided = Array.isArray(input.responsible_user_ids) || Object.hasOwn(input, 'responsible_user_id');
+        const requestedOwners = Array.isArray(input.responsible_user_ids) ? input.responsible_user_ids
+          : asId(input.responsible_user_id) ? [asId(input.responsible_user_id)] : before?.responsible_user_ids || [];
+        const ownerIds = [...new Set(requestedOwners.map(asId).filter(Boolean))];
+        const ownerId = ownerIds[0] || null;
+        const hierarchyScope = resolveHierarchyTarget(input, before);
+        const scopeGroup = hierarchyScope.controller_group_id ? hierarchyData().groupMap.get(Number(hierarchyScope.controller_group_id)) : null;
+        const selectedGroup = !hierarchyScope.controller_group_id && asId(input.function_group_id) ? functionGroup(input.function_group_id) : null;
+        if (selectedGroup && Number(selectedGroup.controller_id) !== Number(hierarchyScope.controller.id)) throw appError('Wybrana grupa funkcyjna nie należy do wybranego sterownika');
+        const elementId = hierarchyScope.controller_group_id ? null : asId(input.function_group_element_id);
+        if (elementId && (!selectedGroup || !one('SELECT 1 FROM function_group_elements WHERE id=? AND function_group_id=?', elementId, selectedGroup.id))) throw appError('Wybrany element nie należy do grupy funkcyjnej');
+        const groupSubcategoryId = hierarchyScope.controller_group_id ? null : asId(input.function_group_subcategory_id);
+        if (groupSubcategoryId && (!selectedGroup || !one('SELECT 1 FROM function_group_subcategories WHERE id=? AND function_group_id=?', groupSubcategoryId, selectedGroup.id))) throw appError('Wybrana podkategoria nie należy do grupy funkcyjnej');
+        const defaultFunction = clean(input.subcategory) ? one(`SELECT s.default_function FROM subcategories s JOIN categories c ON c.id=s.category_id
+          WHERE c.project_id=? AND c.name=? COLLATE NOCASE AND s.name=? COLLATE NOCASE`, activeProjectId(), clean(input.category), clean(input.subcategory))?.default_function : '';
+        let matrixGroupId = Object.hasOwn(input, 'status_group_id') ? asId(input.status_group_id) : asId(before?.status_group_id);
+        let matrixSubgroupId = Object.hasOwn(input, 'status_subgroup_id') ? asId(input.status_subgroup_id) : asId(before?.status_subgroup_id);
+        const boardId = boards.get(input.board_id ?? before?.board_id ?? (matrixGroupId ? one('SELECT board_id FROM status_groups WHERE id=? AND project_id=?', matrixGroupId, activeProjectId())?.board_id : null), true).id;
+        if (before && before.board_id !== boardId) throw appError('Punktu nie można przenieść do innej tablicy; utwórz kopię');
+        if (!matrixGroupId && !id) matrixGroupId = asId(one('SELECT id FROM status_groups WHERE project_id=? AND board_id=? AND name=? COLLATE NOCASE AND active=1', activeProjectId(), boardId, clean(input.category) || 'General')?.id);
+        const matrixScope = matrixGroupId ? statusMatrixScope(matrixGroupId, matrixSubgroupId) : null;
+        if (matrixScope && matrixScope.group.board_id !== boardId) throw appError('Grupa nie należy do wybranej tablicy');
+        if (!matrixGroupId) matrixSubgroupId = null;
+        const requestedStatus = normalizeStatusWorkflow(input.status) || 'Never checked';
+        const allowedStatuses = statusWorkflowValueSet();
+        if (!allowedStatuses.has(requestedStatus)) throw appError('Nieprawidłowy status punktu');
+        const statusChanged = Boolean(before && requestedStatus !== before.status);
+        const blockers = unresolvedDependencies(requestedDependencies);
+        const statusComment = clean(input.status_change_comment);
+        if (statusComment.length > 3000) throw appError('Komentarz zmiany statusu może mieć maksymalnie 3000 znaków');
+        const commentAlreadyAdded = Boolean(input.status_comment_already_added);
+        const dependencyOverride = Boolean(statusChanged && blockers.length && requestedStatus !== 'Blocked');
+        const manualBlock = Boolean(statusChanged && requestedStatus === 'Blocked' && !blockers.length);
+        if (statusChanged && requestedStatus === 'NOK / Retest required' && !statusComment && !commentAlreadyAdded) throw appError('Ta zmiana statusu wymaga komentarza');
+        if (dependencyOverride && !statusComment && !commentAlreadyAdded) throw appError('Pominięcie blokady zależności wymaga komentarza');
+        if (manualBlock && !statusComment && !commentAlreadyAdded) throw appError('Status „Zablokowany” wymaga niespełnionej zależności albo komentarza z przyczyną blokady');
+        let effectiveStatus = requestedStatus;
+        let overrideFlag = Number(before?.dependency_override || 0);
+        if (blockers.length) {
+          if (dependencyOverride) overrideFlag = 1;
+          else if (requestedStatus === 'Blocked') overrideFlag = 0;
+          else if (!overrideFlag) { effectiveStatus = 'Blocked'; overrideFlag = 0; }
+        } else {
+          overrideFlag = 0;
+          if (before?.status === 'Blocked' && !Number(before.dependency_override) && (before.dependency_refs || []).length && requestedStatus === 'Blocked') effectiveStatus = 'Ready to test';
         }
-      }
-      if (effectiveStatusChanged && matrixGroupId) {
-        const statusColumnIds = applicableStatusColumns(matrixGroupId, matrixSubgroupId).filter(column => column.field_type === 'status').map(column => column.id);
-        if (statusColumnIds.length) db.prepare(`UPDATE status_cell_values SET value=?,updated_by=?,updated_at=CURRENT_TIMESTAMP
-          WHERE status_item_id=? AND column_id IN (${statusColumnIds.map(() => '?').join(',')})`).run(effectiveStatus, currentUser.id, recordId, ...statusColumnIds);
-      }
-      if (!id && matrixGroupId && !blockers.length) db.prepare('UPDATE status_items SET status=? WHERE id=?').run(aggregateMatrixStatus(recordId, effectiveStatus), recordId);
-      syncStatusIdentity(recordId);
-      const savedOwners = !id || ownerInputProvided ? saveStatusAssignees(recordId, ownerIds) : ownerIds;
-      const primaryOwner = savedOwners[0] || null;
-      db.prepare('UPDATE status_items SET responsible_user_id=?,responsible=? WHERE id=? AND project_id=?').run(primaryOwner, userName(primaryOwner), recordId, activeProjectId());
-      setMentions('status', recordId, []);
-      setEntityRequirements('status', recordId, input.requirement_ids);
-      if (Array.isArray(input.links)) setEntityLinks('status', recordId, input.links, currentUser);
-      setEntityDependencies('status', recordId, requestedDependencies, currentUser);
-      const after = baseSnapshot('status', recordId);
-      writeAudit('status', recordId, id ? 'update' : 'create', currentUser, before, after);
-      if (statusChanged && statusComment) {
-        const dependencyTypes = { status: 'Status', task: 'Zadanie', point: 'Otwarty punkt' };
-        const dependencyContext = dependencyOverride ? `\nWymagane niespełnione zależności:\n${blockers.map(item => `• ${dependencyTypes[item.entity_type] || item.entity_type}: ${item.title}; obszar: ${item.controller_path || item.controller_label || item.controller || 'cały projekt'}; status: ${item.status}`).join('\n')}` : '';
-        const context = dependencyOverride ? `Ręczne pominięcie blokady zależności przy zmianie statusu na „${workflowLabel(requestedStatus, 'status')}”` : `Komentarz dodany ze względu na zmianę statusu na „${workflowLabel(requestedStatus, 'status')}”`;
-        addComment({ entity_type: 'status', entity_id: recordId, content: `${context}:${dependencyContext}\n${statusComment}` }, currentUser);
-      }
-      refreshDependentStatusItems('status', recordId, currentUser);
-      return statusRows('all', currentUser, true, recordId)[0];
+        const effectiveStatusChanged = Boolean(before && effectiveStatus !== before.status);
+        const values = {
+          project_id: activeProjectId(),
+          controller_id: hierarchyScope.controller.id,
+          controller_group_id: hierarchyScope.controller_group_id,
+          function_group_id: selectedGroup?.id || null,
+          function_group_element_id: elementId,
+          function_group_subcategory_id: groupSubcategoryId,
+          board_id: boardId,
+          status_group_id: matrixGroupId,
+          status_subgroup_id: matrixSubgroupId,
+          station: scopeGroup?.path_label || selectedGroup?.name || clean(input.station), function_detail: defaultFunction || clean(input.function_detail) || before?.function_detail || matrixScope?.subgroup?.name || matrixScope?.group?.name || 'Element statusu',
+          category: matrixScope?.group.name || clean(input.category) || before?.category || 'General', subcategory: matrixScope?.subgroup?.name || (Object.hasOwn(input, 'subcategory') ? clean(input.subcategory) : before?.subcategory || ''), milestone: '',
+          criticality: clean(input.criticality) || 'Medium', responsible_user_id: ownerId, responsible: userName(ownerId),
+          status: effectiveStatus, dependency_override: overrideFlag, checked_by: clean(input.checked_by), checked_on: nullableDate(input.checked_on),
+          current_note: clean(input.current_note), evidence_link: clean(input.evidence_link)
+        };
+        if (!values.function_detail) throw appError('Pole „Test / funkcja” jest wymagane');
+        if (matrixGroupId) for (const column of applicableStatusColumns(matrixGroupId, matrixSubgroupId).filter(column => column.field_type === 'status')) {
+          const allowed = stateSets.values(column.state_set_id);
+          const explicit = !id && input.matrix_values && Object.hasOwn(input.matrix_values, column.id) ? clean(input.matrix_values[column.id]) : '';
+          if (explicit && !allowed.has(normalizeStatusWorkflow(explicit))) throw appError(`Stan w polu „${column.name}” nie należy do przypisanego zestawu`);
+          if ((!id || effectiveStatusChanged) && !explicit && !allowed.has(effectiveStatus)) throw appError(`Stan początkowy nie pasuje do zestawu pola „${column.name}”. Wybierz inny stan.`);
+        }
+
+        assertDependencyTransition('status', before?.status || null, values.status, requestedDependencies, dependencyOverride);
+        if (id) values.test_id = before.test_id;
+        if (id && before.function_group_id !== values.function_group_id) values.function_group_check_id = null;
+        ensureDuplicateChanged('status', input.duplicate_source_id, { ...values, responsible_user_ids: ownerIds, dependency_refs: requestedDependencies, requirement_ids: input.requirement_ids || [], links: input.links || [] });
+        let recordId = id;
+        if (id) updateRecord('status_items', id, values, Object.keys(values));
+        else {
+          values.test_id = nextProjectIdentifier('status', 'ST', 'status_items', 'test_id');
+          recordId = insertRecord('status_items', { ...values, created_by: currentUser.id });
+        }
+        if (effectiveStatusChanged) db.prepare("UPDATE status_items SET progress_updated_at=strftime('%Y-%m-%d %H:%M:%f','now'),progress_updated_by=? WHERE id=? AND project_id=?").run(currentUser.id, recordId, activeProjectId());
+        ensureStatusCells(recordId, matrixGroupId, matrixSubgroupId, effectiveStatus, currentUser.id);
+        if (!id && input.matrix_values && typeof input.matrix_values === 'object' && matrixGroupId) {
+          const columns = applicableStatusColumns(matrixGroupId, matrixSubgroupId);
+          const upsertCell = db.prepare(`INSERT INTO status_cell_values(status_item_id,column_id,value,updated_by,updated_at) VALUES(?,?,?,?,CURRENT_TIMESTAMP)
+            ON CONFLICT(status_item_id,column_id) DO UPDATE SET value=excluded.value,updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP`);
+          for (const column of columns) {
+            if (!Object.hasOwn(input.matrix_values, column.id)) continue;
+            let cellValue = clean(input.matrix_values[column.id]);
+            if (column.field_type === 'status') cellValue = stateSets.values(column.state_set_id).has(normalizeStatusWorkflow(cellValue)) ? normalizeStatusWorkflow(cellValue) : effectiveStatus;
+            else cellValue = cellValue.slice(0, 4000);
+            upsertCell.run(recordId, column.id, cellValue, currentUser.id);
+          }
+        }
+        if (effectiveStatusChanged && matrixGroupId) {
+          const statusColumnIds = applicableStatusColumns(matrixGroupId, matrixSubgroupId).filter(column => column.field_type === 'status').map(column => column.id);
+          if (statusColumnIds.length) db.prepare(`UPDATE status_cell_values SET value=?,updated_by=?,updated_at=CURRENT_TIMESTAMP
+            WHERE status_item_id=? AND column_id IN (${statusColumnIds.map(() => '?').join(',')})`).run(effectiveStatus, currentUser.id, recordId, ...statusColumnIds);
+        }
+        if (!id && matrixGroupId && !blockers.length) db.prepare('UPDATE status_items SET status=? WHERE id=?').run(aggregateMatrixStatus(recordId, effectiveStatus), recordId);
+        syncStatusIdentity(recordId);
+        const savedOwners = !id || ownerInputProvided ? saveStatusAssignees(recordId, ownerIds) : ownerIds;
+        const primaryOwner = savedOwners[0] || null;
+        db.prepare('UPDATE status_items SET responsible_user_id=?,responsible=? WHERE id=? AND project_id=?').run(primaryOwner, userName(primaryOwner), recordId, activeProjectId());
+        setMentions('status', recordId, []);
+        setEntityRequirements('status', recordId, input.requirement_ids);
+        if (Array.isArray(input.links)) setEntityLinks('status', recordId, input.links, currentUser);
+        setEntityDependencies('status', recordId, requestedDependencies, currentUser);
+        const after = baseSnapshot('status', recordId);
+        writeAudit('status', recordId, id ? 'update' : 'create', currentUser, before, after);
+        if (statusChanged && statusComment) {
+          const dependencyTypes = { status: 'Status', task: 'Zadanie', point: 'Otwarty punkt' };
+          const dependencyContext = dependencyOverride ? `\nWymagane niespełnione zależności:\n${blockers.map(item => `• ${dependencyTypes[item.entity_type] || item.entity_type}: ${item.title}; obszar: ${item.controller_path || item.controller_label || item.controller || 'cały projekt'}; status: ${item.status}`).join('\n')}` : '';
+          const context = dependencyOverride ? `Ręczne pominięcie blokady zależności przy zmianie statusu na „${workflowLabel(requestedStatus, 'status')}”` : `Komentarz dodany ze względu na zmianę statusu na „${workflowLabel(requestedStatus, 'status')}”`;
+          addComment({ entity_type: 'status', entity_id: recordId, content: `${context}:${dependencyContext}\n${statusComment}` }, currentUser);
+        }
+        refreshDependentStatusItems('status', recordId, currentUser);
+        return statusRows('all', currentUser, true, recordId)[0];
+      });
     },
     batchUpdateStatus(input, currentUser) {
       const items = Array.isArray(input.items) ? input.items : [];
@@ -6595,108 +6658,117 @@ function createRepository(db, defaultProjectId) {
       return { deleted: true, id: image.id, task_id: image.task_id };
     },
     saveTask(id, input, currentUser) {
-      const before = id ? baseSnapshot('task', id) : null;
-      if (id && !before) throw appError('Nie znaleziono zadania', 404);
-      assertEntityEditable('task', id, currentUser);
-      assertFresh('task', id, input.updated_at);
-      const checklist = Array.isArray(input.checklist) ? input.checklist : before?.checklist || [];
-      const requestedDependencies = Array.isArray(input.dependency_refs) && (input.dependency_refs.length || !Array.isArray(input.dependency_task_ids)) ? input.dependency_refs
-        : Array.isArray(input.dependency_task_ids) ? input.dependency_task_ids.map(entity_id => ({ entity_type: 'task', entity_id }))
-          : before?.dependency_refs || [];
-      if (id) validateEntityDependencies('task', id, requestedDependencies);
-      const hierarchyScope = resolveHierarchyTarget(input, before);
-      const scopeGroupId = hierarchyScope.controller_group_id;
-      const targetController = hierarchyScope.controller;
-      const requestedDirect = Array.isArray(input.direct_assignee_user_ids) ? input.direct_assignee_user_ids
-        : Array.isArray(input.assignee_user_ids) ? input.assignee_user_ids
-          : asId(input.owner_user_id) ? [asId(input.owner_user_id)] : before?.direct_assignee_user_ids || [];
-      const directUserIds = [...new Set(requestedDirect.map(asId).filter(Boolean))];
-      const checklistUserIds = checklist.map(item => asId(item.owner_user_id)).filter(Boolean);
-      const ownerId = directUserIds[0] || checklistUserIds[0] || null;
-      const groupId = scopeGroupId ? null : asId(input.function_group_id);
-      const elementId = scopeGroupId ? null : asId(input.function_group_element_id);
-      const otherObject = scopeGroupId ? '' : clean(input.other_object);
-      if (groupId && otherObject) throw appError('Wybierz grupę funkcyjną albo wpisz pole „Inne”, nie oba');
-      if (elementId && !groupId) throw appError('Element wymaga wybranej grupy funkcyjnej');
-      if (groupId) {
-        const group = functionGroup(groupId);
-        if (elementId && !one('SELECT 1 FROM function_group_elements WHERE id=? AND function_group_id=?', elementId, group.id)) throw appError('Element nie należy do wybranej grupy');
-      }
-      const recurrenceEnabled = Object.hasOwn(input, 'recurrence_enabled')
-        ? Number(input.recurrence_enabled) !== 0
-        : Number(Object.hasOwn(input, 'recurrence_interval') ? input.recurrence_interval : before?.recurrence_interval || 0) > 0;
-      const requestedRecurrenceInterval = Number(input.recurrence_interval || before?.recurrence_interval || 1);
-      if (recurrenceEnabled && (!Number.isFinite(requestedRecurrenceInterval) || requestedRecurrenceInterval < 1 || requestedRecurrenceInterval > 3650)) throw appError('Czas cyklu musi mieścić się w zakresie 1–3650');
-      const recurrenceInterval = recurrenceEnabled ? Math.trunc(requestedRecurrenceInterval) : 0;
-      const recurrenceUnit = ['days', 'weeks', 'months'].includes(clean(input.recurrence_unit)) ? clean(input.recurrence_unit) : before?.recurrence_unit || 'days';
-      const taskStatus = clean(input.status) || 'To do';
-      if (!TASK_STATUS_VALUE_SET.has(taskStatus)) throw appError('Nieprawidłowy status zadania');
-      const taskStatusChanged = Boolean(before && before.status !== taskStatus);
-      const taskStatusComment = clean(input.status_change_comment);
-      if (taskStatusComment.length > 3000) throw appError('Komentarz zmiany statusu może mieć maksymalnie 3000 znaków');
-      if (taskStatusChanged && requiresStatusComment('task', taskStatus) && !taskStatusComment) throw appError('Status „Zablokowane” i „NOK / wymagany retest” wymaga komentarza z przyczyną');
-      const values = {
-        project_id: activeProjectId(), controller_id: targetController.id, controller_group_id: scopeGroupId, title: clean(input.title), description: clean(input.description), station: clean(input.station),
-        function_group_id: groupId, function_group_element_id: elementId, other_object: otherObject,
-        priority: clean(input.priority) || 'Medium', owner_user_id: ownerId, owner: userName(ownerId), status: taskStatus,
-        start_date: nullableDate(input.start_date), due_date: nullableDate(input.due_date), category: clean(input.category), subcategory: clean(input.subcategory),
-        info_link: clean(input.info_link), linked_entity_type: clean(input.linked_entity_type), linked_entity_id: asId(input.linked_entity_id), linked_test_id: null,
-        recurrence_interval: recurrenceInterval, recurrence_unit: recurrenceUnit, recurrence_next_task_id: asId(before?.recurrence_next_task_id)
-      };
-      if (!values.title) throw appError('Tytuł zadania jest wymagany');
-      assertDependencyTransition('task', before?.status || null, values.status, requestedDependencies);
-      ensureDuplicateChanged('task', input.duplicate_source_id, { ...values, direct_assignee_user_ids: directUserIds, checklist, scope_checklist: input.scope_checklist || [], dependency_refs: requestedDependencies, requirement_ids: input.requirement_ids || [], links: input.links || [] });
-      let recordId = id;
-      if (id) updateRecord('tasks', id, values, Object.keys(values));
-      else recordId = insertRecord('tasks', { ...values, created_by: currentUser.id });
-      saveChecklist(recordId, checklist);
-      saveTaskScopeChecklist(recordId, scopeGroupId, input.scope_checklist);
-      const allAssignees = saveTaskAssignees(recordId, directUserIds, checklist);
-      const primaryOwner = allAssignees[0] || null;
-      db.prepare('UPDATE tasks SET owner_user_id=?,owner=? WHERE id=? AND project_id=?').run(primaryOwner, userName(primaryOwner), recordId, activeProjectId());
-      setMentions('task', recordId, []);
-      setEntityRequirements('task', recordId, input.requirement_ids);
-      if (Array.isArray(input.links)) setEntityLinks('task', recordId, input.links, currentUser);
-      setEntityDependencies('task', recordId, requestedDependencies, currentUser);
-      const after = baseSnapshot('task', recordId);
-      writeAudit('task', recordId, id ? 'update' : 'create', currentUser, before, after);
-      if (taskStatusChanged && taskStatusComment) addComment({ entity_type: 'task', entity_id: recordId, content: `Komentarz dodany ze względu na zmianę statusu zadania na „${workflowLabel(taskStatus, 'task')}”:\n${taskStatusComment}` }, currentUser);
-      refreshDependentStatusItems('task', recordId, currentUser);
-      const previousAssignees = before ? [...(before.direct_assignee_user_ids || []), ...(before.checklist || []).map(item => item.owner_user_id).filter(Boolean)] : [];
-      notifyNewTaskAssignees(recordId, previousAssignees, allAssignees, currentUser);
-      if (before && before.status !== 'Done' && values.status === 'Done' && recurrenceInterval > 0 && !asId(before.recurrence_next_task_id)) {
-        const nextTask = this.saveTask(null, {
-          hierarchy_target: scopeGroupId ? `group:${scopeGroupId}` : `controller:${targetController.code}`,
-          title: values.title, description: values.description, info_link: values.info_link,
-          direct_assignee_user_ids: directUserIds,
-          checklist: checklist.map(item => ({ ...item, done: false })),
-          scope_checklist: (Array.isArray(input.scope_checklist) ? input.scope_checklist : before.scope_checklist || []).map(item => ({ ...item, done: false })),
+      return workRecordWrite(() => {
+        const before = id ? baseSnapshot('task', id) : null;
+        if (id && !before) throw appError('Nie znaleziono zadania', 404);
+        assertEntityEditable('task', id, currentUser);
+        assertFresh('task', id, input.updated_at);
+        const checklist = Array.isArray(input.checklist) ? input.checklist : before?.checklist || [];
+        const requestedDependencies = Array.isArray(input.dependency_refs) && (input.dependency_refs.length || !Array.isArray(input.dependency_task_ids)) ? input.dependency_refs
+          : Array.isArray(input.dependency_task_ids) ? input.dependency_task_ids.map(entity_id => ({ entity_type: 'task', entity_id }))
+            : before?.dependency_refs || [];
+        if (id) validateEntityDependencies('task', id, requestedDependencies);
+        const hierarchyScope = resolveHierarchyTarget(input, before);
+        const scopeGroupId = hierarchyScope.controller_group_id;
+        const targetController = hierarchyScope.controller;
+        const requestedDirect = Array.isArray(input.direct_assignee_user_ids) ? input.direct_assignee_user_ids
+          : Array.isArray(input.assignee_user_ids) ? input.assignee_user_ids
+            : asId(input.owner_user_id) ? [asId(input.owner_user_id)] : before?.direct_assignee_user_ids || [];
+        const directUserIds = [...new Set(requestedDirect.map(asId).filter(Boolean))];
+        const checklistUserIds = checklist.map(item => asId(item.owner_user_id)).filter(Boolean);
+        const ownerId = directUserIds[0] || checklistUserIds[0] || null;
+        const groupId = scopeGroupId ? null : asId(input.function_group_id);
+        const elementId = scopeGroupId ? null : asId(input.function_group_element_id);
+        const otherObject = scopeGroupId ? '' : clean(input.other_object);
+        if (groupId && otherObject) throw appError('Wybierz grupę funkcyjną albo wpisz pole „Inne”, nie oba');
+        if (elementId && !groupId) throw appError('Element wymaga wybranej grupy funkcyjnej');
+        if (groupId) {
+          const group = functionGroup(groupId);
+          if (Number(group.controller_id) !== Number(targetController.id)) throw appError('Grupa funkcyjna nie należy do wybranego sterownika');
+          if (elementId && !one('SELECT 1 FROM function_group_elements WHERE id=? AND function_group_id=?', elementId, group.id)) throw appError('Element nie należy do wybranej grupy');
+        }
+        const recurrenceEnabled = Object.hasOwn(input, 'recurrence_enabled')
+          ? Number(input.recurrence_enabled) !== 0
+          : Number(Object.hasOwn(input, 'recurrence_interval') ? input.recurrence_interval : before?.recurrence_interval || 0) > 0;
+        const requestedRecurrenceInterval = Number(Object.hasOwn(input, 'recurrence_interval') ? input.recurrence_interval : before?.recurrence_interval || 1);
+        if (recurrenceEnabled && (!Number.isInteger(requestedRecurrenceInterval) || requestedRecurrenceInterval < 1 || requestedRecurrenceInterval > 3650)) throw appError('Czas cyklu musi być liczbą całkowitą w zakresie 1–3650');
+        const recurrenceInterval = recurrenceEnabled ? Math.trunc(requestedRecurrenceInterval) : 0;
+        const recurrenceUnit = ['days', 'weeks', 'months'].includes(clean(input.recurrence_unit)) ? clean(input.recurrence_unit) : before?.recurrence_unit || 'days';
+        const taskStatus = clean(input.status) || 'To do';
+        if (!TASK_STATUS_VALUE_SET.has(taskStatus)) throw appError('Nieprawidłowy status zadania');
+        const taskStatusChanged = !before || before.status !== taskStatus;
+        const taskStatusComment = clean(input.status_change_comment);
+        const priority = clean(input.priority) || 'Medium';
+        if (!PRIORITY_VALUE_SET.has(priority)) throw appError('Nieprawidłowy priorytet zadania');
+        const scopeChecklist = Array.isArray(input.scope_checklist) ? input.scope_checklist : before?.controller_group_id === scopeGroupId ? before.scope_checklist : undefined;
+        if (taskStatusComment.length > 3000) throw appError('Komentarz zmiany statusu może mieć maksymalnie 3000 znaków');
+        if (taskStatusChanged && requiresStatusComment('task', taskStatus) && !taskStatusComment) throw appError('Status „Zablokowane” i „NOK / wymagany retest” wymaga komentarza z przyczyną');
+        const values = {
+          project_id: activeProjectId(), controller_id: targetController.id, controller_group_id: scopeGroupId, title: clean(input.title), description: clean(input.description), station: clean(input.station),
           function_group_id: groupId, function_group_element_id: elementId, other_object: otherObject,
-          status: 'To do', priority: values.priority, start_date: null,
-          due_date: recurringDueDate(before.due_date || new Date().toISOString().slice(0, 10), recurrenceInterval, recurrenceUnit),
-          category: values.category, subcategory: values.subcategory,
-          requirement_ids: input.requirement_ids || before.requirement_ids || [],
-          dependency_refs: input.dependency_refs || before.dependency_refs || [],
-          links: input.links || before.links || [],
-          recurrence_enabled: 1, recurrence_interval: recurrenceInterval, recurrence_unit: recurrenceUnit
-        }, currentUser);
-        db.prepare("UPDATE tasks SET recurrence_next_task_id=?,updated_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE id=? AND project_id=?").run(nextTask.id, recordId, activeProjectId());
-      }
-      const row = one(`SELECT t.*,c.code controller,creator.display_name created_by_name,owner.display_name owner_name FROM tasks t JOIN controllers c ON c.id=t.controller_id LEFT JOIN users creator ON creator.id=t.created_by LEFT JOIN users owner ON owner.id=t.owner_user_id WHERE t.id=?`, recordId);
-      return decorateTask(attachControllerMeta(row), currentUser);
+          priority, owner_user_id: ownerId, owner: userName(ownerId), status: taskStatus,
+          start_date: nullableDate(input.start_date), due_date: nullableDate(input.due_date), category: clean(input.category), subcategory: clean(input.subcategory),
+          info_link: clean(input.info_link), linked_entity_type: clean(input.linked_entity_type), linked_entity_id: asId(input.linked_entity_id), linked_test_id: null,
+          recurrence_interval: recurrenceInterval, recurrence_unit: recurrenceUnit, recurrence_next_task_id: asId(before?.recurrence_next_task_id)
+        };
+        if (!values.title) throw appError('Tytuł zadania jest wymagany');
+        assertDependencyTransition('task', before?.status || null, values.status, requestedDependencies);
+        ensureDuplicateChanged('task', input.duplicate_source_id, { ...values, direct_assignee_user_ids: directUserIds, checklist, scope_checklist: input.scope_checklist || [], dependency_refs: requestedDependencies, requirement_ids: input.requirement_ids || [], links: input.links || [] });
+        let recordId = id;
+        if (id) updateRecord('tasks', id, values, Object.keys(values));
+        else recordId = insertRecord('tasks', { ...values, created_by: currentUser.id });
+        saveChecklist(recordId, checklist);
+        saveTaskScopeChecklist(recordId, scopeGroupId, scopeChecklist);
+        const allAssignees = saveTaskAssignees(recordId, directUserIds, checklist);
+        const primaryOwner = allAssignees[0] || null;
+        db.prepare('UPDATE tasks SET owner_user_id=?,owner=? WHERE id=? AND project_id=?').run(primaryOwner, userName(primaryOwner), recordId, activeProjectId());
+        setMentions('task', recordId, []);
+        setEntityRequirements('task', recordId, input.requirement_ids);
+        if (Array.isArray(input.links)) setEntityLinks('task', recordId, input.links, currentUser);
+        setEntityDependencies('task', recordId, requestedDependencies, currentUser);
+        const after = baseSnapshot('task', recordId);
+        writeAudit('task', recordId, id ? 'update' : 'create', currentUser, before, after);
+        if (taskStatusChanged && taskStatusComment) addComment({ entity_type: 'task', entity_id: recordId, content: `Komentarz dodany ze względu na zmianę statusu zadania na „${workflowLabel(taskStatus, 'task')}”:\n${taskStatusComment}` }, currentUser);
+        refreshDependentStatusItems('task', recordId, currentUser);
+        const previousAssignees = before ? [...(before.direct_assignee_user_ids || []), ...(before.checklist || []).map(item => item.owner_user_id).filter(Boolean)] : [];
+        notifyNewTaskAssignees(recordId, previousAssignees, allAssignees, currentUser);
+        if (before && before.status !== 'Done' && values.status === 'Done' && recurrenceInterval > 0 && !asId(before.recurrence_next_task_id)) {
+          const nextTask = this.saveTask(null, {
+            hierarchy_target: scopeGroupId ? `group:${scopeGroupId}` : `controller:${targetController.code}`,
+            title: values.title, description: values.description, info_link: values.info_link,
+            direct_assignee_user_ids: directUserIds,
+            checklist: after.checklist.map(item => ({ ...item, done: false })),
+            scope_checklist: after.scope_checklist.map(item => ({ ...item, done: false })),
+            function_group_id: groupId, function_group_element_id: elementId, other_object: otherObject,
+            status: 'To do', priority: values.priority, start_date: null,
+            due_date: recurringDueDate(values.due_date || new Date().toISOString().slice(0, 10), recurrenceInterval, recurrenceUnit),
+            category: values.category, subcategory: values.subcategory,
+            requirement_ids: after.requirement_ids,
+            dependency_refs: after.dependency_refs,
+            links: after.links,
+            recurrence_enabled: 1, recurrence_interval: recurrenceInterval, recurrence_unit: recurrenceUnit
+          }, currentUser);
+          db.prepare("UPDATE tasks SET recurrence_next_task_id=?,updated_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE id=? AND project_id=?").run(nextTask.id, recordId, activeProjectId());
+        }
+        const row = one(`SELECT t.*,c.code controller,creator.display_name created_by_name,owner.display_name owner_name FROM tasks t JOIN controllers c ON c.id=t.controller_id LEFT JOIN users creator ON creator.id=t.created_by LEFT JOIN users owner ON owner.id=t.owner_user_id WHERE t.id=?`, recordId);
+        return decorateTask(attachControllerMeta(row), currentUser);
+      });
     },
     deleteTask(id, currentUser) {
-      const task = one('SELECT * FROM tasks WHERE id=? AND project_id=?', id, activeProjectId());
-      if (!task) throw appError('Nie znaleziono zadania', 404);
-      if (!canDeleteTask(task, currentUser)) throw appError('Nie możesz usunąć tego zadania', 403);
-      assertEntityEditable('task', id, currentUser);
-      notifyManagerDeletion('task', baseSnapshot('task', id), currentUser);
-      removeWithAudit('task', id, currentUser);
+      return workRecordWrite(() => {
+        const task = one('SELECT * FROM tasks WHERE id=? AND project_id=?', id, activeProjectId());
+        if (!task) throw appError('Nie znaleziono zadania', 404);
+        if (!canDeleteTask(task, currentUser)) throw appError('Nie możesz usunąć tego zadania', 403);
+        assertEntityEditable('task', id, currentUser);
+        notifyManagerDeletion('task', baseSnapshot('task', id), currentUser);
+        removeWithAudit('task', id, currentUser);
+      });
     },
     skipRecurringTask(id, currentUser) {
       const before = baseSnapshot('task', asId(id));
       if (!before) throw appError('Nie znaleziono zadania', 404);
       assertEntityEditable('task', id, currentUser);
+      if (!canDeleteTask(before, currentUser)) throw appError('Nie możesz pominąć tego zadania — wymagane jest prawo do jego usunięcia', 403);
       if (Number(before.recurrence_interval || 0) < 1) throw appError('To zadanie nie jest zadaniem cyklicznym');
       if (before.status === 'Done') throw appError('Ukończonego wystąpienia nie można pominąć');
       const controllerCode = one('SELECT code FROM controllers WHERE id=? AND project_id=?', before.controller_id, activeProjectId())?.code;
@@ -6716,7 +6788,7 @@ function createRepository(db, defaultProjectId) {
           recurrence_interval: before.recurrence_interval, recurrence_unit: before.recurrence_unit
         }, currentUser);
         writeAuditChanges('task', id, currentUser, { recurrence_skipped: { from: before.due_date, to: next.due_date } }, before);
-        removeWithAudit('task', id, currentUser);
+        this.deleteTask(id, currentUser);
         db.exec('COMMIT');
         return next;
       } catch (error) { db.exec('ROLLBACK'); throw error; }
@@ -6724,112 +6796,123 @@ function createRepository(db, defaultProjectId) {
 
     points(code, currentUser) { return pointRows(code, currentUser); },
     savePoint(id, input, currentUser) {
-      const before = id ? baseSnapshot('point', id) : null;
-      if (id && !before) throw appError('Nie znaleziono otwartego punktu', 404);
-      assertEntityEditable('point', id, currentUser);
-      assertFresh('point', id, input.updated_at);
-      const requestedDependencies = Array.isArray(input.dependency_refs) ? input.dependency_refs : before?.dependency_refs || [];
-      if (id) validateEntityDependencies('point', id, requestedDependencies);
-      const ownerId = asId(input.owner_user_id);
-      const configuredDefaultDays = Number(one("SELECT value FROM settings WHERE project_id=? AND key='default_reminder_days'", activeProjectId())?.value);
-      const defaultDays = Number.isFinite(configuredDefaultDays) ? Math.max(1, Math.min(3650, configuredDefaultDays)) : 14;
-      const defaultReminder = new Date();
-      defaultReminder.setUTCDate(defaultReminder.getUTCDate() + defaultDays);
-      const hierarchyScope = resolveHierarchyTarget(input, before);
-      const values = {
-        project_id: activeProjectId(), controller_id: hierarchyScope.controller.id, controller_group_id: hierarchyScope.controller_group_id, title: clean(input.title), description: clean(input.description),
-        impact: clean(input.impact), priority: clean(input.priority) || 'Medium', owner_user_id: ownerId, owner: userName(ownerId),
-        status: clean(input.status) || 'Open', waiting_for: clean(input.waiting_for), next_action: clean(input.next_action),
-        start_date: nullableDate(input.start_date), due_date: nullableDate(input.due_date),
-        reminder_date: id ? (Object.hasOwn(input, 'reminder_date') ? nullableDate(input.reminder_date) : before.reminder_date) : nullableDate(input.reminder_date) || defaultReminder.toISOString().slice(0, 10),
-        category: clean(input.category), subcategory: clean(input.subcategory), info_link: clean(input.info_link),
-        linked_entity_type: clean(input.linked_entity_type), linked_entity_id: asId(input.linked_entity_id), linked_test_id: null
-      };
-      if (!values.title) throw appError('Temat otwartego punktu jest wymagany');
-      assertDependencyTransition('point', before?.status || null, values.status, requestedDependencies);
-      if (id) values.issue_id = before.issue_id;
-      ensureDuplicateChanged('point', input.duplicate_source_id, { ...values, dependency_refs: requestedDependencies, requirement_ids: input.requirement_ids || [], links: input.links || [] });
-      let recordId = id;
-      if (id) updateRecord('open_points', id, values, Object.keys(values));
-      else {
-        values.issue_id = nextProjectIdentifier('point', 'OP', 'open_points', 'issue_id');
-        recordId = insertRecord('open_points', { ...values, created_by: currentUser.id });
-      }
-      setMentions('point', recordId, input.mentioned_user_ids);
-      setEntityRequirements('point', recordId, input.requirement_ids);
-      if (Array.isArray(input.links)) setEntityLinks('point', recordId, input.links, currentUser);
-      setEntityDependencies('point', recordId, requestedDependencies, currentUser);
-      syncExternalDependencyForPoint(recordId, currentUser);
-      const after = baseSnapshot('point', recordId);
-      writeAudit('point', recordId, id ? 'update' : 'create', currentUser, before, after);
-      refreshDependentStatusItems('point', recordId, currentUser);
-      const row = one(`SELECT p.*,c.code controller,creator.display_name created_by_name,owner.display_name owner_name FROM open_points p JOIN controllers c ON c.id=p.controller_id LEFT JOIN users creator ON creator.id=p.created_by LEFT JOIN users owner ON owner.id=p.owner_user_id WHERE p.id=?`, recordId);
-      return decoratePoint(attachControllerMeta(row), currentUser);
+      return workRecordWrite(() => {
+        const before = id ? baseSnapshot('point', id) : null;
+        if (id && !before) throw appError('Nie znaleziono otwartego punktu', 404);
+        assertEntityEditable('point', id, currentUser);
+        assertFresh('point', id, input.updated_at);
+        const requestedDependencies = Array.isArray(input.dependency_refs) ? input.dependency_refs : before?.dependency_refs || [];
+        if (id) validateEntityDependencies('point', id, requestedDependencies);
+        const ownerId = asId(input.owner_user_id);
+        if (ownerId && !one(`SELECT 1 FROM users u JOIN project_memberships pm ON pm.user_id=u.id
+          WHERE u.id=? AND u.active=1 AND pm.project_id=? AND pm.active=1`, ownerId, activeProjectId())) throw appError('Odpowiedzialny musi być aktywnym użytkownikiem projektu');
+        const pointStatus = clean(input.status) || 'Open', priority = clean(input.priority) || 'Medium';
+        if (!POINT_STATUS_VALUE_SET.has(pointStatus)) throw appError('Nieprawidłowy status otwartego punktu');
+        if (!PRIORITY_VALUE_SET.has(priority)) throw appError('Nieprawidłowy priorytet otwartego punktu');
+        const configuredDefaultDays = Number(one("SELECT value FROM settings WHERE project_id=? AND key='default_reminder_days'", activeProjectId())?.value);
+        const defaultDays = Number.isFinite(configuredDefaultDays) ? Math.max(1, Math.min(3650, configuredDefaultDays)) : 14;
+        const defaultReminder = new Date();
+        defaultReminder.setUTCDate(defaultReminder.getUTCDate() + defaultDays);
+        const hierarchyScope = resolveHierarchyTarget(input, before);
+        const values = {
+          project_id: activeProjectId(), controller_id: hierarchyScope.controller.id, controller_group_id: hierarchyScope.controller_group_id, title: clean(input.title), description: clean(input.description),
+          impact: clean(input.impact), priority, owner_user_id: ownerId, owner: userName(ownerId),
+          status: pointStatus, waiting_for: clean(input.waiting_for), next_action: clean(input.next_action),
+          start_date: nullableDate(input.start_date), due_date: nullableDate(input.due_date),
+          reminder_date: Object.hasOwn(input, 'reminder_date') ? nullableDate(input.reminder_date) : id ? before.reminder_date : defaultReminder.toISOString().slice(0, 10),
+          category: clean(input.category), subcategory: clean(input.subcategory), info_link: clean(input.info_link),
+          linked_entity_type: clean(input.linked_entity_type), linked_entity_id: asId(input.linked_entity_id), linked_test_id: null
+        };
+        if (!values.title) throw appError('Temat otwartego punktu jest wymagany');
+        assertDependencyTransition('point', before?.status || null, values.status, requestedDependencies);
+        if (id) values.issue_id = before.issue_id;
+        ensureDuplicateChanged('point', input.duplicate_source_id, { ...values, dependency_refs: requestedDependencies, requirement_ids: input.requirement_ids || [], links: input.links || [] });
+        let recordId = id;
+        if (id) updateRecord('open_points', id, values, Object.keys(values));
+        else {
+          values.issue_id = nextProjectIdentifier('point', 'OP', 'open_points', 'issue_id');
+          recordId = insertRecord('open_points', { ...values, created_by: currentUser.id });
+        }
+        setMentions('point', recordId, input.mentioned_user_ids);
+        setEntityRequirements('point', recordId, input.requirement_ids);
+        if (Array.isArray(input.links)) setEntityLinks('point', recordId, input.links, currentUser);
+        setEntityDependencies('point', recordId, requestedDependencies, currentUser);
+        syncExternalDependencyForPoint(recordId, currentUser);
+        const after = baseSnapshot('point', recordId);
+        writeAudit('point', recordId, id ? 'update' : 'create', currentUser, before, after);
+        refreshDependentStatusItems('point', recordId, currentUser);
+        const row = one(`SELECT p.*,c.code controller,creator.display_name created_by_name,owner.display_name owner_name FROM open_points p JOIN controllers c ON c.id=p.controller_id LEFT JOIN users creator ON creator.id=p.created_by LEFT JOIN users owner ON owner.id=p.owner_user_id WHERE p.id=?`, recordId);
+        return decoratePoint(attachControllerMeta(row), currentUser);
+      });
     },
     deletePoint(id, currentUser) {
-      const point = one('SELECT * FROM open_points WHERE id=? AND project_id=?', id, activeProjectId());
-      if (!point) throw appError('Nie znaleziono otwartego punktu', 404);
-      if (!canDeletePoint(point, currentUser)) throw appError('Nie możesz usunąć tego otwartego punktu', 403);
-      assertEntityEditable('point', id, currentUser);
-      notifyManagerDeletion('point', baseSnapshot('point', id), currentUser);
-      removeWithAudit('point', id, currentUser);
+      return workRecordWrite(() => {
+        const point = one('SELECT * FROM open_points WHERE id=? AND project_id=?', id, activeProjectId());
+        if (!point) throw appError('Nie znaleziono otwartego punktu', 404);
+        if (!canDeletePoint(point, currentUser)) throw appError('Nie możesz usunąć tego otwartego punktu', 403);
+        assertEntityEditable('point', id, currentUser);
+        notifyManagerDeletion('point', baseSnapshot('point', id), currentUser);
+        removeWithAudit('point', id, currentUser);
+      });
     },
 
     notes(code, from, to, currentUser) { return noteRows(code, from, to, currentUser); },
     saveNote(id, input, currentUser) {
-      const before = id ? baseSnapshot('note', id) : null;
-      if (id && !before) throw appError('Nie znaleziono notatki', 404);
-      if (id && !(before.created_by === currentUser.id || ['system_admin', 'project_admin', 'moderator'].includes(currentUser.role))) throw appError('Przekazanie może edytować wyłącznie autor lub manager projektu', 403);
-      assertFresh('note', id, input.updated_at);
-      const hierarchyTarget = clean(input.hierarchy_target);
-      let controllerId = null; let controllerGroupId = null;
-      if (hierarchyTarget && hierarchyTarget !== 'all') {
-        if (hierarchyTarget.startsWith('group:')) {
-          controllerGroupId = asId(hierarchyTarget.slice(6));
-          if (!one('SELECT 1 FROM controller_groups WHERE id=? AND project_id=? AND active=1', controllerGroupId, activeProjectId())) throw appError('Wybrany obszar nie należy do projektu');
-        } else {
-          const selected = controller(hierarchyTarget.replace(/^controller:/, '') || input.controller);
-          controllerId = selected.id;
-        }
-      } else if (!hierarchyTarget && input.controller) controllerId = controller(input.controller).id;
-      const requestedSections = Array.isArray(input.sections) ? input.sections : [{
-        information_type: clean(input.type) || 'Aktualizacja',
-        content: clean(input.content),
-        scopes: hierarchyTarget === 'all' || (!hierarchyTarget && !input.controller)
-          ? [{ scope_type: 'project', scope_id: 0 }]
-          : hierarchyTarget.startsWith('group:')
-            ? [{ scope_type: 'group', scope_id: asId(hierarchyTarget.slice(6)) }]
-            : [{ scope_type: 'controller', scope_id: controllerId || controller(hierarchyTarget.replace(/^controller:/, '') || input.controller).id }],
-        links: input.links || []
-      }];
-      const firstContent = clean(requestedSections.find(section => clean(section.content))?.content);
-      if (!firstContent) throw appError('Przekazanie statusu musi zawierać treść');
-      const values = {
-        project_id: activeProjectId(), controller_id: controllerId, controller_group_id: controllerGroupId, note_date: nullableDate(input.note_date) || new Date().toISOString().slice(0, 10),
-        shift: clean(input.shift) || 'Dzień', type: 'Przekazanie statusu', title: clean(input.title) || `Przekazanie · ${clean(input.shift) || 'Dzień'}`, content: firstContent,
-        linked_task_id: null, linked_status_id: null, linked_point_id: null
-      };
-      let recordId = id;
-      if (id) updateRecord('daily_notes', id, values, Object.keys(values));
-      else recordId = insertRecord('daily_notes', { ...values, author: currentUser.display_name, created_by: currentUser.id });
-      setMentions('note', recordId, input.mentioned_user_ids);
-      saveNoteSections(recordId, requestedSections, currentUser);
-      const savedSections = noteSectionRows(recordId);
-      const globalRecipients = new Set((Array.isArray(input.mentioned_user_ids) ? input.mentioned_user_ids : []).map(asId).filter(Boolean));
-      const sectionAssignments = new Map();
-      savedSections.forEach((section, index) => section.recipient_user_ids.forEach(userId => {
-        if (!sectionAssignments.has(Number(userId))) sectionAssignments.set(Number(userId), []);
-        sectionAssignments.get(Number(userId)).push(`${index + 1}. ${section.information_type}`);
-      }));
-      const recipients = new Set([...globalRecipients, ...sectionAssignments.keys()]);
-      recipients.delete(Number(currentUser.id));
-      recipients.forEach(userId => createNotification(userId, 'mention', 'note', recordId,
-        `${id ? 'Zaktualizowano' : 'Dodano'} przekazanie statusu: ${values.title}`,
-        globalRecipients.has(userId) ? 'Zwrócono Twoją uwagę na wszystkie informacje w tym przekazaniu.' : `Dotyczy informacji: ${sectionAssignments.get(userId).join(', ')}.`));
-      const after = baseSnapshot('note', recordId);
-      writeAudit('note', recordId, id ? 'update' : 'create', currentUser, before, after);
-      const row = one(`SELECT n.*,c.code controller,creator.display_name created_by_name FROM daily_notes n LEFT JOIN controllers c ON c.id=n.controller_id LEFT JOIN users creator ON creator.id=n.created_by WHERE n.id=?`, recordId);
-      return decorateNote(row, currentUser);
+      return workRecordWrite(() => {
+        const before = id ? baseSnapshot('note', id) : null;
+        if (id && !before) throw appError('Nie znaleziono notatki', 404);
+        if (id && !(before.created_by === currentUser.id || ['system_admin', 'project_admin', 'moderator'].includes(currentUser.role))) throw appError('Przekazanie może edytować wyłącznie autor lub manager projektu', 403);
+        assertFresh('note', id, input.updated_at);
+        const hierarchyTarget = clean(input.hierarchy_target);
+        let controllerId = null; let controllerGroupId = null;
+        if (hierarchyTarget && hierarchyTarget !== 'all') {
+          if (hierarchyTarget.startsWith('group:')) {
+            controllerGroupId = asId(hierarchyTarget.slice(6));
+            if (!one('SELECT 1 FROM controller_groups WHERE id=? AND project_id=? AND active=1', controllerGroupId, activeProjectId())) throw appError('Wybrany obszar nie należy do projektu');
+          } else {
+            const selected = controller(hierarchyTarget.replace(/^controller:/, '') || input.controller);
+            controllerId = selected.id;
+          }
+        } else if (!hierarchyTarget && input.controller) controllerId = controller(input.controller).id;
+        const requestedSections = Array.isArray(input.sections) ? input.sections : [{
+          information_type: clean(input.type) || 'Aktualizacja',
+          content: clean(input.content),
+          scopes: hierarchyTarget === 'all' || (!hierarchyTarget && !input.controller)
+            ? [{ scope_type: 'project', scope_id: 0 }]
+            : hierarchyTarget.startsWith('group:')
+              ? [{ scope_type: 'group', scope_id: asId(hierarchyTarget.slice(6)) }]
+              : [{ scope_type: 'controller', scope_id: controllerId || controller(hierarchyTarget.replace(/^controller:/, '') || input.controller).id }],
+          links: input.links || []
+        }];
+        const firstContent = clean(requestedSections.find(section => clean(section.content))?.content);
+        if (!firstContent) throw appError('Przekazanie statusu musi zawierać treść');
+        const values = {
+          project_id: activeProjectId(), controller_id: controllerId, controller_group_id: controllerGroupId, note_date: nullableDate(input.note_date) || new Date().toISOString().slice(0, 10),
+          shift: clean(input.shift) || 'Dzień', type: 'Przekazanie statusu', title: clean(input.title) || `Przekazanie · ${clean(input.shift) || 'Dzień'}`, content: firstContent,
+          linked_task_id: null, linked_status_id: null, linked_point_id: null
+        };
+        let recordId = id;
+        if (id) updateRecord('daily_notes', id, values, Object.keys(values));
+        else recordId = insertRecord('daily_notes', { ...values, author: currentUser.display_name, created_by: currentUser.id });
+        setMentions('note', recordId, input.mentioned_user_ids);
+        saveNoteSections(recordId, requestedSections, currentUser);
+        const savedSections = noteSectionRows(recordId);
+        const globalRecipients = new Set((Array.isArray(input.mentioned_user_ids) ? input.mentioned_user_ids : []).map(asId).filter(Boolean));
+        const sectionAssignments = new Map();
+        savedSections.forEach((section, index) => section.recipient_user_ids.forEach(userId => {
+          if (!sectionAssignments.has(Number(userId))) sectionAssignments.set(Number(userId), []);
+          sectionAssignments.get(Number(userId)).push(`${index + 1}. ${section.information_type}`);
+        }));
+        const recipients = new Set([...globalRecipients, ...sectionAssignments.keys()]);
+        recipients.delete(Number(currentUser.id));
+        recipients.forEach(userId => createNotification(userId, 'mention', 'note', recordId,
+          `${id ? 'Zaktualizowano' : 'Dodano'} przekazanie statusu: ${values.title}`,
+          globalRecipients.has(userId) ? 'Zwrócono Twoją uwagę na wszystkie informacje w tym przekazaniu.' : `Dotyczy informacji: ${sectionAssignments.get(userId).join(', ')}.`));
+        const after = baseSnapshot('note', recordId);
+        writeAudit('note', recordId, id ? 'update' : 'create', currentUser, before, after);
+        const row = one(`SELECT n.*,c.code controller,creator.display_name created_by_name FROM daily_notes n LEFT JOIN controllers c ON c.id=n.controller_id LEFT JOIN users creator ON creator.id=n.created_by WHERE n.id=?`, recordId);
+        return decorateNote(row, currentUser);
+      });
     },
     deleteNote(id, currentUser) {
       const note = one('SELECT * FROM daily_notes WHERE id=? AND project_id=?', id, activeProjectId());
@@ -6840,38 +6923,47 @@ function createRepository(db, defaultProjectId) {
 
     goals(code, currentUser) { return goalRows(code, currentUser); },
     saveGoal(id, input, currentUser) {
-      const before = id ? baseSnapshot('goal', id) : null;
-      if (id && !before) throw appError('Nie znaleziono kamienia milowego', 404);
-      assertEntityEditable('goal', id, currentUser);
-      assertFresh('goal', id, input.updated_at);
-      const hierarchyScope = resolveHierarchyTarget(input, before);
-      const values = { project_id: activeProjectId(), controller_id: hierarchyScope.controller.id, controller_group_id: hierarchyScope.controller_group_id, title: clean(input.title), description: clean(input.description), status: clean(input.status) || 'Open', priority: clean(input.priority) || 'Medium', due_date: nullableDate(input.due_date) };
-      if (!values.title) throw appError('Nazwa kamienia milowego jest wymagana');
-      ensureDuplicateChanged('goal', input.duplicate_source_id, { ...values, links: input.links || [] });
-      let recordId = id;
-      if (id) updateRecord('goals', id, values, Object.keys(values));
-      else recordId = insertRecord('goals', { ...values, created_by: currentUser.id });
-      if (Array.isArray(input.links)) {
-        for (const link of input.links) {
-          if (!['status', 'task', 'point'].includes(link.entity_type) || !asId(link.entity_id)) continue;
-          if (!one(`SELECT 1 FROM ${TABLES[link.entity_type]} WHERE id=? AND project_id=?`, asId(link.entity_id), activeProjectId())) throw appError('Powiązany element kamienia milowego nie należy do bieżącego projektu');
+      return workRecordWrite(() => {
+        const before = id ? baseSnapshot('goal', id) : null;
+        if (id && !before) throw appError('Nie znaleziono kamienia milowego', 404);
+        assertEntityEditable('goal', id, currentUser);
+        assertFresh('goal', id, input.updated_at);
+        const hierarchyScope = resolveHierarchyTarget(input, before);
+        const values = { project_id: activeProjectId(), controller_id: hierarchyScope.controller.id, controller_group_id: hierarchyScope.controller_group_id, title: clean(input.title), description: clean(input.description), status: clean(input.status) || 'Open', priority: clean(input.priority) || 'Medium', due_date: nullableDate(input.due_date) };
+        if (!values.title) throw appError('Nazwa kamienia milowego jest wymagana');
+        if (!GOAL_STATUS_VALUE_SET.has(values.status)) throw appError('Nieprawidłowy stan kamienia milowego');
+        if (!PRIORITY_VALUE_SET.has(values.priority)) throw appError('Nieprawidłowy priorytet kamienia milowego');
+        ensureDuplicateChanged('goal', input.duplicate_source_id, { ...values, links: input.links || [] });
+        let recordId = id;
+        if (id) updateRecord('goals', id, values, Object.keys(values));
+        else recordId = insertRecord('goals', { ...values, created_by: currentUser.id });
+        if (Array.isArray(input.links)) {
+          for (const link of input.links) {
+            if (!['status', 'task', 'point'].includes(link.entity_type) || !asId(link.entity_id)) continue;
+            if (!one(`SELECT 1 FROM ${TABLES[link.entity_type]} WHERE id=? AND project_id=?`, asId(link.entity_id), activeProjectId())) throw appError('Powiązany element kamienia milowego nie należy do bieżącego projektu');
+          }
+          setEntityLinks('goal', recordId, input.links, currentUser);
         }
-        setEntityLinks('goal', recordId, input.links, currentUser);
-      }
-      const after = baseSnapshot('goal', recordId);
-      writeAudit('goal', recordId, id ? 'update' : 'create', currentUser, before, after);
-      return goalRows('all', currentUser).find(goal => goal.id === recordId);
+        const after = baseSnapshot('goal', recordId);
+        writeAudit('goal', recordId, id ? 'update' : 'create', currentUser, before, after);
+        return goalRows('all', currentUser).find(goal => goal.id === recordId);
+      });
     },
     deleteGoal(id, currentUser) {
-      if (!['system_admin', 'project_admin', 'moderator'].includes(currentUser.role)) throw appError('Nie możesz usunąć tego kamienia milowego', 403);
-      const before = baseSnapshot('goal', id); if (!before) throw appError('Nie znaleziono kamienia milowego', 404);
-      notifyManagerDeletion('goal', before, currentUser);
-      removeWithAudit('goal', id, currentUser);
+      return workRecordWrite(() => {
+        if (!['system_admin', 'project_admin', 'moderator'].includes(currentUser.role)) throw appError('Nie możesz usunąć tego kamienia milowego', 403);
+        const before = baseSnapshot('goal', id); if (!before) throw appError('Nie znaleziono kamienia milowego', 404);
+        notifyManagerDeletion('goal', before, currentUser);
+        removeWithAudit('goal', id, currentUser);
+      });
     },
 
-    audit(type, id) {
+    audit(type, id, currentUser = null) {
       return all(`SELECT a.*,u.display_name user_name FROM audit_log a LEFT JOIN users u ON u.id=a.user_id WHERE a.project_id=? AND a.entity_type=? AND a.entity_id=? ORDER BY a.changed_at DESC,a.id DESC`, activeProjectId(), type, id)
-        .map(row => ({ ...row, changes: JSON.parse(row.changes_json || '{}') })).filter(row => Object.keys(row.changes).length);
+        .map(row => {
+          const changes = visibleAuditChanges(JSON.parse(row.changes_json || '{}'), type, id, currentUser);
+          return { ...row, changes_json: JSON.stringify(changes), changes };
+        }).filter(row => Object.keys(row.changes).length);
     },
     mySummary(currentUser) {
       const today = new Date().toISOString().slice(0, 10);
@@ -6895,6 +6987,7 @@ function createRepository(db, defaultProjectId) {
         const points = pointRows('all', projectUser);
         const notes = noteRows('all', null, null, projectUser);
         const statuses = statusRows('all', projectUser);
+        const completedStatuses = new Set(statusWorkflowRows().filter(item => Number(item.counts_as_done)).map(item => item.value));
         const mentioned = (type, id) => mentionIds(type, id).includes(currentUser.id);
         const directTask = row => row.direct_assignee_user_ids.includes(currentUser.id);
         const pendingSubtask = row => row.checklist.some(item => item.owner_user_id === currentUser.id && !item.done);
@@ -6911,7 +7004,7 @@ function createRepository(db, defaultProjectId) {
         const itemInAreas = row => matchesHierarchyScope(row, areaControllerSet, areaScopeCache);
         const areaUpcomingTasks = tasks.filter(row => { const date = row.start_date || row.due_date; return itemInAreas(row) && row.status !== 'Done' && date && date >= today && date <= upcomingDate; });
         const areaUpcomingPoints = points.filter(row => { const date = row.start_date || row.due_date || row.reminder_date; return itemInAreas(row) && row.status !== 'Closed' && date && date >= today && date <= upcomingDate; });
-        const areaUpcomingStatuses = statuses.filter(row => itemInAreas(row) && row.status !== 'Done');
+        const areaUpcomingStatuses = statuses.filter(row => itemInAreas(row) && !completedStatuses.has(row.status));
         const minePoints = points.filter(row => row.owner_user_id === currentUser.id || row.created_by === currentUser.id || mentioned('point', row.id));
         const mineNotes = notes.filter(row => row.created_by === currentUser.id || mentioned('note', row.id));
         const mineStatuses = statuses.filter(row => row.responsible_user_ids.includes(currentUser.id) || row.created_by === currentUser.id);
@@ -6921,7 +7014,7 @@ function createRepository(db, defaultProjectId) {
         aggregate.general_tasks.push(...tasks.filter(row => !row.assignee_user_ids.length && row.status !== 'Done').map(row => annotate(row, project)));
         aggregate.points.push(...minePoints.map(row => annotate(row, project)));
         aggregate.notes.push(...mineNotes.map(row => annotate(row, project)));
-        aggregate.statuses.push(...mineStatuses.map(row => annotate(row, project)));
+        aggregate.statuses.push(...mineStatuses.map(row => annotate({ ...row, is_complete: completedStatuses.has(row.status) }, project)));
         aggregate.status_updates.push(...all(`SELECT a.*,u.display_name user_name FROM audit_log a LEFT JOIN users u ON u.id=a.user_id WHERE a.project_id=? AND a.entity_type='status' AND a.user_id=? ORDER BY a.changed_at DESC LIMIT 50`, project.id, currentUser.id).map(row => annotate(row, project)));
         aggregate.overdue_tasks.push(...tasks.filter(row => assignedTask(row) && row.status !== 'Done' && row.due_date && row.due_date < today).map(row => annotate(row, project)));
         aggregate.overdue_points.push(...minePoints.filter(row => row.status !== 'Closed' && ((row.due_date && row.due_date < today) || (row.reminder_date && row.reminder_date < today))).map(row => annotate(row, project)));
@@ -6930,13 +7023,20 @@ function createRepository(db, defaultProjectId) {
         aggregate.area_upcoming.tasks.push(...areaUpcomingTasks.map(row => annotate(row, project)));
         aggregate.area_upcoming.points.push(...areaUpcomingPoints.map(row => annotate(row, project)));
         aggregate.area_upcoming.statuses.push(...areaUpcomingStatuses.map(row => annotate(row, project)));
-        aggregate.planner.push(...plannerEntries.map(entry => {
-          const area = hierarchy.groups.find(group => group.id === Number(entry.controller_group_id));
-          return annotate({ ...entry, activity_type: entry.transport_mode === 'transport_only' ? 'transport' : 'work', area_name: area?.name || '', area_path: area?.path_label || '' }, project);
-        }));
+
       });
+      aggregate.planner = all(`SELECT pe.*,p.code project_code,p.name project_name,p.planner_short_code project_short_code,p.planner_color project_color,
+        COALESCE(vehicle.code,'T') transport_code,COALESCE(vehicle.registration_number,'') vehicle_registration
+        FROM planner_entries pe JOIN projects p ON p.id=pe.project_id LEFT JOIN planner_vehicles vehicle ON vehicle.id=pe.vehicle_id
+        WHERE pe.user_id=? AND pe.plan_date BETWEEN ? AND ? AND (pe.transport_mode='transport_only' OR (p.active=1 AND EXISTS(
+          SELECT 1 FROM project_memberships pm WHERE pm.project_id=pe.project_id AND pm.user_id=pe.user_id AND pm.active=1)))
+        ORDER BY pe.plan_date,pe.activity_order,pe.id`, currentUser.id, today, upcomingDate).map(entry => ({
+          ...entry, activity_type: entry.transport_mode === 'transport_only' ? 'transport' : 'work', is_current_project: Number(entry.project_id) === selectedProjectId
+        }));
       const mine = {
         ...aggregate,
+        planner_absences: all('SELECT * FROM system_absences WHERE user_id=? AND absence_date BETWEEN ? AND ? ORDER BY absence_date', currentUser.id, today, upcomingDate),
+        planner_day_comments: all('SELECT * FROM planner_day_comments WHERE user_id=? AND plan_date BETWEEN ? AND ?', currentUser.id, today, upcomingDate),
         area_source: 'planner',
         projects_in_scope: projectsInScope.map(project => ({ id: project.id, code: project.code, planner_short_code: project.planner_short_code || String(project.code).slice(0, 6), name: project.name, planner_color: project.planner_color, selected: project.id === selectedProjectId }))
       };
@@ -6949,7 +7049,7 @@ function createRepository(db, defaultProjectId) {
         notes_created: mine.notes.filter(row => row.created_by === currentUser.id).length,
         notes_mentions: mine.notes.filter(row => row.created_by !== currentUser.id).length,
         status_total: mine.statuses.length,
-        status_done: mine.statuses.filter(row => row.status === 'Done').length,
+        status_done: mine.statuses.filter(row => row.is_complete).length,
         status_updates: mine.status_updates.length
       };
       return mine;

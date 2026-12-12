@@ -1,3 +1,4 @@
+import { cachedProjectRequest } from './modules/project-data-cache.js?v=1.0.0';
 import { matchesStatusStates, fitStatusPivotTable, statusPivotTableHtml } from './modules/status-pivot.js?v=2.3.0';
 import { createStatusStateSetUI } from './modules/status-state-sets.js?v=1.0.0';
 import { createStatusColumnUI } from './modules/status-columns.js?v=1.1.0';
@@ -16,7 +17,8 @@ import {
   statusDefinitions,
   statusValues,
   workflowLabel,
-  workflowTone
+  workflowTone,
+  requiresStatusComment
 } from './modules/workflow-model.js?v=1.2.0';
 
 const state = {
@@ -211,19 +213,7 @@ function rememberDataCache(key, value) {
 }
 
 function cachedDataRequest(key, path, maxAge = Infinity) {
-  const cached = state.dataCache.entries.get(key);
-  if (cached?.promise) return cached.promise;
-  if (cached && Date.now() - cached.loadedAt <= maxAge) return Promise.resolve(cached.value);
-  const version = state.dataCache.versions.get(key) || 0;
-  const request = api(path).then(value => {
-    if ((state.dataCache.versions.get(key) || 0) === version) rememberDataCache(key, value);
-    return value;
-  }).catch(error => {
-    if (state.dataCache.entries.get(key)?.promise === request) state.dataCache.entries.delete(key);
-    throw error;
-  });
-  state.dataCache.entries.set(key, { promise: request, loadedAt: 0 });
-  return request;
+  return cachedProjectRequest(state.dataCache, key, () => api(path), maxAge);
 }
 
 function invalidateCacheForMutation(path) {
@@ -1838,7 +1828,15 @@ function renderMine() {
   $('#content').innerHTML = `<section class="personal-command compact"><div><span class="eyebrow">Plan pracy · ${escapeHtml(state.me.display_name)}</span><h2>${overdue.length ? `${overdue.length} pozycji wymaga reakcji` : 'Plan jest pod kontrolą'}</h2><p>Zakres z Plannera: <b>${escapeHtml(projectLabels)}</b> · ${(data.assigned_areas || []).map(item => `${item.project_code ? `${escapeHtml(item.project_code)} · ` : ''}${escapeHtml(item.path_label || item.name)}`).join(', ') || 'brak przypisania na 14 dni'}</p></div><div class="personal-stats compact"><span><b>${taskProgress}%</b>Zadania</span><span><b>${pointProgress}%</b>Punkty</span><span><b>${statusProgress}%</b>Status</span><span><b>${data.metrics.notes_mentions}</b>Wzmianki</span></div></section>
   <nav class="start-shortcuts" aria-label="Skróty pracy"><button type="button" data-start-view="announcements">Do działania <b>${messageCenterActions('mine').length}</b></button><button type="button" data-start-view="tasks">Otwórz pracę</button><button type="button" data-start-view="planner">Pokaż plan</button></nav>
   ${overdue.length ? `<section class="urgent-lane"><header><strong>Do pilnego działania</strong><span>${overdue.length} zaległych</span></header><div>${overdue.slice(0, 12).map(({ type, item }) => `<button data-jump="${type}" data-id="${item.id}" data-project-id="${item.project_id || ''}"><span>!</span><b>${item.project_code ? `<em class="project-prefix">${escapeHtml(item.project_code)}</em>` : ''}${escapeHtml(entityLabel(typeToEntity(type), item))}</b><small>${displayDate(item.due_date || item.reminder_date)}</small></button>`).join('')}</div></section>` : ''}
-  <section class="personal-plan-calendar"><header><div><strong>Mój plan manpoweru</strong><small>Wszystkie projekty · najbliższe 14 dni</small></div><span>${(data.planner || []).length} wpisów</span></header><div class="personal-plan-days">${planDays.map(date => { const entries = plannerDisplayEntries(plannerByDate.get(date) || [], true); return `<article class="personal-plan-day ${date === today() ? 'today' : ''}"><header><b>${date.slice(8, 10)}</b><small>${new Intl.DateTimeFormat('pl-PL', { weekday: 'short', timeZone: 'UTC' }).format(new Date(`${date}T12:00:00Z`))}</small></header><div>${entries.map(entry => { const transport = entry.activity_type === 'transport'; const grouped = entry.merged_entries?.length ? entry.merged_entries : [entry]; const offline = grouped.some(item => item.work_mode === 'offline'); const night = grouped.some(item => item.shift === 'Noc'); return `<span class="mini-plan-chip ${transport ? 'transport' : `project-work ${offline ? 'offline-work' : 'online-work'} ${night ? 'night-shift' : ''}`}" style="${transport ? '' : projectColorStyle(entry.project_color)}" title="${escapeHtml(entry.project_name || entry.project_code || '')}"><b>${transport ? entry.transport_code || 'T' : entry.project_short_code || entry.project_code || 'PRJ'}</b></span>`; }).join('') || '<i>—</i>'}</div></article>`; }).join('')}</div></section>
+  <section class="personal-plan-calendar"><header><div><strong>Mój plan manpoweru</strong><small>Wszystkie projekty · najbliższe 14 dni</small></div><span>${(data.planner || []).length} wpisów</span></header><div class="personal-plan-scroll"><div class="personal-plan-days">${planDays.map(date => {
+    const entries = plannerDisplayEntries(plannerByDate.get(date) || [], true).sort(plannerActivityCompare);
+    const segments = plannerActivitySegments(entries);
+    const absence = (data.planner_absences || []).find(item => item.absence_date === date);
+    const dayComment = (data.planner_day_comments || []).find(item => item.plan_date === date)?.comment;
+    const notes = [dayComment, absence?.note, ...entries.flatMap(entry => entry.display_notes || [entry.note])].filter(Boolean);
+    const title = [...segments.map(segment => segment.type === 'transport' ? `${segment.label}${segment.entry.vehicle_registration ? ` · ${segment.entry.vehicle_registration}` : ''}` : segment.entry.project_name || segment.label), ...notes].join(' · ');
+    return `<article class="personal-plan-day ${date === today() ? 'today' : ''}" data-personal-plan-date="${date}"><header><b>${date.slice(8, 10)}</b><small>${new Intl.DateTimeFormat('pl-PL', { weekday: 'short', timeZone: 'UTC' }).format(new Date(`${date}T12:00:00Z`))}</small></header><div>${absence ? `<span class="personal-absence ${absence.absence_type}" title="${escapeHtml(absence.note || '')}"><b>${absence.absence_type === 'vacation' ? 'URLOP' : 'WOLNE'}</b></span>` : segments.length ? `<span class="personal-plan-chip" style="${projectColorStyle(segments.find(segment => segment.type === 'project')?.entry.project_color || '#0e7490')}" title="${escapeHtml(title)}">${plannerSegmentTrack(segments)}</span>` : '<i>—</i>'}${notes.length ? `<span class="personal-plan-note" tabindex="0" title="${escapeHtml(notes.join('\n'))}" aria-label="Komentarze dnia">i</span>` : ''}</div></article>`;
+  }).join('')}</div></div></section>
   <div class="workbench-grid compact"><section class="focus-lane"><header><div><strong>Moje aktywne zadania</strong><small>Bez ukończonych podzadań przypisanych tylko do Ciebie</small></div><span>${data.assigned_tasks.filter(item => item.status !== 'Done').length}</span></header>${data.assigned_tasks.filter(item => item.status !== 'Done').slice(0, 20).map(item => personalTaskRow(item)).join('') || '<div class="empty">Nie masz aktywnych zadań.</div>'}</section>
   <section class="focus-lane"><header><div><strong>Najbliższe z mojego planu</strong><small>Wszystkie zaplanowane projekty · następne 14 dni</small></div><span>${upcoming.length}</span></header>${upcoming.slice(0, 20).map(({ type, item, date }) => `<button class="focus-row" data-jump="${type}" data-id="${item.id}" data-project-id="${item.project_id || ''}"><span class="type-dot ${typeToEntity(type)}"></span><span><b>${item.project_code ? `<em class="project-prefix">${escapeHtml(item.project_code)}</em>` : ''}${escapeHtml(entityLabel(typeToEntity(type), item))}</b><small>${escapeHtml(controllerLabel(item))} · ${escapeHtml(badgeText(item.status))}</small></span><time>${date ? displayDate(date) : '→'}</time></button>`).join('') || '<div class="empty">Brak zbliżających się pozycji.</div>'}</section>
   ${summarySection('Otwarte punkty i wzmianki', data.points.filter(item => item.status !== 'Closed'), 'points', item => item.title)}
@@ -1986,7 +1984,7 @@ function renderExternalDependencies() {
     const visibleCount = Math.max(1, columns.filter(column => !(state.hiddenColumns.external || new Set()).has(column.key)).length + 1);
     $('#external-body').innerHTML = rows.map(item => `<tr class="external-dependency-record ${item.dependency_meta.key}" data-external-id="${item.id}"><td data-column="point_title" class="maincell"><button type="button" data-operation-jump="point:${item.entity_id}"><b>${escapeHtml(item.point_title)}</b></button><span class="sub">${escapeHtml(item.note || '')}</span></td><td data-column="scope_label">${escapeHtml(item.scope_label)}</td><td data-column="waiting_department"><b>${escapeHtml(item.waiting_department || '—')}</b><span class="sub">${escapeHtml(item.contact_person || 'kontakt nieuzupełniony')}${item.contact_email ? ` · ${escapeHtml(item.contact_email)}` : ''}${item.contact_phone ? ` · ${escapeHtml(item.contact_phone)}` : ''}</span></td><td data-column="point_status">${badge(item.point_status)}</td><td data-column="dependency_state"><span class="badge ${item.dependency_meta.badge}">${escapeHtml(item.dependency_meta.label)}</span></td><td data-column="point_deadline">${displayDate(item.point_deadline)}</td><td data-column="requested_at">${displayDate(item.requested_at)}</td><td data-column="expected_date">${displayDate(item.expected_date)}</td><td data-column="next_followup">${displayDate(item.next_followup)}</td><td data-column="reminder_days" class="${item.reminder_days !== null && item.reminder_days < 0 ? 'danger-text' : ''}">${item.reminder_days === null ? '—' : item.reminder_days < 0 ? `${Math.abs(item.reminder_days)} dni po terminie` : item.reminder_days === 0 ? 'dzisiaj' : `${item.reminder_days} dni`}</td><td data-column="author_name">${escapeHtml(item.author_name)}</td><td class="external-actions"><button type="button" class="mini" data-external-details="${item.id}">Szczegóły</button></td></tr>`).join('') || `<tr><td colspan="${visibleCount}" class="empty">Brak zależności odpowiadających filtrom.</td></tr>`;
     applyGroupedColumnVisibility('#external-panel', '', columns);
-    $$('[data-operation-jump]').forEach(button => button.addEventListener('click', () => { const [type, id] = button.dataset.operationJump.split(':'); operationJump(type, Number(id)); }));
+    $$('#external-panel [data-operation-jump]').forEach(button => button.addEventListener('click', () => { const [type, id] = button.dataset.operationJump.split(':'); operationJump(type, Number(id)); }));
     $$('[data-external-details]').forEach(button => button.addEventListener('click', () => openExternalDependencyDetails((state.externalDependencies || []).find(item => item.id === Number(button.dataset.externalDetails)))));
   };
   bindTableFilters('#external-panel', drawRows);
@@ -2067,12 +2065,13 @@ function openExternalDependencyDetails(existing) {
   const status = externalDependencyStatus(existing);
   $('#insight-title').textContent = existing.point_title || existing.entity?.title || 'Zależność zewnętrzna';
   $('#insight-description').textContent = `${existing.entity?.scope_label || 'Cały projekt'} · ${status.label}`;
+  const sourceOpen = (existing.point_status || existing.entity?.status) !== 'Closed';
   const history = (existing.updates || []).map(externalDependencyUpdateHtml).join('');
-  $('#insight-content').innerHTML = `<section class="external-detail"><header class="external-detail-summary"><span><small>Status zależności</small><b class="badge ${status.badge}">${escapeHtml(status.label)}</b></span><span><small>Oczekiwanie na</small><b>${escapeHtml(existing.party || existing.waiting_for || '—')}</b></span><span><small>Status punktu</small>${badge(existing.point_status || existing.entity?.status)}</span><button type="button" class="mini" data-operation-jump="point:${existing.entity_id}">Otwórz punkt</button></header><section class="external-contact-card"><div><small>Osoba kontaktowa</small><b>${escapeHtml(existing.contact_person || 'Nieuzupełniona')}</b></div><div><small>E-mail</small><b>${escapeHtml(existing.contact_email || '—')}</b></div><div><small>Telefon</small><b>${escapeHtml(existing.contact_phone || '—')}</b></div><div><small>Właściciel follow-upu</small><b>${escapeHtml(existing.owner_name || 'Nieprzypisany')}</b></div><div><small>Data zgłoszenia</small><b>${displayDate(existing.requested_at)}</b></div><div><small>Oczekiwana odpowiedź / follow-up</small><b>${displayDate(existing.expected_date)} / ${displayDate(existing.next_followup)}</b></div></section><section class="external-history"><header><span><h3>Historia komunikacji</h3><small>Wpisy są uporządkowane od pierwszego zgłoszenia.</small></span>${canManageExternalDependencies() && !Number(existing.configuration_pending) ? '<button type="button" class="primary" id="external-update-add">+ Dodaj aktualizację</button>' : ''}</header><div>${history || `<div class="empty compact-empty">${Number(existing.configuration_pending) ? 'Zależność nie została jeszcze zgłoszona.' : 'Brak zapisanych aktualizacji.'}</div>`}</div></section>${canManageExternalDependencies() ? `<footer class="external-detail-actions"><button type="button" class="mini danger-text" id="external-detail-delete">Usuń zależność</button><span></span><button type="button" class="secondary" id="external-detail-edit">${Number(existing.configuration_pending) ? 'Skonfiguruj i zgłoś' : 'Edytuj dane'}</button></footer>` : ''}</section>`;
+  $('#insight-content').innerHTML = `<section class="external-detail"><header class="external-detail-summary"><span><small>Status zależności</small><b class="badge ${status.badge}">${escapeHtml(status.label)}</b></span><span><small>Oczekiwanie na</small><b>${escapeHtml(existing.party || existing.waiting_for || '—')}</b></span><span><small>Status punktu</small>${badge(existing.point_status || existing.entity?.status)}</span><button type="button" class="mini" data-operation-jump="point:${existing.entity_id}">Otwórz punkt</button></header><section class="external-contact-card"><div><small>Osoba kontaktowa</small><b>${escapeHtml(existing.contact_person || 'Nieuzupełniona')}</b></div><div><small>E-mail</small><b>${escapeHtml(existing.contact_email || '—')}</b></div><div><small>Telefon</small><b>${escapeHtml(existing.contact_phone || '—')}</b></div><div><small>Właściciel follow-upu</small><b>${escapeHtml(existing.owner_name || 'Nieprzypisany')}</b></div><div><small>Data zgłoszenia</small><b>${displayDate(existing.requested_at)}</b></div><div><small>Oczekiwana odpowiedź / follow-up</small><b>${displayDate(existing.expected_date)} / ${displayDate(existing.next_followup)}</b></div></section><section class="external-history"><header><span><h3>Historia komunikacji</h3><small>Wpisy są uporządkowane od pierwszego zgłoszenia.</small></span>${canManageExternalDependencies() && sourceOpen && !Number(existing.configuration_pending) ? '<button type="button" class="primary" id="external-update-add">+ Dodaj aktualizację</button>' : ''}</header><div>${history || `<div class="empty compact-empty">${Number(existing.configuration_pending) ? 'Zależność nie została jeszcze zgłoszona.' : 'Brak zapisanych aktualizacji.'}</div>`}</div></section>${canManageExternalDependencies() ? `<footer class="external-detail-actions"><button type="button" class="mini danger-text" id="external-detail-delete">Usuń zależność</button><span></span>${sourceOpen ? `<button type="button" class="secondary" id="external-detail-edit">${Number(existing.configuration_pending) ? 'Skonfiguruj i zgłoś' : 'Edytuj dane'}</button>` : ''}</footer>` : ''}</section>`;
   $('#external-detail-edit')?.addEventListener('click', async () => { const saved = await openExternalDependencyEditor(existing); if (saved) openExternalDependencyDetails(saved); });
   $('#external-update-add')?.addEventListener('click', async () => { const saved = await openExternalDependencyUpdate(existing); if (saved) openExternalDependencyDetails(saved); });
   $('#external-detail-delete')?.addEventListener('click', async () => { if (!await uiConfirm('Usuń zależność zewnętrzną', 'Otwarty punkt i historia samego punktu pozostaną bez zmian.', 'Usuń', true)) return; try { await api(`/api/external-dependencies/${existing.id}`, { method: 'DELETE' }); state.externalDependencies = await api('/api/external-dependencies'); $('#insight-dialog').close(); renderPoints(); toast('Zależność została usunięta'); } catch (error) { toast(error.message, true); } });
-  $$('[data-operation-jump]').forEach(button => button.addEventListener('click', () => { const [type, id] = button.dataset.operationJump.split(':'); openEntityOverlay(type, Number(id)); }));
+  $$('#insight-content [data-operation-jump]').forEach(button => button.addEventListener('click', () => { const [type, id] = button.dataset.operationJump.split(':'); openEntityOverlay(type, Number(id)); }));
   $('#insight-dialog').classList.add('kpi-expanded'); if (!$('#insight-dialog').open) $('#insight-dialog').showModal();
 }
 function renderProjectMeetings() {
@@ -3382,8 +3381,7 @@ function plannerProjectTotalCell(summary = {}, date = '', projectId, collapsed =
   return `<td class="project-total-cell ${shortage?'shortage':''} ${date === today() ? 'today' : ''} ${state.plannerHighlightedDates.has(date)?'visual-highlight':''}" data-project-total-date="${date}"><button type="button" ${showRequirements?`data-requirement-project-toggle="${projectId}" aria-expanded="${!collapsed}"`:''} title="Łącznie ${summary.headcount || 0} · online ${online} · offline ${offline} · ${displayDate(date)}"><b>${summary.headcount || 0}</b><small><i class="on-tag ${shortage&&Number(summary.online_headcount||0)<Number(summary.online_required||0)?'deficit':''}">${online}</i><i class="off-tag ${shortage&&Number(summary.offline_headcount||0)<Number(summary.offline_required||0)?'deficit':''}">${offline}</i></small></button></td>`;
 }
 
-function plannerCombinedChip(user, date, entries, editable) {
-  if (!entries.length) return '';
+function plannerActivitySegments(entries) {
   const projects = entries.filter(entry => entry.activity_type !== 'transport' && entry.transport_mode !== 'transport_only').slice(0, 3);
   const transports = entries.filter(entry => entry.activity_type === 'transport' || entry.transport_mode === 'transport_only');
   const transportSegments = transports.map(entry => ({ type: 'transport', entry, label: entry.transport_code || 'T' }));
@@ -3391,7 +3389,17 @@ function plannerCombinedChip(user, date, entries, editable) {
     const grouped=entry.merged_entries?.length?entry.merged_entries:[entry];
     return { type: 'project', entry, label: entry.project_short_code || entry.project_code || state.me.current_project?.planner_short_code || state.me.current_project?.code || 'PRJ', offline:grouped.some(item=>item.work_mode==='offline'), night:grouped.some(item=>item.shift==='Noc') };
   });
-  const segments = [...projectSegments, ...transportSegments].sort((left,right)=>plannerActivityCompare(left.entry,right.entry));
+  return [...projectSegments, ...transportSegments].sort((left,right)=>plannerActivityCompare(left.entry,right.entry));
+}
+
+function plannerSegmentTrack(segments) {
+  return `<span class="combined-plan-track">${segments.map((segment, index) => `${index ? '<i aria-hidden="true">/</i>' : ''}<b class="combined-plan-segment ${segment.type} ${segment.offline?'offline-work':''} ${segment.night?'night-shift':''}" style="${segment.type === 'project' ? projectColorStyle(segment.entry.project_color || state.me.current_project?.planner_color) : ''}">${escapeHtml(segment.label)}</b>`).join('')}</span>`;
+}
+
+function plannerCombinedChip(user, date, entries, editable) {
+  if (!entries.length) return '';
+  const projects = entries.filter(entry => entry.activity_type !== 'transport' && entry.transport_mode !== 'transport_only').slice(0, 3);
+  const segments = plannerActivitySegments(entries);
   const entryIds = entries.flatMap(entry => entry.merged_entry_ids || [entry.id]).map(Number).filter(Boolean);
   const selected = entryIds.length && entryIds.every(id => state.plannerEntrySelection.has(id));
   const notes = [...new Set(entries.flatMap(entry => entry.display_notes || [entry.note]).filter(Boolean))];
@@ -3407,7 +3415,7 @@ function plannerCombinedChip(user, date, entries, editable) {
   const combinedProjectStyle=projects.length?projectColorStyle(projects[0].project_color||state.me.current_project?.planner_color):'';
   const pendingRequestId = pendingDecision?.request_id || pendingDecision?.pending_delete_request_id;
   const decision = pendingDecision ? `<span class="planner-pending-actions"><button type="button" data-planner-cross-project-action="approve" data-request-id="${pendingRequestId}" aria-label="Akceptuj propozycję">✓</button><button type="button" data-planner-cross-project-action="reject" data-request-id="${pendingRequestId}" aria-label="Odrzuć propozycję">×</button></span>` : '';
-  return `<span class="plan-chip combined-plan-chip ${projects.length ? 'project-work' : 'transport-only'} ${offline ? 'offline-work' : ''} ${night ? 'night-shift' : ''} ${entries.every(entry=>entry.is_current_project!==false)?'':'other-project'} ${selected ? 'entry-selected' : ''} ${pending ? 'approval-pending' : ''} ${superseded?'approval-superseded':''}" style="${combinedProjectStyle}" title="${escapeHtml([title, entries.some(entry=>entry.pending_delete)?'Oczekuje na akceptację usunięcia':'', ...notes].filter(Boolean).join(' · '))}" data-entry-id="${entryIds[0] || ''}" data-entry-ids="${entryIds.join(',')}" data-current-project="${entries.every(entry => entry.is_current_project !== false) ? 1 : 0}" data-project-id="${first.project_id || state.me.current_project?.id}" draggable="${editable && !entries.some(entry=>entry.is_proposal||entry.pending_delete) ? 'true' : 'false'}"><span class="combined-plan-track">${segments.map((segment, index) => `${index ? '<i aria-hidden="true">/</i>' : ''}<b class="combined-plan-segment ${segment.type} ${segment.offline?'offline-work':''} ${segment.night?'night-shift':''}" style="${segment.type === 'project' ? projectColorStyle(segment.entry.project_color || state.me.current_project?.planner_color) : ''}">${escapeHtml(segment.label)}</b>`).join('')}</span>${decision || (pending ? '<b class="planner-approval-mark" aria-label="Propozycja oczekuje na potwierdzenie">?</b>' : superseded?'<b class="planner-approval-old" aria-label="Aktualny oficjalny plan do czasu decyzji">×</b>':'')}</span>`;
+  return `<span class="plan-chip combined-plan-chip ${projects.length ? 'project-work' : 'transport-only'} ${offline ? 'offline-work' : ''} ${night ? 'night-shift' : ''} ${entries.every(entry=>entry.is_current_project!==false)?'':'other-project'} ${selected ? 'entry-selected' : ''} ${pending ? 'approval-pending' : ''} ${superseded?'approval-superseded':''}" style="${combinedProjectStyle}" title="${escapeHtml([title, entries.some(entry=>entry.pending_delete)?'Oczekuje na akceptację usunięcia':'', ...notes].filter(Boolean).join(' · '))}" data-entry-id="${entryIds[0] || ''}" data-entry-ids="${entryIds.join(',')}" data-current-project="${entries.every(entry => entry.is_current_project !== false) ? 1 : 0}" data-project-id="${first.project_id || state.me.current_project?.id}" draggable="${editable && !entries.some(entry=>entry.is_proposal||entry.pending_delete) ? 'true' : 'false'}">${plannerSegmentTrack(segments)}${decision || (pending ? '<b class="planner-approval-mark" aria-label="Propozycja oczekuje na potwierdzenie">?</b>' : superseded?'<b class="planner-approval-old" aria-label="Aktualny oficjalny plan do czasu decyzji">×</b>':'')}</span>`;
 }
 
 function plannerRawCellDiff(userId,date){
@@ -5752,7 +5760,7 @@ function taskRecurrenceLabel(item) {
 }
 
 async function taskStatusChangePayload(item, nextStatus) {
-  if (!item || nextStatus === item.status || !['Blocked', 'NOK / Retest required'].includes(nextStatus)) return {};
+  if (nextStatus === item?.status || !requiresStatusComment('task', nextStatus)) return {};
   const result = await uiForm({
     title: nextStatus === 'Blocked' ? 'Dlaczego zadanie jest zablokowane?' : 'Dlaczego zadanie wymaga retestu?',
     description: 'Uzasadnienie zostanie zapisane jako komentarz i będzie widoczne w historii zadania.',
@@ -5783,9 +5791,15 @@ function renderTasks() {
   }
 }
 
+function matchesWorkSearch(item, query) {
+  if (!query) return true;
+  const visible = [badgeText(item.status), badgeText(item.priority), displayDate(item.start_date), displayDate(item.due_date), displayDate(item.reminder_date)];
+  return `${JSON.stringify(item)} ${visible.join(' ')}`.toLocaleLowerCase('pl').includes(query);
+}
+
 function filteredTasks() {
-  const query = ($('#task-search')?.value || '').toLowerCase();
-  return state.tasks.filter(item => (state.taskMode !== 'list' || state.taskShowCompleted || item.status !== 'Done') && (!query || JSON.stringify(item).toLowerCase().includes(query)));
+  const query = ($('#task-search')?.value || '').trim().toLocaleLowerCase('pl');
+  return state.tasks.filter(item => (state.taskMode !== 'list' || state.taskShowCompleted || item.status !== 'Done') && matchesWorkSearch(item, query));
 }
 
 function drawTasks() {
@@ -5849,7 +5863,7 @@ function drawTaskListRows() {
     const items = grouping ? rows.filter(row => (row[grouping] || 'Bez wartości') === group) : rows;
     const collapsed = grouping && state.collapsedTaskGroups.has(String(group));
     const progress = items.length ? Math.round(items.reduce((sum, item) => sum + Number(item.progress || 0), 0) / items.length) : 0;
-    if (grouping) html += `<tr class="group-row ${collapsed ? 'collapsed' : ''}" data-task-group="${escapeHtml(group)}"><td colspan="${visibleCount}"><button type="button" class="group-toggle"><span>${collapsed ? '▸' : '▾'}</span><b>${escapeHtml(group)}</b><span class="group-progress"><i><u style="width:${progress}%"></u></i><b>${progress}%</b></span><small>${items.length} pozycji</small></button></td></tr>`;
+    if (grouping) html += `<tr class="group-row ${collapsed ? 'collapsed' : ''}" data-task-group="${escapeHtml(group)}"><td colspan="${visibleCount}"><button type="button" class="group-toggle"><span>${collapsed ? '▸' : '▾'}</span><b>${escapeHtml(grouping === 'status' ? workflowLabel(group, 'task') : group)}</b><span class="group-progress"><i><u style="width:${progress}%"></u></i><b>${progress}%</b></span><small>${items.length} pozycji</small></button></td></tr>`;
     if (!collapsed) html += items.map(item => { const time = taskTimeLabel(item); const recurrence = taskRecurrenceLabel(item); return `<tr data-id="${item.id}"><td data-column="title" class="maincell">${escapeHtml(item.title)}${Number(item.image_count) ? `<span class="task-image-count" title="Zdjęcia: ${Number(item.image_count)}">▧ ${Number(item.image_count)}</span>` : ''}<span class="sub">${escapeHtml(item.description)}</span>${recurrence ? `<span class="time-chip recurring">↻ ${escapeHtml(recurrence)}</span>` : ''}${time ? `<span class="time-chip ${time.overdue ? 'overdue' : ''}">${escapeHtml(time.label)}</span>` : ''}</td><td data-column="scope_label">${escapeHtml(controllerLabel(item))}</td><td data-column="function_group_name">${escapeHtml(item.function_group_name || item.other_object || '—')}</td><td data-column="function_group_element_name">${escapeHtml(item.function_group_element_name || '—')}</td><td data-column="category">${escapeHtml(item.category || '—')}</td><td data-column="subcategory">${escapeHtml(item.subcategory || '—')}</td><td data-column="requirement_names">${inlineTaskField('requirement_ids', item, escapeHtml(item.requirement_names || '—'), 'textual')}</td><td data-column="status">${inlineStatusBadge('task', item)}</td><td data-column="owner_name">${inlineTaskField('direct_assignee_user_ids', item, escapeHtml(item.owner_name || '—'), 'textual')}</td><td data-column="progress"><span class="table-progress"><i><u style="width:${item.progress || 0}%"></u></i><b>${item.progress || 0}%</b></span></td><td data-column="start_date">${inlineTaskField('start_date', item, displayDate(item.start_date), 'date')}</td><td data-column="due_date">${inlineTaskField('due_date', item, displayDate(item.due_date), 'date')}</td><td data-column="priority">${inlineTaskField('priority', item, badge(item.priority), 'priority')}</td></tr>`; }).join('');
   }
   $('#task-list-body').innerHTML = html || `<tr><td colspan="${visibleCount}" class="empty">Brak wyników</td></tr>`;
@@ -5882,8 +5896,8 @@ function renderGoals() {
   queueMicrotask(decorateUnifiedWorkspace);
   $('#content').innerHTML = `<div class="goalgrid">${state.goals.map(goal => {
     const links = goal.links || [];
-    const done = links.filter(link => ['Done', 'Closed'].includes(entity(link.entity_type, link.entity_id)?.status)).length;
-    const progress = links.length ? Math.round(done * 100 / links.length) : 0;
+    const done = goal.completed_link_count || 0;
+    const progress = goal.progress || 0;
     return `<article class="goal clickable-goal" data-goal-id="${goal.id}" tabindex="0"><div class="cardmeta"><span>${escapeHtml(controllerLabel(goal) || 'Wszystkie PLC')}</span>${badge(goal.status)}</div><h3>${escapeHtml(goal.title)}</h3><p>${escapeHtml(goal.description)}</p><div class="progress"><i style="width:${progress}%"></i></div><p>${done}/${links.length} elementów wymaganych do osiągnięcia kamienia milowego · termin ${displayDate(goal.due_date)}</p><div class="goal-links goal-dependency-list">${links.map(link => { const item = entity(link.entity_type, link.entity_id); return item ? dependencyCardHtml(link.entity_type, item) : '<div class="sub">Powiązany element jest niedostępny</div>'; }).join('') || '<span class="sub">Nie wybrano jeszcze elementów</span>'}</div><button class="secondary edit-goal" data-id="${goal.id}">Otwórz kamień milowy</button></article>`;
   }).join('') || '<div class="empty">Nie zdefiniowano kamieni milowych.</div>'}</div>`;
   $$('.edit-goal').forEach(button => button.addEventListener('click', () => openRecord('goals', state.goals.find(item => item.id === Number(button.dataset.id)))));
@@ -5891,7 +5905,7 @@ function renderGoals() {
     appendEditLockNote(card, state.goals.find(item => item.id === Number(card.dataset.goalId)), 'h3');
     const edit = event => { if (event.target.closest('button,a')) return; openRecord('goals', state.goals.find(item => item.id === Number(card.dataset.goalId))); };
     card.addEventListener('click', edit);
-    card.addEventListener('keydown', event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); edit(event); } });
+    card.addEventListener('keydown', event => { if (event.target === card && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); edit(event); } });
   });
   bindDependencyJumps($('#content'));
   bindJumpItems();
@@ -5917,8 +5931,8 @@ function renderPoints() {
 }
 
 function filteredPoints() {
-  const search = ($('#point-search')?.value || '').trim().toLowerCase();
-  return state.points.filter(item => !search || JSON.stringify(item).toLowerCase().includes(search));
+  const search = ($('#point-search')?.value || '').trim().toLocaleLowerCase('pl');
+  return state.points.filter(item => matchesWorkSearch(item, search));
 }
 
 function drawPointList() {
@@ -5971,7 +5985,7 @@ function openTaskChecklistPopup(taskId) {
   $('#task-checklist-title').textContent = task.title;
   $('#task-checklist-description').textContent = `${controllerLabel(task)} · ${task.progress || 0}% wykonania`;
   const checklist = task.checklist || [];
-  $('#task-checklist-popup').innerHTML = `${checklist.length ? `<section class="checks compact-popup-checks"><header><span><b>Podzadania</b><small>Waga wpływa na procent wykonania całego zadania.</small></span><button type="button" class="mini" id="popup-add-check">+ Podzadanie</button></header><div id="popup-checklist">${checklist.map(checklistRow).join('')}</div></section>` : ''}${(task.scope_checklist || []).length ? `<section class="scope-checks compact-popup-scope"><header><span><b>Kontrola sterowników w zakresie</b><small>Elementy automatycznie utworzone z hierarchii projektu.</small></span></header><div>${task.scope_checklist.map(item => `<div class="scope-check-row"><input type="checkbox" data-popup-scope-controller="${item.controller_id}" ${item.done ? 'checked' : ''}><span><b>${escapeHtml(item.controller_label || auditControllerName(item.controller_id))}</b></span><button type="button" class="mini remove-popup-scope" title="Usuń ten sterownik z kontroli">×</button></div>`).join('')}</div></section>` : ''}`;
+  $('#task-checklist-popup').innerHTML = `<section class="checks compact-popup-checks"><header><span><b>Podzadania</b><small>Waga wpływa na procent wykonania całego zadania.</small></span><button type="button" class="mini" id="popup-add-check">+ Podzadanie</button></header><div id="popup-checklist">${checklist.map(checklistRow).join('')}</div></section>${(task.scope_checklist || []).length ? `<section class="scope-checks compact-popup-scope"><header><span><b>Kontrola sterowników w zakresie</b><small>Elementy automatycznie utworzone z hierarchii projektu.</small></span></header><div>${task.scope_checklist.map(item => `<div class="scope-check-row"><input type="checkbox" data-popup-scope-controller="${item.controller_id}" ${item.done ? 'checked' : ''}><span><b>${escapeHtml(item.controller_label || auditControllerName(item.controller_id))}</b></span><button type="button" class="mini remove-popup-scope" title="Usuń ten sterownik z kontroli">×</button></div>`).join('')}</div></section>` : ''}`;
   const bind = () => $$('#task-checklist-popup .delete-check').forEach(button => button.onclick = () => button.closest('.check-row').remove());
   bind();
   $$('#task-checklist-popup .remove-popup-scope').forEach(button => button.addEventListener('click', () => button.closest('.scope-check-row').remove()));
@@ -7380,7 +7394,7 @@ async function openRecord(type, record = null, prefill = null, duplicateSource =
   const configDelete = Boolean(record && state.me.role === 'system_admin' && ['controllers', 'global_users'].includes(type) && !(type === 'global_users' && record.id === state.me.id));
   $('#remove').hidden = !(record?.can_delete || configDelete);
   $('#duplicate').hidden = !(record && ['status', 'tasks', 'points', 'goals'].includes(type));
-  $('#skip-recurrence').hidden = !(type === 'tasks' && record && Number(record.recurrence_interval || 0) > 0 && record.status !== 'Done');
+  $('#skip-recurrence').hidden = !(type === 'tasks' && record?.can_delete && Number(record.recurrence_interval || 0) > 0 && record.status !== 'Done');
   $('#audit-toggle').hidden = !(record && ['status', 'tasks', 'points', 'goals'].includes(type));
   $('#audit-toggle').textContent = 'Pokaż wspólną oś czasu';
   $('#audit-section').classList.add('hidden');
@@ -7485,6 +7499,7 @@ async function toggleRecordEditLock() {
       toast('Zablokowano edycję elementu');
     }
     Object.assign(dialog.record, lockState);
+    if (state.dialog !== dialog) return;
     setRecordDialogMode(false);
     await loadData(true);
   } catch (error) { toast(error.message, true); }
@@ -7595,6 +7610,7 @@ async function addEntityComment() {
         if (state.view === 'status' && state.statusMode === 'list') drawStatusRows();
       }
     }
+    if (state.dialog !== dialog) return;
     renderEntityComments(dialog.record.comments);
     $('#comment-content').value = '';
     $('#modal').dataset.dirty = '';
@@ -7618,7 +7634,7 @@ async function toggleAudit() {
   if (!dialog.auditLoaded) {
     $('#audit-list').innerHTML = '<div class="loading">Ładowanie osi czasu…</div>';
     try { await loadTimeline(typeToEntity(dialog.type), dialog.record.id); dialog.auditLoaded = true; }
-    catch (error) { $('#audit-list').innerHTML = `<div class="empty">${escapeHtml(error.message)}</div>`; }
+    catch (error) { if (state.dialog === dialog) $('#audit-list').innerHTML = `<div class="empty">${escapeHtml(error.message)}</div>`; }
   }
 }
 
@@ -8359,7 +8375,9 @@ function renderGoalLinkPreview() {
 }
 
 async function loadTimeline(type, id) {
+  const dialog = state.dialog;
   const entries = await api(`/api/timeline/${encodeURIComponent(type)}/${id}`);
+  if (state.dialog !== dialog || Number(dialog?.record?.id) !== Number(id) || typeToEntity(dialog?.type) !== type) return;
   $('#audit-section').classList.remove('hidden');
   const labels = { change: 'Zmiana', comment: 'Komentarz', meeting: 'Odprawa', announcement: 'Wiadomość', external: 'Komunikacja zewnętrzna' };
   $('#audit-list').innerHTML = entries.map(entry => {
@@ -8517,77 +8535,92 @@ async function syncTaskImages(taskId, dialog) {
       dialog.taskImages.push(saved);
     } catch (error) { errors.push(`${image.filename}: ${error.message}`); }
   }
-  renderTaskImages();
+  if (state.dialog === dialog) renderTaskImages();
   return errors;
 }
 
 async function saveRecord(event) {
   event.preventDefault();
-  if (!state.dialog?.editing) return;
-  const { type, record, prefill, duplicateSource } = state.dialog;
-  const definition = formDefinitions[type];
-  const formData = new FormData(event.currentTarget);
-  const input = Object.fromEntries(formData);
-  const desiredMatrixValues = type === 'status' ? Object.fromEntries($$('[data-matrix-value]').map(control => [String(control.dataset.column), control.value])) : {};
-  input.mentioned_user_ids = formData.getAll('mentioned_user_ids').map(Number);
-  input.direct_assignee_user_ids = formData.getAll('direct_assignee_user_ids').map(Number);
-  input.dependency_task_ids = formData.getAll('dependency_task_ids').map(Number);
-  input.dependency_refs = formData.getAll('dependency_refs').map(value => {
-    const [entity_type, entityId] = value.split(':');
-    return { entity_type, entity_id: Number(entityId) };
-  }).filter(item => ['status', 'task', 'point'].includes(item.entity_type) && item.entity_id);
-  input.responsible_user_ids = formData.getAll('responsible_user_ids').map(Number);
-  input.requirement_ids = formData.getAll('requirement_ids').map(Number);
-  input.scope_group_ids = formData.getAll('scope_group_ids').map(Number);
-  input.recipient_user_ids = formData.getAll('recipient_user_ids').map(Number);
-  input.label_ids = formData.getAll('label_ids').map(Number);
-  if (record?.updated_at) input.updated_at = record.updated_at;
-  if (duplicateSource?.id) input.duplicate_source_id = duplicateSource.id;
-  if (type === 'status') {
-    input.status = record?.status || duplicateSource?.status || 'Never checked';
-    if (duplicateSource?.id) input.matrix_values = desiredMatrixValues;
-  }
-  if (formDefinitions[type].fields.some(field => field[2] === 'multi-links')) { captureMultiLinks(); input.links = state.linkDraft; }
-  if (type === 'tasks') {
-    input.checklist = $$('#checklist .check-row').map(row => ({ text: row.querySelector('[data-check-text]').value, done: row.querySelector('[data-check-done]').checked, weight: Number(row.querySelector('[data-check-weight]').value) || 1, owner_user_id: Number(row.querySelector('[data-check-owner]').value) || null })).filter(item => item.text.trim());
-    input.scope_checklist = $$('#scope-checklist [data-scope-controller]').map(item => ({ controller_id: Number(item.dataset.scopeController), done: item.checked }));
-    const statusPayload = await taskStatusChangePayload(record, input.status);
-    if (!statusPayload) return;
-    Object.assign(input, statusPayload);
-  }
-  if (type === 'goals') input.links = state.goalDraftLinks;
-  if (type === 'notes') $$('[data-toggle]').forEach(toggle => { if (!toggle.checked) input[toggle.dataset.toggle] = null; });
+  const dialog = state.dialog;
+  if (!dialog?.editing || dialog.saving) return;
+  dialog.saving = true;
+  const saveButton = $('#record-save'); saveButton.disabled = true;
   try {
-    let saved = await api(definition.endpoint + (record ? `/${record.id}` : ''), { method: record ? 'PATCH' : 'POST', body: JSON.stringify(input) });
-    if (type === 'tasks' && saved?.id) {
-      const imageErrors = await syncTaskImages(saved.id, state.dialog);
-      saved.images = [...state.dialog.taskImages]; saved.image_count = saved.images.length;
-      state.dialog.record = saved;
-      if (imageErrors.length) {
-        toast(`Zadanie zapisano, ale część operacji na zdjęciach nie powiodła się: ${imageErrors.join(' ')}`, true);
-        return;
-      }
+    const { type, record, prefill, duplicateSource } = dialog;
+    if (!record && prefill?._calendar_date) dialog.calendarLinkPending = true;
+    const definition = formDefinitions[type];
+    const formData = new FormData(event.currentTarget);
+    const input = Object.fromEntries(formData);
+    const desiredMatrixValues = type === 'status' ? Object.fromEntries($$('[data-matrix-value]').map(control => [String(control.dataset.column), control.value])) : {};
+    input.mentioned_user_ids = formData.getAll('mentioned_user_ids').map(Number);
+    input.direct_assignee_user_ids = formData.getAll('direct_assignee_user_ids').map(Number);
+    input.dependency_task_ids = formData.getAll('dependency_task_ids').map(Number);
+    input.dependency_refs = formData.getAll('dependency_refs').map(value => {
+      const [entity_type, entityId] = value.split(':');
+      return { entity_type, entity_id: Number(entityId) };
+    }).filter(item => ['status', 'task', 'point'].includes(item.entity_type) && item.entity_id);
+    input.responsible_user_ids = formData.getAll('responsible_user_ids').map(Number);
+    input.requirement_ids = formData.getAll('requirement_ids').map(Number);
+    input.scope_group_ids = formData.getAll('scope_group_ids').map(Number);
+    input.recipient_user_ids = formData.getAll('recipient_user_ids').map(Number);
+    input.label_ids = formData.getAll('label_ids').map(Number);
+    if (record?.updated_at) input.updated_at = record.updated_at;
+    if (duplicateSource?.id) input.duplicate_source_id = duplicateSource.id;
+    if (type === 'status') {
+      input.status = record?.status || duplicateSource?.status || 'Never checked';
+      if (duplicateSource?.id) input.matrix_values = desiredMatrixValues;
     }
-    if (type === 'status' && saved?.id) {
-      const columns = statusEditorColumns(saved.status_group_id, saved.status_subgroup_id);
-      for (const column of columns) {
-        const desired = desiredMatrixValues[String(column.id)];
-        const current = saved.matrix_values?.[column.id] ?? (column.field_type === 'status' ? saved.status : '');
-        if (desired === undefined || String(desired) === String(current ?? '')) continue;
-        const payload = { value: desired, updated_at: saved.updated_at };
-        if (column.field_type === 'status') {
-          const statusPayload = await statusChangePayload({ ...saved, status: current }, desired, { dependencyRefs: saved.dependency_refs, commentAlreadyAdded: state.dialog.commentAdded });
-          if (!statusPayload) { state.dialog.record = saved; toast('Dane punktu zapisano, ale anulowano zmianę podpunktu statusowego.', true); return; }
-          Object.assign(payload, statusPayload);
+    if (formDefinitions[type].fields.some(field => field[2] === 'multi-links')) { captureMultiLinks(); input.links = state.linkDraft; }
+    if (type === 'tasks') {
+      input.checklist = $$('#checklist .check-row').map(row => ({ text: row.querySelector('[data-check-text]').value, done: row.querySelector('[data-check-done]').checked, weight: Number(row.querySelector('[data-check-weight]').value) || 1, owner_user_id: Number(row.querySelector('[data-check-owner]').value) || null })).filter(item => item.text.trim());
+      input.scope_checklist = $$('#scope-checklist [data-scope-controller]').map(item => ({ controller_id: Number(item.dataset.scopeController), done: item.checked }));
+      const statusPayload = await taskStatusChangePayload(record, input.status);
+      if (!statusPayload) return;
+      Object.assign(input, statusPayload);
+    }
+    if (type === 'goals') input.links = state.goalDraftLinks;
+    if (type === 'notes') $$('[data-toggle]').forEach(toggle => { if (!toggle.checked) input[toggle.dataset.toggle] = null; });
+    try {
+      let saved = await api(definition.endpoint + (record ? `/${record.id}` : ''), { method: record ? 'PATCH' : 'POST', body: JSON.stringify(input) });
+      dialog.record = saved;
+      if (type === 'tasks' && saved?.id) {
+        const imageErrors = await syncTaskImages(saved.id, dialog);
+        saved.images = [...dialog.taskImages]; saved.image_count = saved.images.length;
+        dialog.record = saved;
+        if (imageErrors.length) {
+          toast(`Zadanie zapisano, ale część operacji na zdjęciach nie powiodła się: ${imageErrors.join(' ')}`, true);
+          return;
         }
-        saved = await api(`/api/status/${saved.id}/cells/${column.id}`, { method: 'PATCH', body: JSON.stringify(payload) });
       }
-    }
-    if (!record && prefill?._calendar_date && saved?.id) await api('/api/calendar/items', { method: 'POST', body: JSON.stringify({ calendar_date: prefill._calendar_date, items: [{ entity_type: typeToEntity(type), entity_id: saved.id }] }) });
-    if (type === 'controllers') state.controller = 'all';
-    toast('Zapisano zmiany');
-    await finishRecordMutation();
-  } catch (error) { toast(error.message, true); }
+      if (type === 'status' && saved?.id) {
+        const columns = statusEditorColumns(saved.status_group_id, saved.status_subgroup_id);
+        for (const column of columns) {
+          const desired = desiredMatrixValues[String(column.id)];
+          const current = saved.matrix_values?.[column.id] ?? (column.field_type === 'status' ? saved.status : '');
+          if (desired === undefined || String(desired) === String(current ?? '')) continue;
+          const payload = { value: desired, updated_at: saved.updated_at };
+          if (column.field_type === 'status') {
+            const statusPayload = await statusChangePayload({ ...saved, status: current }, desired, { dependencyRefs: saved.dependency_refs, commentAlreadyAdded: dialog.commentAdded });
+            if (!statusPayload) { dialog.record = saved; toast('Dane punktu zapisano, ale anulowano zmianę podpunktu statusowego.', true); return; }
+            Object.assign(payload, statusPayload);
+          }
+          saved = await api(`/api/status/${saved.id}/cells/${column.id}`, { method: 'PATCH', body: JSON.stringify(payload) });
+          dialog.record = saved;
+        }
+      }
+      if (dialog.calendarLinkPending && saved?.id) {
+        await api('/api/calendar/items', { method: 'POST', body: JSON.stringify({ calendar_date: prefill._calendar_date, items: [{ entity_type: typeToEntity(type), entity_id: saved.id }] }) });
+        dialog.calendarLinkPending = false;
+      }
+      if (type === 'controllers') state.controller = 'all';
+      toast('Zapisano zmiany');
+      if (state.dialog === dialog) await finishRecordMutation();
+      else await loadData(true);
+    } catch (error) { toast(error.message, true); }
+  } finally {
+    dialog.saving = false;
+    if (state.dialog === dialog) saveButton.disabled = !dialog.editing;
+  }
 }
 
 async function deleteRecord() {
