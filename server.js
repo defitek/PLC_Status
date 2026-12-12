@@ -311,7 +311,7 @@ async function handleProjectApi(request, response, url, user) {
   if (method === 'GET' && path === '/api/overview') return json(response, 200, repository.overview(scope));
   if (method === 'GET' && path === '/api/my-summary') return json(response, 200, repository.mySummary(user));
   if (method === 'GET' && path === '/api/navigation-counts') return json(response, 200, repository.navigationCounts(user));
-  if (method === 'GET' && path === '/api/audit') return json(response, 200, repository.audit(url.searchParams.get('type'), Number(url.searchParams.get('id'))));
+  if (method === 'GET' && path === '/api/audit') return json(response, 200, repository.audit(url.searchParams.get('type'), Number(url.searchParams.get('id')), user));
   if (method === 'GET' && path === '/api/search') return json(response, 200, repository.globalSearch(url.searchParams.get('q'), user));
   const timelineMatch = path.match(/^\/api\/timeline\/(status|task|point|goal)\/(\d+)$/);
   if (timelineMatch && method === 'GET') return json(response, 200, repository.entityTimeline(timelineMatch[1], Number(timelineMatch[2]), user));
@@ -320,7 +320,7 @@ async function handleProjectApi(request, response, url, user) {
     if (method === 'GET') return json(response, 200, repository.entityNotificationPreference(notificationPreferenceMatch[1], Number(notificationPreferenceMatch[2]), user));
     if (method === 'PUT') return json(response, 200, repository.saveEntityNotificationPreference(notificationPreferenceMatch[1], Number(notificationPreferenceMatch[2]), await readJson(request), user));
   }
-  if (method === 'GET' && path === '/api/history') return json(response, 200, repository.history({ types: url.searchParams.getAll('type'), limit: url.searchParams.get('limit') }));
+  if (method === 'GET' && path === '/api/history') return json(response, 200, repository.history({ types: url.searchParams.getAll('type'), limit: url.searchParams.get('limit') }, user));
   if (method === 'GET' && path === '/api/daily-summary') return json(response, 200, repository.dailySummary(url.searchParams.get('from'), url.searchParams.get('to'), user));
   if (method === 'GET' && path === '/api/saved-views') return json(response, 200, repository.savedViews(user));
   if (method === 'POST' && path === '/api/saved-views') return json(response, 201, repository.saveSavedView(null, await readJson(request), user));
