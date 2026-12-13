@@ -22,7 +22,7 @@ dialog { box-sizing:border-box; max-width:calc(100vw - 24px); max-height:calc(10
 #config-full-dialog .status-state-config>header label { min-width:0; max-width:100%; }
 #config-full-dialog .config-dictionaries { grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr)); }
 #config-full-dialog .planner-config-grid { grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr)); }
-#insight-dialog.kpi-expanded { height:auto; max-height:calc(100dvh - 24px); }
+#insight-dialog.kpi-expanded { height:fit-content; max-height:calc(100dvh - 24px); }
 #insight-dialog:has(.external-detail) { width:min(960px,calc(100vw - 24px)); }
 #insight-dialog:has(.announcement-detail):not(:has(.meeting-plan-detail)) { width:min(850px,calc(100vw - 24px)); }
 #export-dialog { width:min(680px,calc(100vw - 24px)); }
@@ -40,3 +40,33 @@ dialog { box-sizing:border-box; max-width:calc(100vw - 24px); max-height:calc(10
  .settings-home>header>div { min-width:0; }
  .settings-home h2 { overflow-wrap:anywhere; }
 }
+
+/* Single-purpose windows should not inherit the 1400px table workspace. */
+#insight-dialog { width:min(1000px,calc(100vw - 24px)); }
+#daily-summary-dialog { width:min(1120px,calc(100vw - 24px)); }
+#function-points-dialog { width:min(1120px,calc(100vw - 24px)); }
+#function-list-dialog { width:min(800px,calc(100vw - 24px)); }
+#task-checklist-dialog { width:min(680px,calc(100vw - 24px)); }
+#action-dialog:has(.dialog-confirm-text) { width:min(480px,calc(100vw - 24px)); }
+#action-dialog:has(#action-fields>.field:only-child):not(:has(.ui-form-html)) { width:min(560px,calc(100vw - 24px)); }
+.bulk-choice-list { min-height:0; }
+/* Let the dialog provide scrolling instead of fixing a small viewport inside it. */
+#modal .formgrid,#action-dialog .formgrid { max-height:none; }
+#modal>form,#action-dialog>form,#planner-dialog>form,#status-transfer-dialog>form { flex-shrink:0; max-height:none; }
+.dialog-head,.dialog-actions,.picker-tools,.bulk-choice-tools { min-width:0; }
+.dialog-head p,.dialog-confirm-text,.insight-row>span { overflow-wrap:anywhere; }
+@media(max-width:760px) {
+  .picker-tools { grid-template-columns:minmax(0,1fr); }
+  .picker-tools>input,.picker-tools>select,.picker-tools>div { width:100%; min-width:0; }
+  .function-list-add { grid-template-columns:minmax(0,1fr); }
+  .function-list-add>button { justify-self:start; }
+  .dialog-head .record-back { min-width:0; white-space:normal; }
+  #planner-entry-list { max-height:none; overflow:visible; }
+  .planner-entry-table { flex-shrink:0; }
+  .planner-entry-table>footer small { flex:0 1 auto; }
+}
+/* An auto-sized flex dialog must use the content's natural height. */
+#insight-dialog.kpi-expanded .insight-content { flex:0 1 auto; min-height:0; }
+#daily-summary-dialog { min-height:0; }
+/* Keep visually hidden checkbox inputs inside their scrollable table cells. */
+.table-check { position:relative; }

@@ -18,9 +18,10 @@ async function login(page) {
 }
 
 async function openView(page, view) {
+  await expect(page.locator('#content > :not(.loading)')).not.toHaveCount(0);
   await page.locator(`[data-view="${view}"]`).evaluate(button => button.click());
   await expect(page.locator(`[data-view="${view}"]`)).toHaveClass(/active/);
-  const titles = { status: 'Status', tasks: 'Praca · Zadania', operations: 'Priorytety i odprawy', announcements: 'Komunikacja', planner: 'Plan' };
+  const titles = { mine: 'Start', settings: 'Konfiguracja', status: 'Status', tasks: 'Praca · Zadania', operations: 'Priorytety i odprawy', announcements: 'Komunikacja', planner: 'Plan' };
   if (titles[view]) await expect(page.locator('#title')).toHaveText(titles[view]);
   await expect(page.locator('#content .loading')).toHaveCount(0);
   const dailySummary = page.locator('#daily-summary-dialog');
@@ -1978,7 +1979,9 @@ test('konfigurator statusu rozdziela zakresy, edycję i kolejność oraz pokazuj
   await expect(page.locator(`[data-status-config-column="${removedId}"]`)).toHaveCount(0);
   await expect(typeRow.locator('[data-sc-column-field="description"]')).toHaveValue('Zachowany szkic innej kolumny');
   await page.locator('[data-sc-column-save]').click();
+  await expect(page.locator('#toast')).toHaveText('Konfiguracja kolumn została zapisana');
   await expect(page.locator('[data-sc-column-save]')).toBeDisabled();
+  await expect(page.locator('[data-sc-column-dirty]')).toHaveText('');
   await page.locator('#config-full-close').click();
   await expect(page.locator('#config-full-dialog')).not.toBeVisible();
   await expect(page.locator('#action-dialog')).not.toBeVisible();
@@ -3190,14 +3193,17 @@ test('responsywność: konfigurator wykorzystuje stronę, a popupy dopasowują s
   for (const width of [1920, 1440, 1280, 390]) {
     await page.setViewportSize({ width, height: 900 });
     await openView(page, 'settings');
-    const fill = await page.locator('.settings-home').evaluate(element => ({ width: element.clientWidth, available: element.parentElement.clientWidth }));
-    expect(fill.available - fill.width).toBeLessThanOrEqual(4);
+    await expect.poll(() => page.evaluate(() => {
+      const element = document.querySelector('.settings-home');
+      return element?.parentElement ? element.parentElement.clientWidth - element.clientWidth : Infinity;
+    })).toBeLessThanOrEqual(4);
     if (width === 1920) await page.screenshot({ path: '/tmp/plc-responsive-settings.png' });
     const panels = await page.locator('[data-config-panel]').evaluateAll(elements => elements.map(element => element.dataset.configPanel).filter(key => key !== 'ops_automations'));
     for (const panel of panels) {
       await page.locator(`[data-config-panel="${panel}"]`).click();
       await expect(page.locator('#config-full-dialog')).toBeVisible();
       await expectViewportContained(page);
+      await expect.poll(() => page.locator('#config-full-dialog').evaluate(dialog => dialog.scrollWidth - dialog.clientWidth)).toBeLessThanOrEqual(2);
       if (panel === 'status_matrix') {
         await openStatusBoardOptions(page);
         await page.locator('#status-states-open').click();
