@@ -166,6 +166,7 @@ export function prepareDatabase(db, { seedDemo, demoLimit = 100 }) {
   runMigration(db, '072-status-default-points', () => db.exec('CREATE INDEX IF NOT EXISTS idx_status_default_origin ON status_default_instances(status_item_id)'));
   runMigration(db, '073-status-state-sets', () => { ensureColumn(db, 'status_columns', 'state_set_id', 'INTEGER REFERENCES status_state_sets(id) ON DELETE SET NULL'); ensureStatusStateSets(db); });
   runMigration(db, '074-status-scope-pivot', () => { for (const table of ['status_groups', 'status_subgroups']) ensureColumn(db, table, 'pivot_view', 'INTEGER NOT NULL DEFAULT 0 CHECK(pivot_view IN (0,1))'); });
+  runMigration(db, '075-planner-work-periods', () => { for (const table of ['planner_entries','planner_raw_entries']) ensureColumn(db,table,'work_period',"TEXT NOT NULL DEFAULT ''"); });
   return defaultProjectId;
 }
 
@@ -268,6 +269,7 @@ function migratePlannerTransportMinutePrecision(db) {
   if (!/duration_hours\s*<=\s*24/i.test(tableSql)) return;
   const existingColumns = columnNames(db, 'planner_entries');
   const allocatedHours = existingColumns.has('allocated_hours') ? 'allocated_hours' : 'NULL';
+  const workPeriod = existingColumns.has('work_period') ? 'work_period' : "''";
   const countInManpower = existingColumns.has('count_in_manpower') ? 'count_in_manpower' : '1';
   const vehicleId = existingColumns.has('vehicle_id') ? 'vehicle_id' : 'NULL';
   const crossProjectRequestId = existingColumns.has('cross_project_request_id') ? 'cross_project_request_id' : 'NULL';
@@ -283,6 +285,7 @@ function migratePlannerTransportMinutePrecision(db) {
       work_mode TEXT NOT NULL DEFAULT 'online' CHECK(work_mode IN ('online','offline')),
       transport_mode TEXT NOT NULL DEFAULT 'none' CHECK(transport_mode IN ('none','transport_work','transport_only')),
       duration_hours REAL NOT NULL DEFAULT 0 CHECK(duration_hours >= 0),
+      work_period TEXT NOT NULL DEFAULT '',
       allocated_hours REAL CHECK(allocated_hours IS NULL OR allocated_hours >= 0),
       count_in_manpower INTEGER NOT NULL DEFAULT 1 CHECK(count_in_manpower IN (0,1)),
       vehicle_id INTEGER REFERENCES planner_vehicles(id) ON DELETE SET NULL,
@@ -292,12 +295,12 @@ function migratePlannerTransportMinutePrecision(db) {
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
       updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     ) STRICT;
-    INSERT INTO planner_entries_v55(id,project_id,user_id,plan_date,shift,controller_group_id,work_mode,transport_mode,duration_hours,allocated_hours,count_in_manpower,vehicle_id,cross_project_request_id,note,created_by,created_at,updated_at)
+    INSERT INTO planner_entries_v55(id,project_id,user_id,plan_date,shift,controller_group_id,work_mode,transport_mode,duration_hours,work_period,allocated_hours,count_in_manpower,vehicle_id,cross_project_request_id,note,created_by,created_at,updated_at)
       SELECT id,project_id,user_id,plan_date,
         CASE WHEN transport_mode='transport_only' THEN 'Dzień' ELSE shift END,
         CASE WHEN transport_mode='transport_only' THEN NULL ELSE controller_group_id END,
         work_mode,transport_mode,
-        CASE WHEN transport_mode='transport_only' THEN CASE WHEN duration_hours>0 THEN MAX(1,ROUND(duration_hours*60))/60.0 ELSE 8 END ELSE 0 END,${allocatedHours},${countInManpower},${vehicleId},${crossProjectRequestId},
+        CASE WHEN transport_mode='transport_only' THEN CASE WHEN duration_hours>0 THEN MAX(1,ROUND(duration_hours*60))/60.0 ELSE 8 END ELSE 0 END,${workPeriod},${allocatedHours},${countInManpower},${vehicleId},${crossProjectRequestId},
         note,created_by,created_at,updated_at
       FROM planner_entries;
     DROP TABLE planner_entries;

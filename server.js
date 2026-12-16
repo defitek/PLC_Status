@@ -1,3 +1,4 @@
+import { SHIFT_SETTING_KEYS, NIGHT_SETTING_KEYS } from './public/modules/planner-time.js';
 import { createServer } from 'node:http';
 import { createReadStream, existsSync, statSync } from 'node:fs';
 import { dirname, extname, join, resolve, sep } from 'node:path';
@@ -26,7 +27,7 @@ const sessionTtlSeconds = 12 * 60 * 60;
 const maxJsonBytes = 5_000_000;
 const loginWindowMs = 15 * 60 * 1000;
 const loginFailureLimit = 8;
-const managerSettingKeys = new Set(['planner_online_hours', 'planner_offline_hours', 'planner_base_hours', 'planner_weekday_multiplier', 'planner_saturday_multiplier', 'planner_sunday_holiday_multiplier', 'planner_time_off_debit']);
+const managerSettingKeys = new Set([...SHIFT_SETTING_KEYS,...NIGHT_SETTING_KEYS,'planner_online_hours', 'planner_offline_hours', 'planner_base_hours', 'planner_weekday_multiplier', 'planner_saturday_multiplier', 'planner_sunday_holiday_multiplier', 'planner_time_off_debit']);
 const dummySalt = randomBytes(16).toString('hex');
 const dummyPasswordHash = `${dummySalt}:${scryptSync(randomBytes(32), dummySalt, 64).toString('hex')}`;
 const mfaChallengeTtlSeconds = 5 * 60;
@@ -717,6 +718,7 @@ async function handleProjectApi(request, response, url, user) {
     if (['controllers', 'controller_groups', 'users', 'export_templates'].includes(input.kind)) requireRole(user, 'project_admin'); else requireRole(user, 'moderator');
     repository.reorder(input.kind, input.ids); return json(response, 200, { ok: true });
   }
+  if(method==='PATCH'&&path==='/api/planner/work-time-settings'){ requireRole(user,'moderator');const input=await readJson(request);return json(response,200,repository.savePlannerTimeSettings(input.settings)); }
   if (method === 'PATCH' && path.startsWith('/api/settings/')) {
     const key = decodeURIComponent(path.slice('/api/settings/'.length));
     requireRole(user, managerSettingKeys.has(key) ? 'moderator' : 'project_admin');

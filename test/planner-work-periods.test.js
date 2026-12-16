@@ -1,0 +1,85 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { openDatabase } from '../database.js';
+import { shiftDefaults,periodHours,periodMinutes,calculatePeriodOvertime } from '../public/modules/planner-time.js';
+
+test('clock periods handle midnight, minute precision and breaks at the lowest multiplier',()=>{
+  const day=shiftDefaults({},'Dzień'),night=shiftDefaults({},'Noc');
+  assert.equal(periodHours(day),10.5);assert.equal(periodHours(night),10.5);
+  assert.deepEqual(calculatePeriodOvertime([day]).overtime_raw,2.5);
+  assert.equal(calculatePeriodOvertime([day]).overtime_weighted,3.75);
+  const rules={start:'22:00',end:'06:00',multiplier:2,combine:0,all_hours:0};
+  const report=calculatePeriodOvertime([night],{night:rules});
+  assert.equal(report.actual_hours,10.5);assert.equal(report.night_hours,6);
+  assert.equal(report.overtime_raw,2.5);assert.equal(report.overtime_weighted,5);
+  assert.equal(periodMinutes(night,{night:rules})[0],17*60+30,'break is deducted from the lower-rate daytime part');
+  assert.equal(calculatePeriodOvertime([night],{weekend:true,day_multiplier:1.5,night:rules}).overtime_weighted,18.75);
+  assert.equal(calculatePeriodOvertime([night],{night:{...rules,all_hours:1}}).overtime_weighted,8.5);
+  assert.equal(calculatePeriodOvertime([night],{weekend:true,day_multiplier:2,night:rules}).overtime_weighted,21,'Sunday and night use the higher rate, without compounding');
+  assert.equal(calculatePeriodOvertime([{start:'23:00',end:'10:00',break_minutes:30}],{night:{...rules,multiplier:1.5}}).night_hours,7,'a weekday break is deducted from hours outside the night premium even when overtime rates match');
+  assert.equal(periodHours({start:'23:55',end:'00:12',break_minutes:2}),.25);
+  assert.throws(()=>periodHours({start:'06:00',end:'06:00',break_minutes:0}));
+  assert.throws(()=>periodHours({start:'06:00',end:'07:00',break_minutes:60}));
+});
+
+test('work periods survive production, copying, undo, RAW publication, snapshots and project settings',()=>{
+  const dir=mkdtempSync(join(tmpdir(),'plc-period-'));process.env.APP_USER='admin';process.env.APP_PASSWORD='test-password';
+  let repo=openDatabase(join(dir,'db.sqlite'));
+  try {
+    const admin=repo.me(repo.authenticate('admin').id);
+    const worker=repo.saveUser(null,{username:'period-worker',display_name:'Period Worker',password:'test-password',project_role:'user',planner_enabled:1});
+    const date='2034-01-09';
+    repo.savePlannerTimeSettings({planner_day_start:'07:00',planner_day_end:'18:00',planner_day_break_minutes:30,planner_night_start:'18:00',planner_night_end:'05:00',planner_night_break_minutes:30});
+    repo.savePlannerTimeSettings({planner_night_bonus_start:'22:00',planner_night_bonus_end:'06:00',planner_night_bonus_multiplier:2,planner_night_bonus_all_hours:0});
+    const entry={activity_type:'work',allow_without_area:1,work_mode:'online',shift:'Noc',work_period:shiftDefaults({},'Noc')};
+    const save=(value,d=date)=>repo.savePlannerDay({user_id:worker.id,plan_date:d,entries:[value]},admin);
+    save(entry);
+    const read=(d=date)=>repo.planner(d,d,admin);
+    const detail=()=>read().time_details.details.find(row=>row.user_id===worker.id);
+    assert.equal(detail().actual_hours,10.5);assert.equal(detail().overtime_weighted,5);
+    const snapshot=repo.createPlannerSnapshot({year:2034,quarter:1,name:'Period snapshot'},admin);
+    save(entry,'2034-01-15');
+    const sunday=read('2034-01-15').time_details.details.find(row=>row.user_id===worker.id);assert.equal(sunday.overtime_raw,10.5);assert.equal(sunday.overtime_weighted,21);
+    assert.throws(()=>repo.saveSetting('planner_night_bonus_start','06:00'));
+    assert.throws(()=>repo.savePlannerTimeSettings({planner_day_start:'09:00',planner_night_bonus_multiplier:99}));
+    assert.equal(repo.planner(date,date,admin).assignment_projects.find(p=>p.id===admin.current_project.id).work_settings.planner_day_start,'07:00','invalid grouped settings are rolled back');
+    const legacy={activity_type:'work',allow_without_area:1,work_mode:'online',shift:'Dzień',allocated_hours:8};
+    save(legacy,'2034-01-12');const legacyChange=save({...legacy,allocated_hours:9},'2034-01-12');
+    const sql=new DatabaseSync(join(dir,'db.sqlite'));try {const history=sql.prepare('SELECT before_json,after_json FROM planner_day_history WHERE id=?').get(legacyChange.undo_history_id);const old=json=>{const state=JSON.parse(json);state.entries.forEach(e=>delete e.work_period);return JSON.stringify(state);};sql.prepare('UPDATE planner_day_history SET before_json=?,after_json=? WHERE id=?').run(old(history.before_json),old(history.after_json),legacyChange.undo_history_id);}finally{sql.close();}
+    repo.restorePlannerDayChange(legacyChange.undo_history_id,admin);
+    assert.equal(read('2034-01-12').time_details.details.find(r=>r.user_id===worker.id).actual_hours,8,'undo remains compatible with history predating clock periods');
+    const stored=read().entries.find(e=>e.user_id===worker.id);
+    assert.deepEqual(JSON.parse(stored.work_period),entry.work_period);
+    repo.savePlannerTimeSettings({planner_night_start:'19:00'});
+    assert.equal(detail().actual_hours,10.5,'defaults do not rewrite existing entries');
+    save({...entry,work_period:{start:'17:00',end:'03:00',break_minutes:30}},'2034-01-10');
+    const changed=save({...entry,work_period:{start:'17:00',end:'02:00',break_minutes:30}});
+    repo.restorePlannerDayChange(changed.undo_history_id,admin);
+    assert.equal(detail().actual_hours,10.5);
+    const raw=repo.createPlannerRawPlan({name:'Periods',from_date:date,to_date:date},admin);
+    repo.savePlannerRawDay(raw.id,{user_id:worker.id,plan_date:date,entries:[{...entry,work_period:{start:'17:00',end:'03:00',break_minutes:30}}]},admin);
+    assert.equal(repo.plannerRawData(raw.id,date,date,admin).time_details.details.find(r=>r.user_id===worker.id).actual_hours,9.5);
+    assert.equal(detail().actual_hours,10.5);
+    repo.publishPlannerRawPlan(raw.id,{notify_users:0},admin);
+    assert.equal(detail().actual_hours,9.5);
+    repo.restorePlannerSnapshot(snapshot.id,{from:date,to:date},admin);
+    assert.equal(detail().actual_hours,10.5);
+    const other=repo.saveProject(null,{code:'CLOCK',name:'Clock project',active:1});
+    repo.withProject(other.id,()=>{repo.saveUser(worker.id,{project_active:1,project_role:'user',planner_enabled:1});repo.savePlannerTimeSettings({planner_day_start:'08:00',planner_day_end:'19:00'});});
+    const projects=read().assignment_projects;assert.equal(projects.find(p=>p.id===other.id).work_settings.planner_day_start,'08:00');assert.equal(projects.find(p=>p.id===admin.current_project.id).work_settings.planner_day_start,'07:00');
+    repo.createPlannerCrossProjectRequests({target_project_id:other.id,items:[{user_id:worker.id,plan_date:'2034-01-11',entries:[entry],replace_all:1}]},admin);
+    assert.equal(read('2034-01-11').cross_project_entries.find(e=>e.user_id===worker.id).work_period,JSON.stringify(entry.work_period));
+    const backup=repo.projectBackup();
+    save({...entry,work_period:{start:'17:00',end:'02:00',break_minutes:30}});
+    repo.restoreProjectBackup(backup);assert.equal(detail().actual_hours,10.5);
+    const invalidBackup=structuredClone(backup);invalidBackup.tables.planner_entries.find(row=>row.work_period).work_period='invalid';
+    assert.throws(()=>repo.restoreProjectBackup(invalidBackup));assert.equal(detail().actual_hours,10.5,'an invalid backup rolls back without changing existing periods');
+    assert.throws(()=>save({...entry,work_period:{start:'17:00',end:'04:00',break_minutes:700}}));
+    repo.close();repo=openDatabase(join(dir,'db.sqlite'));
+    assert.equal(detail().actual_hours,10.5);
+  }finally{repo.close();rmSync(dir,{recursive:true,force:true});}
+});

@@ -178,10 +178,13 @@ test('API protects manager data, project directory and account sessions', async 
     assert.equal(response.status, 403, privatePath);
   }
   assert.equal((await request(baseUrl, '/api/security/events', { cookie: workerLogin.cookie })).status, 403);
+  assert.equal((await request(baseUrl, '/api/planner/work-time-settings', { cookie: workerLogin.cookie,method:'PATCH',body:{settings:{planner_night_bonus_multiplier:2}} })).status,403);
 
   const managerLogin = await login(baseUrl, 'security-manager', 'manager-password');
   assert.equal(managerLogin.response.status, 200);
   await selectProject(baseUrl, managerLogin.cookie, projectId);
+  assert.equal((await request(baseUrl,'/api/planner/work-time-settings',{cookie:managerLogin.cookie,method:'PATCH',body:{settings:{planner_day_start:'06:00',planner_day_end:'17:00',planner_day_break_minutes:30,planner_night_bonus_multiplier:2}}})).status,200);
+  assert.equal((await request(baseUrl,'/api/planner/work-time-settings',{cookie:managerLogin.cookie,method:'PATCH',body:{settings:{planner_day_start:'17:00',planner_day_end:'17:00'}}})).status,400);
   assert.equal((await request(baseUrl, '/api/project-users', { cookie: managerLogin.cookie, method: 'PUT', body: { changes: [] } })).status, 403);
   const operationsResponse = await request(baseUrl, '/api/operations?tab=dependencies', { cookie: managerLogin.cookie });
   assert.equal(operationsResponse.status, 200);

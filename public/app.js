@@ -1,3 +1,5 @@
+import { parseWorkPeriod, periodHours, periodForLegacy, shiftDefaults, nightRules, calculatePeriodOvertime, clockMinutes } from './modules/planner-time.js?v=1.0.0';
+import { shiftSettingsHtml, nightSettingsHtml, bindTimeSettings } from './modules/planner-time-settings.js?v=1.0.0';
 import { cachedProjectRequest } from './modules/project-data-cache.js?v=1.0.0';
 import { matchesStatusStates, fitStatusPivotTable, statusPivotTableHtml } from './modules/status-pivot.js?v=2.3.0';
 import { createStatusStateSetUI } from './modules/status-state-sets.js?v=1.0.0';
@@ -221,7 +223,7 @@ function invalidateCacheForMutation(path) {
   if (pathname === '/api/status-defaults/preview') return;
   if (pathname === '/api/status-defaults/apply') invalidateDataCache('config');
   invalidateDataCache('notifications', 'navigationCounts', 'meetingSummaries');
-  if (/^\/api\/(?:settings|options|categories|subcategories|task-categories|task-subcategories|function-groups|status-boards|status-state-sets|status-groups|status-subgroups|status-columns|status-workflow-states|status-layout|completion-requirements|announcement-labels|export-templates)(?:\/|$)/.test(pathname) || /^\/api\/planner\/(?:holidays|vehicles)(?:\/|$)/.test(pathname)) invalidateDataCache('config');
+  if (/^\/api\/(?:settings|options|categories|subcategories|task-categories|task-subcategories|function-groups|status-boards|status-state-sets|status-groups|status-subgroups|status-columns|status-workflow-states|status-layout|completion-requirements|announcement-labels|export-templates)(?:\/|$)/.test(pathname) || /^\/api\/planner\/(?:holidays|vehicles|work-time-settings)(?:\/|$)/.test(pathname)) invalidateDataCache('config');
   if (/^\/api\/(?:controllers|controller-groups)(?:\/|$)/.test(pathname)) invalidateDataCache('controllers', 'controllerGroups', 'config');
   if (/^\/api\/(?:users|projects|project-memberships|project-users)(?:\/|$)/.test(pathname)) invalidateDataCache('users');
   if (/^\/api\/saved-views(?:\/|$)/.test(pathname)) invalidateDataCache('savedViews');
@@ -2340,9 +2342,9 @@ function plannerGroupedChanges(changes){
 
 function plannerChangeValue(value){
   if(value===null||value===undefined||value==='')return '—';
-  if(typeof value!=='object')return String(value);
+  if(typeof value!=='object'){if(typeof value==='string'&&value.startsWith('{"start"')){try{const p=parseWorkPeriod(value);return `${p.start}–${p.end}, przerwa ${p.break_minutes} min`;}catch{}}return String(value);}
   if(Array.isArray(value))return value.map(plannerChangeValue).join(' · ');
-  const labels={work_mode:'Tryb',shift:'Zmiana',note:'Komentarz',duration_hours:'Czas transportu (h)',allocated_hours:'Godziny',activity_order:'Kolejność aktywności',absence_type:'Nieobecność',project_code:'Projekt',area_name:'Obszar',area:'Obszar',vehicle:'Auto',count_in_manpower:'Manpower',actual_hours_adjustment:'Korekta godzin pracy',overtime_raw_adjustment:'Korekta nadgodzin',overtime_weighted_adjustment:'Korekta nadgodzin z mnożnikiem',work_start_time:'Praca od',work_end_time:'Praca do',overtime_raw_balance_override:'Saldo nadgodzin',overtime_weighted_balance_override:'Saldo z mnożnikiem'};
+  const labels={work_mode:'Tryb',shift:'Zmiana',note:'Komentarz',duration_hours:'Czas transportu (h)',work_period:'Czas pracy i przerwa',allocated_hours:'Godziny',activity_order:'Kolejność aktywności',absence_type:'Nieobecność',project_code:'Projekt',area_name:'Obszar',area:'Obszar',vehicle:'Auto',count_in_manpower:'Manpower',actual_hours_adjustment:'Korekta godzin pracy',overtime_raw_adjustment:'Korekta nadgodzin',overtime_weighted_adjustment:'Korekta nadgodzin z mnożnikiem',work_start_time:'Praca od',work_end_time:'Praca do',overtime_raw_balance_override:'Saldo nadgodzin',overtime_weighted_balance_override:'Saldo z mnożnikiem'};
   return Object.entries(value).filter(([key,item])=>labels[key]&&!['duration_hours','allocated_hours','count_in_manpower'].includes(key)&&!(key==='vehicle'&&value.activity_type==='work')&&item!==null&&item!==undefined&&item!=='').map(([key,item])=>`${labels[key]}: ${key==='activity_order'?Number(item)+1:item==='online'?'Online':item==='offline'?'Offline':item==='vacation'?'Urlop':item==='time_off'?'Wolne':plannerChangeValue(item)}`).join(' · ')||'Zmiana wpisu planu';
 }
 
@@ -2458,7 +2460,7 @@ async function openPlannerDayHistory(userId,planDate){
     || `Pracownik #${userId}`;
   try{
     const rows=await api(`/api/planner/history?user_id=${userId}&plan_date=${planDate}`);
-    const detail=value=>{if(value===null||value===undefined||value==='')return '—';if(typeof value==='string')return value;const parts=[];if(value.note)parts.push(`komentarz: ${value.note}`);if(value.absence_type)parts.push(value.absence_type==='vacation'?'urlop':'wolne');if(value.vehicle)parts.push(`auto: ${value.vehicle}`);return parts.join(', ')||JSON.stringify(value);};
+    const detail=value=>{if(value?.work_period){const p=parseWorkPeriod(value.work_period);return `${p.start}–${p.end}, przerwa ${p.break_minutes} min${value.note?` · ${value.note}`:''}`;}if(value===null||value===undefined||value==='')return '—';if(typeof value==='string')return value;const parts=[];if(value.note)parts.push(`komentarz: ${value.note}`);if(value.absence_type)parts.push(value.absence_type==='vacation'?'urlop':'wolne');if(value.vehicle)parts.push(`auto: ${value.vehicle}`);return parts.join(', ')||JSON.stringify(value);};
     const changeLine=change=>change.type==='added'?`+ ${change.label}${detail(change.to)!=='—'?` · ${detail(change.to)}`:''}`:change.type==='removed'?`− ${change.label}${detail(change.from)!=='—'?` · ${detail(change.from)}`:''}`:`• ${change.label}: ${detail(change.from)} → ${detail(change.to)}`;
     await uiForm({title:`Historia dnia · ${employeeName} · ${displayDate(planDate)}`,description:`${rows.length} zapisanych wersji planu.`,submitLabel:'Zamknij',fields:[{name:'history',label:'Zmiany',type:'textarea',rows:Math.min(18,Math.max(5,rows.length*3)),value:rows.map(row=>`${displayDateTime(row.created_at)} · ${row.changed_by_name||'System'} · ${row.action==='create'?'utworzenie':row.action==='delete'?'usunięcie':'zmiana'}\n${row.changes.map(changeLine).join('\n')}`).join('\n\n'),full:true}]});
   }catch(error){toast(error.message,true);}
@@ -2934,16 +2936,16 @@ function formatPlannerTransportDuration(value) {
 function plannerEntryPayload(entry, fallbackOrder = 0) {
   const activity = entry.activity_type || (entry.transport_mode === 'transport_only' ? 'transport' : 'work');
   const durationMinutes = activity === 'transport' ? plannerTransportMinutes(entry.duration_hours) || plannerDefaultTransportMinutes() : 0;
-  return { activity_order: Number(entry.activity_order ?? fallbackOrder), controller_group_id: activity === 'work' ? Number(entry.controller_group_id) || null : null, activity_type: activity, work_mode: activity === 'work' ? (entry.work_mode || 'online') : 'offline', shift: activity === 'work' ? entry.shift || 'Dzień' : 'Dzień', transport_mode: activity === 'transport' ? 'transport_only' : 'none', duration_hours: activity === 'transport' ? durationMinutes / 60 : 0, allocated_hours: activity === 'work' && entry.allocated_hours !== '' && entry.allocated_hours !== null && entry.allocated_hours !== undefined ? Number(entry.allocated_hours) : null, count_in_manpower: activity === 'work' && Number(entry.count_in_manpower) === 0 ? 0 : 1, vehicle_id: activity === 'transport' ? Number(entry.vehicle_id) || null : null, allow_without_area: activity === 'work' && !entry.controller_group_id ? 1 : 0, note: entry.note || '' };
+  return { activity_order: Number(entry.activity_order ?? fallbackOrder), controller_group_id: activity === 'work' ? Number(entry.controller_group_id) || null : null, activity_type: activity, work_mode: activity === 'work' ? (entry.work_mode || 'online') : 'offline', shift: activity === 'work' ? entry.shift || 'Dzień' : 'Dzień', transport_mode: activity === 'transport' ? 'transport_only' : 'none', duration_hours: activity === 'transport' ? durationMinutes / 60 : 0, work_period:activity==='work'?(entry.work_period||''):'', allocated_hours: activity === 'work' && entry.allocated_hours !== '' && entry.allocated_hours !== null && entry.allocated_hours !== undefined ? Number(entry.allocated_hours) : null, count_in_manpower: activity === 'work' && Number(entry.count_in_manpower) === 0 ? 0 : 1, vehicle_id: activity === 'transport' ? Number(entry.vehicle_id) || null : null, allow_without_area: activity === 'work' && !entry.controller_group_id ? 1 : 0, note: entry.note || '' };
 }
 
 function uniquePlannerEntries(entries) {
   const seen = new Set();
-  return (entries || []).map(plannerEntryPayload).filter(entry => { const key = `${entry.activity_type}:${entry.controller_group_id || 0}:${entry.work_mode}:${entry.shift}:${entry.duration_hours}:${entry.allocated_hours ?? ''}:${entry.count_in_manpower}:${entry.vehicle_id || 0}:${entry.note}`; if (seen.has(key)) return false; seen.add(key); return true; });
+  return (entries || []).map(plannerEntryPayload).filter(entry => { const key = `${entry.activity_type}:${entry.controller_group_id || 0}:${entry.work_mode}:${entry.shift}:${entry.duration_hours}:${entry.allocated_hours ?? ''}:${entry.work_period||''}:${entry.count_in_manpower}:${entry.vehicle_id || 0}:${entry.note}`; if (seen.has(key)) return false; seen.add(key); return true; });
 }
 
 function plannerWorkSignature(entries) {
-  return JSON.stringify(uniquePlannerEntries(entries).filter(entry => entry.activity_type === 'work').map(entry => ({ controller_group_id: entry.controller_group_id || null, work_mode: entry.work_mode, shift: entry.shift, count_in_manpower: entry.count_in_manpower, allocated_hours: entry.allocated_hours ?? null, activity_order: Number(entry.activity_order || 0), note: entry.note || '' })).sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right))));
+  return JSON.stringify(uniquePlannerEntries(entries).filter(entry => entry.activity_type === 'work').map(entry => ({ controller_group_id: entry.controller_group_id || null, work_mode: entry.work_mode, shift: entry.shift, count_in_manpower: entry.count_in_manpower, work_period:entry.work_period||'', allocated_hours: entry.allocated_hours ?? null, activity_order: Number(entry.activity_order || 0), note: entry.note || '' })).sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right))));
 }
 
 async function saveForeignPlannerDay(projectId, userId, date, entries, originalEntries = plannerProjectDayEntries(projectId, userId, date)) {
@@ -3593,7 +3595,7 @@ function plannerEditorEntries(entries) {
     const activity = entry.activity_type || (entry.transport_mode === 'transport_only' ? 'transport' : 'work');
     if (activity === 'transport') { grouped.push({ ...entry, activity_type: 'transport' }); return; }
     const scopeKind = entry.controller_group_id ? 'areas' : 'none';
-    const key = [Number(entry.project_id || state.me.current_project?.id), scopeKind, entry.work_mode || 'online', entry.shift || 'Dzień', Number(entry.count_in_manpower) === 0 ? 0 : 1, entry.allocated_hours ?? ''].join('\u001f');
+    const key = [Number(entry.project_id || state.me.current_project?.id), scopeKind, entry.work_mode || 'online', entry.shift || 'Dzień', Number(entry.count_in_manpower) === 0 ? 0 : 1, entry.allocated_hours ?? '',entry.work_period||''].join('\u001f');
     if (!workGroups.has(key)) {
       const draft = { ...entry, activity_type: 'work', controller_group_ids: [], area_notes: {} };
       workGroups.set(key, draft); grouped.push(draft);
@@ -3612,33 +3614,44 @@ function plannerProjectPicker(projectId, userId) {
   return `<select data-plan-project aria-label="Projekt">${selectOptions(projects.map(project=>({value:project.id,label:`${project.planner_short_code||project.code} · ${project.name||project.code}`})),projectId,null)}</select>`;
 }
 
-function plannerAllocationParts(value) {
-  const minutes=Math.max(0,Math.round(Number(value||0)*60));
-  return { hours:Math.floor(minutes/60),minutes:minutes%60 };
-}
 
-function plannerAllocationFields(value, automatic = false) {
-  const parts=plannerAllocationParts(value);
-  return `<input data-plan-allocated-hours type="number" min="0" max="24" step="1" value="${parts.hours}" aria-label="Godziny projektu"><input data-plan-allocated-minutes type="number" min="0" max="59" step="1" value="${parts.minutes}" aria-label="Minuty projektu">`;
+function plannerRowPeriod(row) {
+  return parseWorkPeriod({start:row.querySelector('[data-plan-start]').value,end:row.querySelector('[data-plan-end]').value,break_minutes:Number(row.querySelector('[data-plan-break]').value)});
 }
-
-function plannerWorkTargetMinutes() {
-  const firstMode=$('#planner-entry-list [data-plan-activity="work"] [data-plan-mode]')?.value||'offline';
-  return Math.round(Number(state.planner?.default_work_hours?.[firstMode] ?? (firstMode==='online'?10.5:8))*60);
+function plannerAllocationMinutes(row) { return Math.round(periodHours(plannerRowPeriod(row))*60); }
+function rebalancePlannerAutoAllocations() { updatePlannerTimePreview(); }
+function plannerTimeFields(period) {
+  return `<label class="planner-clock-field"><span>Od</span><input type="time" data-plan-start value="${period.start}" required aria-label="Praca od"></label><label class="planner-clock-field"><span>Do</span><input type="time" data-plan-end value="${period.end}" required aria-label="Praca do"></label><label class="planner-clock-field"><span>Przerwa (min)</span><input type="number" data-plan-break min="0" max="1439" step="1" value="${period.break_minutes}" required aria-label="Przerwa w minutach"></label>`;
 }
-
-function plannerAllocationMinutes(row) {
-  return Number(row.querySelector('[data-plan-allocated-hours]')?.value||0)*60+Number(row.querySelector('[data-plan-allocated-minutes]')?.value||0);
+function applyPlannerShiftDefaults(row) {
+  const project=plannerProjectConfig(Number(row.querySelector('[data-plan-project]').value));
+  const period=shiftDefaults(project?.work_settings||state.config.settings,row.querySelector('[data-plan-shift]').value);
+  row.querySelector('[data-plan-start]').value=period.start;row.querySelector('[data-plan-end]').value=period.end;row.querySelector('[data-plan-break]').value=period.break_minutes;updatePlannerTimePreview();
 }
-
-function rebalancePlannerAutoAllocations() {
-  const rows=$$('#planner-entry-list [data-plan-activity="work"]');
-  const automatic=rows.filter(row=>row.dataset.allocationAuto==='1');
-  if(!automatic.length)return;
-  const explicit=rows.filter(row=>row.dataset.allocationAuto!=='1').reduce((sum,row)=>sum+plannerAllocationMinutes(row),0);
-  const remaining=Math.max(0,plannerWorkTargetMinutes()-explicit);
-  let assigned=0;
-  automatic.forEach((row,index)=>{const minutes=index===automatic.length-1?remaining-assigned:Math.floor(remaining/automatic.length);assigned+=minutes;const parts=plannerAllocationParts(minutes/60);row.querySelector('[data-plan-allocated-hours]').value=String(parts.hours);row.querySelector('[data-plan-allocated-minutes]').value=String(parts.minutes);});
+function updatePlannerTimePreview() {
+  if(!state.plannerCell)return;
+  const format=value=>`${value>=0?'+':''}${Number(value.toFixed(2)).toLocaleString('pl-PL')} h`;
+  try {
+    const settings=state.config.settings,kind=$('#planner-day-kind').value,date=state.plannerCell.date;
+    const weekday=new Date(`${date}T12:00:00Z`).getUTCDay();const holiday=(state.planner.holidays||[]).some(h=>h.holiday_date===date);const weekend=weekday===0||weekday===6||holiday;
+    const rate=weekday===0||holiday?Number(settings.planner_sunday_holiday_multiplier??2):weekday===6?Number(settings.planner_saturday_multiplier??1.5):Number(settings.planner_weekday_multiplier??1.5);
+    const periods=kind==='work'?[...new Map($$('#planner-entry-list [data-plan-activity="work"]').map(row=>[row.querySelector('[data-plan-project]').value,plannerRowPeriod(row)])).values()]:[];
+    const result=calculatePeriodOvertime(periods,{base_hours:Number(settings.planner_base_hours??8),weekend,day_multiplier:rate,night:nightRules(settings)});
+    const old=state.plannerCell.timeDetail||{};
+    if(kind==='work'&&periods.length&&Number(old.actual_hours_adjustment||0)){result.actual_hours=Math.max(0,result.actual_hours+Number(old.actual_hours_adjustment));result.overtime_raw=weekend?result.actual_hours:Math.max(0,result.actual_hours-Number(settings.planner_base_hours??8));result.overtime_weighted=result.overtime_raw*rate;}
+    if(!weekend&&(kind==='time_off'||(kind==='work'&&!periods.length&&!$('#planner-entry-list [data-plan-activity="transport"]'))))result.overtime_raw=result.overtime_weighted=-Number(settings.planner_time_off_debit??8);
+    result.overtime_raw+=Number(old.overtime_raw_adjustment||0);result.overtime_weighted+=Number(old.overtime_weighted_adjustment||0);
+    for(const [id,value] of [['#planner-raw-day',result.overtime_raw],['#planner-weighted-day',result.overtime_weighted]]){ $(id).classList.toggle('positive',value>0);$(id).classList.toggle('negative',value<0); }
+    $('#planner-raw-day').textContent=`W tym dniu: ${format(result.overtime_raw)}`;
+    $('#planner-weighted-day').textContent=`W tym dniu: ${format(result.overtime_weighted)}`;
+    const balance=(key)=>Number(old[`${key}_cumulative`]||0)-Number(old[key]||0)+result[key];
+    $('#planner-raw-balance').placeholder=`Saldo: ${Number(balance('overtime_raw').toFixed(2)).toLocaleString('pl-PL')} h`;
+    $('#planner-weighted-balance').placeholder=`Saldo: ${Number(balance('overtime_weighted').toFixed(2)).toLocaleString('pl-PL')} h`;
+    const ordered=periods.map(p=>{const start=clockMinutes(p.start);return {start,end:clockMinutes(p.end)+(clockMinutes(p.end)<=start?1440:0)};}).sort((a,b)=>a.start-b.start);
+    const overlap=ordered.some((p,i)=>i>0&&p.start<ordered[i-1].end);
+    $('#planner-work-total').classList.toggle('time-overlap',overlap);
+    $('#planner-work-total').textContent=`${overlap?'Uwaga: przedziały projektów nakładają się. ':''}${Number(old.actual_hours_adjustment||0)?`Korekta historyczna: ${format(Number(old.actual_hours_adjustment))}. `:''}Praca: ${Number(result.actual_hours.toFixed(2)).toLocaleString('pl-PL')} h · w porze nocnej: ${Number(result.night_hours.toFixed(2)).toLocaleString('pl-PL')} h`;
+  }catch(error){$('#planner-raw-day').textContent=$('#planner-weighted-day').textContent='Uzupełnij poprawny przedział pracy';$('#planner-work-total').textContent=error.message;}
 }
 
 function appendPlannerEntry(activity='work') {
@@ -3673,8 +3686,8 @@ function plannerEntryRow(entry = {}) {
   const selectedAreas = Array.isArray(entry.controller_group_ids) ? entry.controller_group_ids : entry.controller_group_id ? [entry.controller_group_id] : [];
   const areaNotes = escapeHtml(JSON.stringify(entry.area_notes || {}));
   if(transport)return `<div class="planner-entry-row transport-entry" data-plan-activity="transport" data-plan-entry-id="${entry.id||''}"><select data-plan-vehicle aria-label="Auto lub transport">${selectOptions(plannerVehicleOptions(projectId),entry.vehicle_id||'',null)}</select><span class="planner-entry-mode">${plannerTransportDurationFields(entry.duration_hours)}</span><input data-plan-note value="${escapeHtml(entry.note||'')}" placeholder="Komentarz transportu" aria-label="Komentarz">${plannerEntryActions('transport')}</div>`;
-  const automatic=entry.allocated_hours===null||entry.allocated_hours===undefined;
-  return `<div class="planner-entry-row work-entry" data-plan-activity="work" data-plan-entry-id="${entry.id||''}" data-project-id="${projectId}" data-allocation-auto="${automatic?'1':'0'}" data-area-notes="${areaNotes}">${plannerProjectPicker(projectId,state.plannerCell?.userId)}<div class="planner-area-picker">${plannerAreaPicker(selectedAreas,projectId)}</div><select data-plan-shift aria-label="Zmiana">${selectOptions(project?.shifts?.length?project.shifts:options('shift'),entry.shift||'Dzień',null)}</select><select data-plan-mode aria-label="Tryb pracy">${selectOptions([{value:'online',label:'Online'},{value:'offline',label:'Offline'}],entry.work_mode||'online',null)}</select>${plannerAllocationFields(entry.allocated_hours,automatic)}<label class="planner-manpower-toggle" title="Zaznaczenie pola oznacza, że pracownik będzie wliczany do manpoweru danego dnia"><input type="checkbox" data-plan-manpower aria-label="Uwzględnij w manpowerze" ${Number(entry.count_in_manpower)===0?'':'checked'}></label><input data-plan-note value="${escapeHtml(entry.note||'')}" placeholder="${selectedAreas.length?'Komentarz wspólny':'Komentarz'}" aria-label="Komentarz">${plannerEntryActions('work')}<div class="planner-area-comments" ${selectedAreas.length?'':'hidden'}></div></div>`;
+  const period=parseWorkPeriod(entry.work_period)||periodForLegacy(entry.allocated_hours,shiftDefaults(project?.work_settings||state.config.settings,entry.shift||'Dzień'));
+  return `<div class="planner-entry-row work-entry" data-plan-activity="work" data-plan-entry-id="${entry.id||''}" data-project-id="${projectId}"  data-area-notes="${areaNotes}">${plannerProjectPicker(projectId,state.plannerCell?.userId)}<div class="planner-area-picker">${plannerAreaPicker(selectedAreas,projectId)}</div><select data-plan-shift aria-label="Zmiana">${selectOptions(project?.shifts?.length?project.shifts:options('shift'),entry.shift||'Dzień',null)}</select><select data-plan-mode aria-label="Tryb pracy">${selectOptions([{value:'online',label:'Online'},{value:'offline',label:'Offline'}],entry.work_mode||'online',null)}</select>${plannerTimeFields(period)}<label class="planner-manpower-toggle" title="Zaznaczenie pola oznacza, że pracownik będzie wliczany do manpoweru danego dnia"><input type="checkbox" data-plan-manpower aria-label="Uwzględnij w manpowerze" ${Number(entry.count_in_manpower)===0?'':'checked'}></label><input data-plan-note value="${escapeHtml(entry.note||'')}" placeholder="${selectedAreas.length?'Komentarz wspólny':'Komentarz'}" aria-label="Komentarz">${plannerEntryActions('work')}<div class="planner-area-comments" ${selectedAreas.length?'':'hidden'}></div></div>`;
 }
 
 function syncPlannerAreaComments(row) {
@@ -3689,7 +3702,7 @@ function syncPlannerAreaComments(row) {
 
 function plannerTransportDurationFields(durationHours = null) {
   const duration = plannerTransportParts(durationHours || plannerDefaultTransportMinutes() / 60);
-  return `<span class="planner-transport-duration"><label><input data-plan-duration-hours type="number" min="0" step="1" value="${duration.hours}" required aria-label="Godziny transportu"></label><label><input data-plan-duration-minutes type="number" min="0" max="59" step="1" value="${duration.minutes}" required aria-label="Minuty transportu"></label></span>`;
+  return `<span class="planner-transport-duration"><label><span>Godz.</span><input data-plan-duration-hours type="number" min="0" step="1" value="${duration.hours}" required aria-label="Godziny transportu"></label><label><span>Min.</span><input data-plan-duration-minutes type="number" min="0" max="59" step="1" value="${duration.minutes}" required aria-label="Minuty transportu"></label></span>`;
 }
 
 function bindPlannerEntryRows() {
@@ -3701,9 +3714,10 @@ function bindPlannerEntryRows() {
   });
   updatePlannerEntryMoves();
   $$('.remove-plan-entry').forEach(button => button.onclick = () => {button.closest('.planner-entry-row').remove();rebalancePlannerAutoAllocations();updatePlannerEntryMoves();});
-  $$('[data-plan-project]').forEach(select=>select.onchange=()=>{const row=select.closest('.planner-entry-row');const projectId=Number(select.value);row.dataset.projectId=String(projectId);row.querySelector('.planner-area-picker').innerHTML=plannerAreaPicker([],projectId);const project=plannerProjectConfig(projectId);row.querySelector('[data-plan-shift]').innerHTML=selectOptions(project?.shifts?.length?project.shifts:options('shift'),'Dzień',null);row.dataset.areaNotes='{}';bindPlannerEntryRows();});
+  $$('[data-plan-project]').forEach(select=>select.onchange=()=>{const row=select.closest('.planner-entry-row');const projectId=Number(select.value);row.dataset.projectId=String(projectId);row.querySelector('.planner-area-picker').innerHTML=plannerAreaPicker([],projectId);const project=plannerProjectConfig(projectId);const selectedShift=row.querySelector('[data-plan-shift]').value;row.querySelector('[data-plan-shift]').innerHTML=selectOptions(project?.shifts?.length?project.shifts:options('shift'),selectedShift,null);row.dataset.areaNotes='{}';applyPlannerShiftDefaults(row);bindPlannerEntryRows();});
   $$('[data-plan-mode]').forEach(select=>select.onchange=()=>rebalancePlannerAutoAllocations());
-  $$('[data-plan-allocated-hours],[data-plan-allocated-minutes]').forEach(input=>input.oninput=()=>{input.closest('.planner-entry-row').dataset.allocationAuto='0';});
+  $$('[data-plan-start],[data-plan-end],[data-plan-break]').forEach(input=>input.oninput=updatePlannerTimePreview);
+  $$('[data-plan-shift]').forEach(select=>select.onchange=()=>applyPlannerShiftDefaults(select.closest('.planner-entry-row')));
   $$('.planner-area-multiselect').forEach(details => {
     const noneInput = details.querySelector('[data-plan-area-none]');
     noneInput.onchange = () => {
@@ -3733,7 +3747,7 @@ function openPlannerCell(userId, date, targetProjectId = Number(state.me.current
   const absence = (state.planner.absences || []).find(item => item.user_id === userId && item.absence_date === date);
   const timeDetail = (state.planner.time_details?.details || []).find(item => item.user_id === userId && item.date === date) || {};
   const availableProjects=plannerEligibleProjects(userId);
-  state.plannerCell = { userId, date, targetProjectId: Number(targetProjectId)||currentProjectId, foreignProject:false, originalEntries: entries.map(entry => ({ ...entry })) };
+  state.plannerCell = { timeDetail, userId, date, targetProjectId: Number(targetProjectId)||currentProjectId, foreignProject:false, originalEntries: entries.map(entry => ({ ...entry })) };
   $('#planner-dialog-title').textContent = `${user?.display_name || 'Pracownik'} · ${displayDate(date)}`;
   $('#planner-dialog-description').textContent = `Edytujesz cały dzień. Pracę możesz przypisać do ${availableProjects.length} ${availableProjects.length===1?'projektu':'projektów'}; zmiana w projekcie, którym nie zarządzasz, trafi do akceptacji jego managera.`;
   $('#planner-day-kind').value = absence?.absence_type || 'work';
@@ -3744,7 +3758,7 @@ function openPlannerCell(userId, date, targetProjectId = Number(state.me.current
   $('#planner-raw-balance').placeholder = `Aktualnie: ${Number(timeDetail.overtime_raw_cumulative || 0).toFixed(1)} h`;
   $('#planner-weighted-balance').placeholder = `Aktualnie: ${Number(timeDetail.overtime_weighted_cumulative || 0).toFixed(1)} h`;
   $('#planner-adjustment-note').value = timeDetail.adjustment_note || '';
-  const editorEntries=plannerEditorEntries(entries);
+  const editorEntries=plannerEditorEntries(entries).map(entry=>{if(entry.work_period||entry.transport_mode==='transport_only')return entry;const hours=timeDetail.project_hours?.find(row=>Number(row.project_id)===Number(entry.project_id))?.hours;return {...entry,allocated_hours:entry.allocated_hours??(hours==null?null:Math.max(0,hours-Number(timeDetail.actual_hours_adjustment||0)/(timeDetail.project_hours?.length||1)))};});
   $('#planner-entry-list').innerHTML = editorEntries.map(plannerEntryRow).join('');
   $('.planner-day-kind').hidden = false;
   $('.planner-adjustments').hidden = false;
@@ -3762,14 +3776,11 @@ function updatePlannerDayKind() {
   $('#planner-entry-add-transport').disabled = !work;
   $('#planner-absence-note').disabled = work;
   if(work)updatePlannerEntryMoves();
+  updatePlannerTimePreview();
 }
 
 function validatePlannerAllocatedHours() {
-  const workRows=$$('#planner-entry-list [data-plan-activity="work"]');
-  if(!workRows.length)return true;
-  const allocatedMinutes=workRows.reduce((sum,row)=>sum+plannerAllocationMinutes(row),0);
-  if(!Number.isFinite(allocatedMinutes)||allocatedMinutes<=0){toast('Podaj dodatni czas pracy w godzinach i minutach',true);return false;}
-  return true;
+  try {const rows=$$('#planner-entry-list [data-plan-activity="work"]');for(const row of rows)plannerRowPeriod(row);return true;}catch(error){toast(error.message,true);return false;}
 }
 
 async function savePlannerCell(event) {
@@ -3780,7 +3791,7 @@ async function savePlannerCell(event) {
     const activity = row.dataset.planActivity; const transport = activity === 'transport';
     const projectId=transport?Number(state.me.current_project?.id||0):Number(row.querySelector('[data-plan-project]').value);
     const allocatedHours=transport?null:plannerAllocationMinutes(row)/60;
-    const common = { activity_order: activityOrder, id: Number(row.dataset.planEntryId) || null, project_id:projectId, activity_type: activity, work_mode: transport ? 'offline' : row.querySelector('[data-plan-mode]').value, shift: transport ? 'Dzień' : row.querySelector('[data-plan-shift]').value, transport_mode: transport ? 'transport_only' : 'none', duration_hours: transport ? plannerTransportHoursFromParts(row.querySelector('[data-plan-duration-hours]').value, row.querySelector('[data-plan-duration-minutes]').value) : 0, allocated_hours:allocatedHours, count_in_manpower: !transport && row.querySelector('[data-plan-manpower]').checked ? 1 : 0, vehicle_id: transport ? Number(row.querySelector('[data-plan-vehicle]').value) || null : null, note: row.querySelector('[data-plan-note]').value };
+    const common = { activity_order: activityOrder, id: Number(row.dataset.planEntryId) || null, project_id:projectId, activity_type: activity, work_mode: transport ? 'offline' : row.querySelector('[data-plan-mode]').value, shift: transport ? 'Dzień' : row.querySelector('[data-plan-shift]').value, transport_mode: transport ? 'transport_only' : 'none', duration_hours: transport ? plannerTransportHoursFromParts(row.querySelector('[data-plan-duration-hours]').value, row.querySelector('[data-plan-duration-minutes]').value) : 0, work_period:transport?'':JSON.stringify(plannerRowPeriod(row)), allocated_hours:allocatedHours, count_in_manpower: !transport && row.querySelector('[data-plan-manpower]').checked ? 1 : 0, vehicle_id: transport ? Number(row.querySelector('[data-plan-vehicle]').value) || null : null, note: row.querySelector('[data-plan-note]').value };
     if (transport) return [{ ...common, controller_group_id: null }];
     const selectedAreaIds = [...row.querySelectorAll('[data-plan-area]:checked')].map(input => Number(input.value)).filter(Boolean);
     return (selectedAreaIds.length ? selectedAreaIds : [null]).map(controllerGroupId => ({ ...common, id: null, controller_group_id: controllerGroupId, allow_without_area: controllerGroupId ? 0 : 1, note: controllerGroupId ? (row.querySelector(`[data-plan-area-note="${controllerGroupId}"]`)?.value || common.note) : common.note }));
@@ -4462,7 +4473,7 @@ function renderPlannerHoursReport(report, from, to, recalculatedAt = '') {
   report ||= { users: [], details: [] };
   const s = state.config.settings || {};
   const detailRows = report.details.filter(item => item.label || item.overtime_balance || item.adjustment_note || item.travel_hours).map(item => `<tr><td>${displayDate(item.date)}</td><td>${escapeHtml(item.display_name)}</td><td>${escapeHtml(item.label || '—')}${item.is_holiday ? ' · święto' : ''}</td><td>${item.work_start_time && item.work_end_time ? `${escapeHtml(item.work_start_time)}–${escapeHtml(item.work_end_time)}` : 'automatycznie'}</td><td>${Number(item.actual_hours).toFixed(1)} h</td><td>${Number(item.travel_hours || 0).toFixed(1)} h</td><td>${Number(item.overtime_raw).toFixed(1)} / ${Number(item.overtime_weighted).toFixed(1)} h</td><td>${Number(item.overtime_raw_cumulative || 0).toFixed(1)} h${item.overtime_raw_balance_override !== null ? ' · korekta salda' : ''}</td><td>${Number(item.overtime_weighted_cumulative || 0).toFixed(1)} h${item.overtime_weighted_balance_override !== null ? ' · korekta salda' : ''}</td><td>${escapeHtml(item.adjustment_note || '—')}</td></tr>`).join('');
-  $('#planner-hours-content').innerHTML = `<section class="planner-hours-toolbar"><label><span>Od</span><input type="date" id="planner-hours-from" value="${escapeHtml(from)}"></label><label><span>Do</span><input type="date" id="planner-hours-to" value="${escapeHtml(to)}"></label><button type="button" class="primary" id="planner-hours-recalculate">Przelicz godziny</button><button type="button" class="secondary" id="planner-hours-charts-open">Wykresy i statystyki</button><small>${recalculatedAt ? `Przeliczono: ${escapeHtml(recalculatedAt)}` : `Aktualny zakres: ${displayDate(from)} – ${displayDate(to)}`}</small></section><section class="hours-rules"><b>Zasady kalkulacji</b><span>ON ${escapeHtml(s.planner_online_hours || '10.5')} h</span><span>OFF ${escapeHtml(s.planner_offline_hours || '8')} h</span><span>Dzień roboczy: ${escapeHtml(s.planner_weekday_multiplier || '1.5')}× ponad ${escapeHtml(s.planner_base_hours || '8')} h</span><span>Sobota: ${escapeHtml(s.planner_saturday_multiplier || '1.5')}× całość</span><span>Niedziela / święto: ${escapeHtml(s.planner_sunday_holiday_multiplier || '2')}× całość</span><span>Wolne lub pusty dzień roboczy: −${escapeHtml(s.planner_time_off_debit || '8')} h</span><span>Transport: tylko pula „Podróże służbowe”, bez nadgodzin</span></section><div class="tablewrap"><table class="hours-table"></table></div><details class="hours-details"><summary>Szczegóły dzienne i przebieg bilansu</summary><div class="tablewrap"><table><thead><tr><th>Data</th><th>Pracownik</th><th>Rodzaj</th><th>Praca od–do</th><th>Godziny pracy</th><th>Podróż służbowa</th><th>Nadgodziny dnia</th><th>Σ bez mnożnika</th><th>Σ z mnożnikiem</th><th>Powód korekty</th></tr></thead><tbody>${detailRows}</tbody></table></div></details>`;
+  $('#planner-hours-content').innerHTML = `<section class="planner-hours-toolbar"><label><span>Od</span><input type="date" id="planner-hours-from" value="${escapeHtml(from)}"></label><label><span>Do</span><input type="date" id="planner-hours-to" value="${escapeHtml(to)}"></label><button type="button" class="primary" id="planner-hours-recalculate">Przelicz godziny</button><button type="button" class="secondary" id="planner-hours-charts-open">Wykresy i statystyki</button><small>${recalculatedAt ? `Przeliczono: ${escapeHtml(recalculatedAt)}` : `Aktualny zakres: ${displayDate(from)} – ${displayDate(to)}`}</small></section><section class="hours-rules"><b>Zasady kalkulacji</b><span>ON ${escapeHtml(s.planner_online_hours || '10.5')} h</span><span>OFF ${escapeHtml(s.planner_offline_hours || '8')} h</span><span>Dzień roboczy: ${escapeHtml(s.planner_weekday_multiplier || '1.5')}× ponad ${escapeHtml(s.planner_base_hours || '8')} h</span><span>Sobota: ${escapeHtml(s.planner_saturday_multiplier || '1.5')}× całość</span><span>Niedziela / święto: ${escapeHtml(s.planner_sunday_holiday_multiplier || '2')}× całość</span><span>Wolne lub pusty dzień roboczy: −${escapeHtml(s.planner_time_off_debit || '8')} h</span><span>Noc ${escapeHtml(nightRules(s).start)}–${escapeHtml(nightRules(s).end)}: ${escapeHtml(String(nightRules(s).multiplier))}×</span><span>Przerwa: w przedziale z najniższym mnożnikiem</span><span>Transport: tylko pula „Podróże służbowe”, bez nadgodzin</span></section><div class="tablewrap"><table class="hours-table"></table></div><details class="hours-details"><summary>Szczegóły dzienne i przebieg bilansu</summary><div class="tablewrap"><table><thead><tr><th>Data</th><th>Pracownik</th><th>Rodzaj</th><th>Praca od–do</th><th>Godziny pracy</th><th>Podróż służbowa</th><th>Nadgodziny dnia</th><th>Σ bez mnożnika</th><th>Σ z mnożnikiem</th><th>Powód korekty</th></tr></thead><tbody>${detailRows}</tbody></table></div></details>`;
   $('#planner-hours-recalculate').addEventListener('click', recalculatePlannerHoursRange);
   renderPlannerHoursTable(report);
   $('#planner-hours-charts-open').addEventListener('click',()=>openPlannerHoursCharts(report,from,to));
@@ -6368,6 +6379,7 @@ function renderSettings() {
     ['planner_global', 'Globalne ustawienia czasu pracy', 'Święta, normy godzin i mnożniki nadgodzin', (state.planner?.holidays || []).length, '◷']
   ];
   const projectLaunchers = [
+    ['planner_shifts','Godziny zmian projektu','Domyślne godziny pracy i przerwy dla zmiany dziennej i nocnej','', '◷'],
     ...(admin ? [['hierarchy', 'Hierarchia obszarów / sterowników', 'Projekt → obszar → podobszar → sterownik', state.controllerGroups.length + state.controllers.length, '⌘']] : []),
     ['status_matrix', 'Tabele i pola statusu', 'Grupy, podgrupy oraz niezależne kolumny statusowe i tekstowe', boardStatusGroups().length, '▦'],
     ['function_groups', 'Obiekty funkcyjne', 'Stacje, roboty i elementy używane również w zadaniach', state.config.function_groups.length, '⚙'],
@@ -6418,8 +6430,9 @@ function configPanelDefinition(key) {
   ];
   const plannerVehiclesConfig = `<section class="config-subsection vehicle-config"><header class="vehicle-config-toolbar"><small class="sub">Wspólna lista aut dla wszystkich projektów.</small><button type="button" class="secondary" id="new-planner-vehicle">+ Dodaj auto</button></header><div class="vehicle-config-columns"><span>Kod</span><span>Rejestracja</span><span>Akcje</span></div><div class="planner-vehicle-list">${(state.config.planner_vehicles || []).map(vehicle => `<div class="vehicle-config-row"><b>${escapeHtml(vehicle.code)}</b><span>${escapeHtml(vehicle.registration_number)}</span><div><button type="button" class="mini edit-planner-vehicle" data-id="${vehicle.id}">Edytuj</button><button type="button" class="mini danger-outline delete-planner-vehicle" data-id="${vehicle.id}">Usuń</button></div></div>`).join('') || '<div class="empty compact-empty">Brak aut na liście.</div>'}</div><p class="sub vehicle-config-note">T — transport bez wskazanego auta.</p></section>`;
   const plannerConfig = `<section class="config-panel-body planner-config-grid">${plannerVehiclesConfig}</section>`;
-  const plannerGlobalConfig = `<section class="config-panel-body planner-config-grid"><section class="config-subsection"><span class="config-scope-badge global">GLOBALNE</span><h3>Normy czasu pracy</h3><p class="sub">Jedna konfiguracja obowiązuje we wszystkich projektach.</p><div class="planner-setting-grid">${plannerSettingFields.map(([key, label, fallback]) => `<label class="field"><span>${label}</span><input class="planner-setting" data-key="${key}" type="number" min="0" step="0.25" value="${escapeHtml(state.config.settings[key] || fallback)}"></label>`).join('')}</div></section><section class="config-subsection"><span class="config-scope-badge global">GLOBALNE</span><h3>Święta systemowe</h3><p class="sub">Ta lista jest wspólna dla wszystkich projektów.</p><div class="holiday-list-config"></div><label class="field"><span>Szybkie dodawanie — DD.MM.RRRR Nazwa święta</span><textarea id="planner-holidays-bulk" rows="7" placeholder="25.12.2026 Boże Narodzenie\n26.12.2026 Drugi dzień świąt"></textarea></label><button class="secondary" id="planner-holidays-bulk-save">Dodaj listę świąt</button></section></section>`;
+  const plannerGlobalConfig = `<section class="config-panel-body planner-config-grid">${nightSettingsHtml(state.config.settings)}<section class="config-subsection"><span class="config-scope-badge global">GLOBALNE</span><h3>Normy czasu pracy</h3><p class="sub">Jedna konfiguracja obowiązuje we wszystkich projektach.</p><div class="planner-setting-grid">${plannerSettingFields.map(([key, label, fallback]) => `<label class="field"><span>${label}</span><input class="planner-setting" data-key="${key}" type="number" min="0" step="0.25" value="${escapeHtml(state.config.settings[key] || fallback)}"></label>`).join('')}</div></section><section class="config-subsection"><span class="config-scope-badge global">GLOBALNE</span><h3>Święta systemowe</h3><p class="sub">Ta lista jest wspólna dla wszystkich projektów.</p><div class="holiday-list-config"></div><label class="field"><span>Szybkie dodawanie — DD.MM.RRRR Nazwa święta</span><textarea id="planner-holidays-bulk" rows="7" placeholder="25.12.2026 Boże Narodzenie\n26.12.2026 Drugi dzień świąt"></textarea></label><button class="secondary" id="planner-holidays-bulk-save">Dodaj listę świąt</button></section></section>`;
   const definitions = {
+    planner_shifts:['Godziny zmian projektu',shiftSettingsHtml(state.config.settings)],
     projects: ['Projekty systemu', `<section class="config-panel-body"><p class="sub">Konta są globalne, a role i dostęp są niezależne dla każdego projektu. Kolor i skrót rozróżniają projekty w Plannerze.</p>${state.projects.map(item => `<div class="settings-row project-settings-row" style="${projectColorStyle(item.planner_color)}"><i class="project-color-swatch" aria-hidden="true"></i><span><b>${escapeHtml(item.code)} · ${escapeHtml(item.planner_short_code || String(item.code).slice(0, 6))}</b><small class="sub">${escapeHtml(item.description || '')}</small></span><button class="mini edit-project" data-id="${item.id}">Edytuj</button><button class="mini danger-outline delete-project" data-id="${item.id}" ${state.projects.length <= 1 ? 'disabled title="Nie można usunąć ostatniego projektu"' : ''}>Usuń</button></div>`).join('')}<button class="secondary" id="new-project">+ Dodaj projekt</button></section>`],
     security: ['Dziennik bezpieczeństwa', `<section class="config-panel-body"><p class="sub">Ostatnie zdarzenia uwierzytelniania i zmian dostępu. Rejestr jest przechowywany przez 180 dni.</p>${(state.securityEvents || []).map(item => `<div class="settings-row security-event ${escapeHtml(item.outcome)}"><span><b>${escapeHtml(item.event_type)}</b><small class="sub">${escapeHtml(item.username || 'nieznane konto')} · ${escapeHtml(item.ip_address || 'brak adresu')} · ${displayDateTime(item.created_at)}</small></span><em>${escapeHtml(item.outcome)}</em></div>`).join('') || '<div class="empty compact-empty">Brak zarejestrowanych zdarzeń.</div>'}</section>`],
     hierarchy: ['Hierarchia obszarów / sterowników', `<section class="config-panel-body"><p class="sub">Projekt → obszar → podobszar → sterownik. Wybierz element po lewej, a jego działania pojawią się po prawej.</p>${controllerHierarchyConfig(admin)}</section>`],
@@ -6672,6 +6685,7 @@ function bindSettings() {
   $$('.delete-project').forEach(button => button.addEventListener('click', () => deleteProjectSafely(Number(button.dataset.id))));
   $('#default-reminder')?.addEventListener('change', event => saveSetting('default_reminder_days', event.target.value));
   $('#warning-days')?.addEventListener('change', event => saveSetting('reminder_warning_days', event.target.value));
+  bindTimeSettings($('#config-full-content')||document,{api,loadData,toast});
   $$('.planner-setting').forEach(input => input.addEventListener('change', event => saveSetting(event.target.dataset.key, event.target.value)));
   $('#planner-holidays-bulk-save')?.addEventListener('click', savePlannerHolidaysBulk);
   $$('.edit-planner-holiday').forEach(button => button.addEventListener('click', () => editPlannerHoliday(Number(button.dataset.id))));

@@ -17,6 +17,14 @@ async function login(page) {
   if (await dailySummary.isVisible().catch(() => false)) await page.locator('#daily-summary-close').click();
 }
 
+async function setWorkDuration(row, hours) {
+  const start = await row.locator('[data-plan-start]').inputValue();
+  const pause = Number(await row.locator('[data-plan-break]').inputValue());
+  const [h,m] = start.split(':').map(Number);
+  const end = (h*60+m+Math.round(hours*60)+pause)%1440;
+  await row.locator('[data-plan-end]').fill(`${String(Math.floor(end/60)).padStart(2,'0')}:${String(end%60).padStart(2,'0')}`);
+}
+
 async function openView(page, view) {
   await expect(page.locator('#content > :not(.loading)')).not.toHaveCount(0);
   await page.locator(`[data-view="${view}"]`).evaluate(button => button.click());
@@ -786,8 +794,7 @@ test('Planner synchronizuje zakres z kalendarzem, kopiuje elastyczny dzień i po
   await expect(page.locator('#planner-dialog')).not.toBeVisible();
   expect((await dayState('2033-01-07')).entries.filter(entry=>entry.transport_mode==='transport_only')).toHaveLength(2);
   await cell('2033-01-07').dblclick();
-  await page.locator('[data-plan-allocated-hours]').first().fill('3');
-  await page.locator('[data-plan-allocated-minutes]').first().fill('15');
+  await setWorkDuration(page.locator('#planner-entry-list [data-plan-activity="work"]').first(), 3.25);
   await expectViewportContained(page);
   await page.locator('#planner-form footer .primary').click();
   await expect(page.locator('#planner-dialog')).not.toBeVisible();
@@ -957,12 +964,12 @@ test('Planner udostępnia transport, wolne i urlop w narzędziach oraz menu kont
   await cell.dblclick();
   await expect(page.locator('#planner-dialog')).toBeVisible();
   await expect(page.locator('#planner-dialog-title')).toContainText(date.split('-').reverse().join('.'));
-  await expect(page.locator('.planner-entry-head')).toContainText('Godz.');
-  await expect(page.locator('.planner-entry-head')).toContainText('Min.');
+  await expect(page.locator('.planner-entry-head')).toContainText(/godz\./i);
+  await expect(page.locator('.planner-entry-head')).toContainText(/min\./i);
   await expect(page.locator('.planner-entry-head')).toContainText('Manpower');
   await expect(page.locator('.planner-entry-head span').nth(4)).toHaveText('Manpower');
-  await expect(page.locator('.planner-entry-head span').nth(5)).toHaveText('Godz.');
-  await expect(page.locator('.planner-entry-head span').nth(6)).toHaveText('Min.');
+  await expect(page.locator('.planner-entry-head span').nth(5)).toHaveText('Od / godz.');
+  await expect(page.locator('.planner-entry-head span').nth(6)).toHaveText('Do / min.');
   await page.locator('#planner-dialog-cancel').click();
   await cell.click();
   await page.keyboard.press('t');
@@ -1022,9 +1029,10 @@ test('Planner udostępnia transport, wolne i urlop w narzędziach oraz menu kont
     });
     expect(transportGrid.vehicle).toEqual({ start: '1', end: '6' });
     expect(transportGrid.duration).toEqual({ start: '6', end: '8' });
-    expect(transportGrid.comment.start).toBe('8');
+    expect(transportGrid.comment.start).toBe('9');
   }
-  await expect(transportRow.locator('.planner-transport-duration label > span')).toHaveCount(0);
+  await expect(transportRow.locator('.planner-transport-duration label > span')).toHaveCount(2);
+  if ((page.viewportSize()?.width || 0)>760) await expect(transportRow.locator('.planner-transport-duration label > span').first()).toBeHidden();
   if ((page.viewportSize()?.width || 0) > 700) expect(await transportRow.locator('[data-plan-duration-hours]').evaluate(input => input.getBoundingClientRect().width)).toBeLessThan(75);
   expect(await page.locator('#planner-entry-list').evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
   await page.locator('#planner-dialog-close').click();
@@ -1111,13 +1119,13 @@ test('Planner udostępnia transport, wolne i urlop w narzędziach oraz menu kont
   const groupedWorkRow = page.locator('#planner-entry-list .planner-entry-row:not(.transport-entry)').filter({ has: page.locator(`[data-plan-note][value="${workNote}"]`) });
   await expect(groupedWorkRow).toHaveCount(1);
   expect(await groupedWorkRow.evaluate(row => row.firstElementChild?.matches('[data-plan-project]'))).toBe(true);
-  await expect(groupedWorkRow.locator('[data-plan-allocated-hours]')).not.toHaveValue('');
-  await expect(groupedWorkRow.locator('[data-plan-allocated-minutes]')).not.toHaveValue('');
+  await expect(groupedWorkRow.locator('[data-plan-start]')).not.toHaveValue('');
+  await expect(groupedWorkRow.locator('[data-plan-end]')).not.toHaveValue('');
   await expect(groupedWorkRow.locator('.planner-manpower-toggle')).toHaveText('');
   await expect(groupedWorkRow.locator('.planner-manpower-toggle')).toHaveAttribute('title', /wliczany do manpoweru/i);
   await expect(groupedWorkRow.locator('[data-plan-area]:checked')).toHaveCount(2);
   if ((page.viewportSize()?.width || 0) > 760) {
-    const rowCenters=await groupedWorkRow.evaluate(row=>['[data-plan-project]','.planner-manpower-toggle','[data-plan-allocated-hours]','[data-plan-note]'].map(selector=>{const box=row.querySelector(selector).getBoundingClientRect();return Math.round(box.top+box.height/2);}));
+    const rowCenters=await groupedWorkRow.evaluate(row=>['[data-plan-project]','.planner-manpower-toggle','[data-plan-start]','[data-plan-note]'].map(selector=>{const box=row.querySelector(selector).getBoundingClientRect();return Math.round(box.top+box.height/2);}));
     expect(Math.max(...rowCenters)-Math.min(...rowCenters)).toBeLessThanOrEqual(1);
   }
   await groupedWorkRow.locator('[data-plan-manpower]').uncheck();
@@ -1204,8 +1212,7 @@ test('Planner przekazuje zmiany i RAW w jednej formie oraz czyści zaznaczone dn
   await page.reload();await openView(page,'planner');
   const firstDay=page.locator(`.planner-cell[data-user-id="${worker.id}"][data-date="${dates[0]}"]`);
   await firstDay.dblclick();
-  await page.locator('[data-plan-allocated-hours]').first().fill('6');
-  await page.locator('[data-plan-allocated-minutes]').first().fill('30');
+  await setWorkDuration(page.locator('#planner-entry-list [data-plan-activity="work"]').first(), 6.5);
   await page.locator('[data-plan-duration-hours]').fill('3');
   await page.locator('#planner-form .dialog-actions .primary').click();
   await expect(page.locator('#planner-dialog')).not.toBeVisible();
@@ -2926,8 +2933,7 @@ test('Planner RAW porównuje prywatny wariant i publikuje go dopiero na żądani
   await expect(page.locator('#planner-entry-list [data-plan-note]').first()).toHaveValue(rawNote);
   await expect(page.locator('#planner-entry-list [data-plan-mode]').first()).toHaveValue('offline');
   await expect(page.locator('#planner-entry-list [data-plan-shift]').first()).toHaveValue('Noc');
-  await page.locator('[data-plan-allocated-hours]').first().fill('10');
-  await page.locator('[data-plan-allocated-minutes]').first().fill('0');
+  await setWorkDuration(page.locator('#planner-entry-list [data-plan-activity="work"]').first(), 10.0);
   await page.locator('#planner-weighted-balance').fill('5');
   await page.locator('#planner-adjustment-note').fill('Korekta godzin RAW E2E');
   await page.locator('#planner-form .dialog-actions .primary').click();
@@ -3215,5 +3221,64 @@ test('responsywność: konfigurator wykorzystuje stronę, a popupy dopasowują s
       if (['reminders', 'backup'].includes(panel)) expect(await page.locator('#config-full-dialog').evaluate(dialog => dialog.clientWidth)).toBeLessThanOrEqual(600);
       await page.locator('#config-full-close').click();
     }
+  }
+});
+
+test('Planner rozlicza przedziały pracy, noc i przyrost salda w edytorze dnia', async ({page}) => {
+  const worker=await page.evaluate(async()=>{
+    const response=await fetch('/api/users',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:`clock.ui.${Date.now()}`,display_name:'Pracownik godzin zmian',password:'test-password',project_role:'user',planner_enabled:1})});
+    if(!response.ok)throw new Error((await response.json()).error);return response.json();
+  });
+  try {
+    await openView(page,'settings');
+    await page.locator('[data-config-panel="planner_shifts"]').click();
+    await expect(page.locator('[name="planner_day_start"]')).toHaveValue('06:00');
+    await expect(page.locator('[name="planner_day_end"]')).toHaveValue('17:00');
+    await expect(page.locator('[name="planner_night_start"]')).toHaveValue('17:00');
+    await page.locator('[name="planner_day_start"]').fill('07:00');
+    await page.locator('[name="planner_day_end"]').fill('18:00');
+    await Promise.all([page.waitForResponse(response=>response.url().endsWith('/api/planner/work-time-settings')&&response.request().method()==='PATCH'),page.locator('.planner-time-settings button').click()]);
+    await expect(page.locator('#toast')).toHaveText('Ustawienia czasu pracy zostały zapisane');
+    await page.locator('#config-full-close').click();
+    await page.locator('[data-config-panel="planner_global"]').click();
+    await page.locator('[name="planner_night_bonus_multiplier"]').fill('2');
+    await page.locator('[name="planner_night_bonus_start"]').fill('22:00');
+    await page.locator('[name="planner_night_bonus_end"]').fill('06:00');
+    await Promise.all([page.waitForResponse(response=>response.url().endsWith('/api/planner/work-time-settings')&&response.request().method()==='PATCH'),page.locator('.planner-time-settings button').click()]);
+    await expect(page.locator('#toast')).toHaveText('Ustawienia czasu pracy zostały zapisane');
+    await page.locator('#config-full-close').click();
+    await openView(page,'planner');
+    await page.locator('#planner-range-from').fill('2034-01-09');
+    await page.locator('#planner-range-to').fill('2034-01-10');
+    await page.locator('[data-plan-range-apply]').click();
+    const cell=page.locator(`.planner-cell[data-user-id="${worker.id}"][data-date="2034-01-09"]`);
+    await expect(cell).toBeVisible();await cell.dblclick();
+    await page.locator('#planner-entry-add-work').click();
+    await expect(page.locator('[data-plan-start]')).toHaveValue('07:00');
+    await expect(page.locator('[data-plan-end]')).toHaveValue('18:00');
+    await expect(page.locator('[data-plan-break]')).toHaveValue('30');
+    await expect(page.locator('#planner-raw-day')).toHaveText('W tym dniu: +2,5 h');
+    await expect(page.locator('#planner-weighted-day')).toHaveText('W tym dniu: +3,75 h');
+    await page.locator('[data-plan-shift]').selectOption('Noc');
+    await expect(page.locator('[data-plan-start]')).toHaveValue('17:00');
+    await expect(page.locator('[data-plan-end]')).toHaveValue('04:00');
+    await expect(page.locator('#planner-raw-day')).toHaveText('W tym dniu: +2,5 h');
+    await expect(page.locator('#planner-weighted-day')).toHaveText('W tym dniu: +5 h');
+    const viewport=page.viewportSize();
+    if(viewport.width===1440)for(const width of [1000,900,768]){await page.setViewportSize({width,height:900});await expectViewportContained(page);expect(await page.locator('#planner-dialog').evaluate(d=>d.scrollWidth-d.clientWidth)).toBeLessThanOrEqual(2);}
+    await page.setViewportSize(viewport);
+    await expectViewportContained(page);
+    await page.locator('#planner-form .dialog-actions .primary').click();
+    await expect(page.locator('#planner-dialog')).not.toBeVisible();
+    const data=await page.evaluate(()=>fetch('/api/planner?from=2034-01-09&to=2034-01-09').then(r=>r.json()));
+    const detail=data.time_details.details.find(r=>r.user_id===worker.id);
+    expect(detail.actual_hours).toBe(10.5);expect(detail.overtime_raw).toBe(2.5);expect(detail.overtime_weighted).toBe(5);expect(detail.night_hours).toBe(6);
+    await cell.dblclick();
+    await expect(page.locator('[data-plan-start]')).toHaveValue('17:00');
+    await expect(page.locator('#planner-weighted-day')).toHaveText('W tym dniu: +5 h');
+    await page.locator('#planner-dialog-cancel').click();
+  } finally {
+    await page.request.delete(`/api/users/${worker.id}`);
+    await page.request.patch('/api/planner/work-time-settings',{data:{settings:{planner_day_start:'06:00',planner_day_end:'17:00',planner_day_break_minutes:30,planner_night_start:'17:00',planner_night_end:'04:00',planner_night_break_minutes:30,planner_night_bonus_multiplier:1.5,planner_night_bonus_start:'22:00',planner_night_bonus_end:'06:00',planner_night_bonus_all_hours:0}}});
   }
 });
