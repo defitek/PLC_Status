@@ -2617,7 +2617,7 @@ function createRepository(db, defaultProjectId) {
       db.prepare("DELETE FROM planner_entries WHERE user_id=? AND plan_date=? AND transport_mode='transport_only'").run(userId,date);
       const insert=db.prepare('INSERT INTO planner_entries(project_id,user_id,plan_date,shift,controller_group_id,work_mode,transport_mode,duration_hours,work_period,allocated_hours,activity_order,count_in_manpower,vehicle_id,note,created_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
       for(const [id,entries] of normalized)for(const entry of entries)if(changedProjects.includes(id)||entry.activityType==='transport')insert.run(id,userId,date,entry.shift,entry.groupId,entry.workMode,entry.transportMode,entry.durationHours,entry.workPeriod || '',entry.allocatedHours, entry.activityOrder,entry.countInManpower,entry.vehicleId,entry.note,currentUser.id);
-      for(const row of desired.time_adjustments||[])if(changedProjects.includes(row.project_id))db.prepare('INSERT INTO planner_time_adjustments(project_id,user_id,plan_date,actual_hours_adjustment,overtime_raw_adjustment,overtime_weighted_adjustment,work_start_time,work_end_time,overtime_raw_balance_override,overtime_weighted_balance_override,note,updated_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)').run(row.project_id,userId,date,row.actual_hours_adjustment,row.overtime_raw_adjustment,row.overtime_weighted_adjustment,row.work_start_time,row.work_end_time,row.overtime_raw_balance_override,row.overtime_weighted_balance_override,row.note,currentUser.id);
+      for(const row of desired.time_adjustments||[])if(changedProjects.includes(row.project_id))db.prepare('INSERT INTO planner_time_adjustments(project_id,user_id,plan_date,actual_hours_adjustment,overtime_raw_adjustment,overtime_weighted_adjustment,work_start_time,work_end_time,overtime_raw_balance_override,overtime_weighted_balance_override,note,updated_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)').run(row.project_id,userId,date,0,0,0,null,null,row.overtime_raw_balance_override,row.overtime_weighted_balance_override,row.note,currentUser.id);
       db.prepare('DELETE FROM system_absences WHERE user_id=? AND absence_date=?').run(userId,date);
       if(desired.absence)db.prepare('INSERT INTO system_absences(user_id,absence_date,absence_type,note,created_by) VALUES(?,?,?,?,?)').run(userId,date,desired.absence.absence_type,desired.absence.note,currentUser.id);
       db.prepare('DELETE FROM planner_day_comments WHERE user_id=? AND plan_date=?').run(userId,date);
@@ -2793,7 +2793,7 @@ function createRepository(db, defaultProjectId) {
         if(Object.hasOwn(payload,'time_adjustments')){
           db.prepare('DELETE FROM planner_time_adjustments WHERE project_id=? AND user_id=? AND plan_date=?').run(activeProjectId(),userId,planDate);
           const time=targetTime.find(item=>Number(item.user_id)===userId&&item.plan_date===planDate);
-          if(time)db.prepare('INSERT INTO planner_time_adjustments(project_id,user_id,plan_date,actual_hours_adjustment,overtime_raw_adjustment,overtime_weighted_adjustment,work_start_time,work_end_time,overtime_raw_balance_override,overtime_weighted_balance_override,note,updated_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)').run(activeProjectId(),userId,planDate,time.actual_hours_adjustment,time.overtime_raw_adjustment,time.overtime_weighted_adjustment,time.work_start_time,time.work_end_time,time.overtime_raw_balance_override,time.overtime_weighted_balance_override,time.note,currentUser.id);
+          if(time)db.prepare('INSERT INTO planner_time_adjustments(project_id,user_id,plan_date,actual_hours_adjustment,overtime_raw_adjustment,overtime_weighted_adjustment,work_start_time,work_end_time,overtime_raw_balance_override,overtime_weighted_balance_override,note,updated_by) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)').run(activeProjectId(),userId,planDate,0,0,0,null,null,time.overtime_raw_balance_override,time.overtime_weighted_balance_override,time.note,currentUser.id);
         }
         recordPlannerDayChange(userId,planDate,before,plannerDayState(userId,planDate),currentUser);
       }
@@ -2933,7 +2933,7 @@ function createRepository(db, defaultProjectId) {
         WHERE absence.absence_date BETWEEN ? AND ? AND EXISTS(
           SELECT 1 FROM planner_raw_users scope WHERE scope.raw_plan_id=? AND scope.user_id=absence.user_id)`).run(planId, fromDate, toDate, planId);
       db.prepare(`INSERT INTO planner_raw_time_adjustments(raw_plan_id,project_id,user_id,plan_date,actual_hours_adjustment,overtime_raw_adjustment,overtime_weighted_adjustment,work_start_time,work_end_time,overtime_raw_balance_override,overtime_weighted_balance_override,note,updated_by)
-        SELECT ?,adjustment.project_id,adjustment.user_id,adjustment.plan_date,adjustment.actual_hours_adjustment,adjustment.overtime_raw_adjustment,adjustment.overtime_weighted_adjustment,adjustment.work_start_time,adjustment.work_end_time,adjustment.overtime_raw_balance_override,adjustment.overtime_weighted_balance_override,adjustment.note,adjustment.updated_by
+        SELECT ?,adjustment.project_id,adjustment.user_id,adjustment.plan_date,0,0,0,NULL,NULL,adjustment.overtime_raw_balance_override,adjustment.overtime_weighted_balance_override,adjustment.note,adjustment.updated_by
         FROM planner_time_adjustments adjustment WHERE adjustment.plan_date BETWEEN ? AND ?
           AND EXISTS(SELECT 1 FROM planner_raw_users scope WHERE scope.raw_plan_id=? AND scope.user_id=adjustment.user_id)
           AND EXISTS(SELECT 1 FROM planner_raw_projects project_scope WHERE project_scope.raw_plan_id=? AND project_scope.project_id=adjustment.project_id)`).run(planId,fromDate,toDate,planId,planId);
@@ -2965,7 +2965,7 @@ function createRepository(db, defaultProjectId) {
         SELECT ?,absence.user_id,absence.absence_date,absence.absence_type,absence.note FROM system_absences absence
         WHERE absence.absence_date BETWEEN ? AND ? AND EXISTS(SELECT 1 FROM planner_raw_users scope WHERE scope.raw_plan_id=? AND scope.user_id=absence.user_id)`);
       const copyTime = db.prepare(`INSERT OR IGNORE INTO planner_raw_time_adjustments(raw_plan_id,project_id,user_id,plan_date,actual_hours_adjustment,overtime_raw_adjustment,overtime_weighted_adjustment,work_start_time,work_end_time,overtime_raw_balance_override,overtime_weighted_balance_override,note,updated_by)
-        SELECT ?,adjustment.project_id,adjustment.user_id,adjustment.plan_date,adjustment.actual_hours_adjustment,adjustment.overtime_raw_adjustment,adjustment.overtime_weighted_adjustment,adjustment.work_start_time,adjustment.work_end_time,adjustment.overtime_raw_balance_override,adjustment.overtime_weighted_balance_override,adjustment.note,adjustment.updated_by
+        SELECT ?,adjustment.project_id,adjustment.user_id,adjustment.plan_date,0,0,0,NULL,NULL,adjustment.overtime_raw_balance_override,adjustment.overtime_weighted_balance_override,adjustment.note,adjustment.updated_by
         FROM planner_time_adjustments adjustment WHERE adjustment.plan_date BETWEEN ? AND ?
           AND EXISTS(SELECT 1 FROM planner_raw_users scope WHERE scope.raw_plan_id=? AND scope.user_id=adjustment.user_id)
           AND EXISTS(SELECT 1 FROM planner_raw_projects project_scope WHERE project_scope.raw_plan_id=? AND project_scope.project_id=adjustment.project_id)`);
@@ -3121,7 +3121,7 @@ function createRepository(db, defaultProjectId) {
         all('SELECT * FROM planner_raw_entries WHERE raw_plan_id=? AND project_id=? ORDER BY id', plan.id, projectId).forEach(entry => insert.run(projectId, entry.user_id, entry.plan_date, entry.shift, entry.controller_group_id, entry.work_mode, entry.transport_mode, entry.duration_hours, entry.work_period || '', entry.allocated_hours??null,entry.activity_order??0, entry.count_in_manpower, entry.vehicle_id, entry.note, currentUser.id));
         db.prepare(`DELETE FROM planner_time_adjustments WHERE project_id=? AND user_id IN (${userPlaceholders}) AND plan_date BETWEEN ? AND ?`).run(projectId,...userIds,plan.from_date,plan.to_date);
         db.prepare(`INSERT INTO planner_time_adjustments(project_id,user_id,plan_date,actual_hours_adjustment,overtime_raw_adjustment,overtime_weighted_adjustment,work_start_time,work_end_time,overtime_raw_balance_override,overtime_weighted_balance_override,note,updated_by)
-          SELECT project_id,user_id,plan_date,actual_hours_adjustment,overtime_raw_adjustment,overtime_weighted_adjustment,work_start_time,work_end_time,overtime_raw_balance_override,overtime_weighted_balance_override,note,?
+          SELECT project_id,user_id,plan_date,0,0,0,NULL,NULL,overtime_raw_balance_override,overtime_weighted_balance_override,note,?
           FROM planner_raw_time_adjustments WHERE raw_plan_id=? AND project_id=?`).run(currentUser.id,plan.id,projectId);
       }
       all('SELECT user_id,absence_date FROM planner_raw_absences WHERE raw_plan_id=?', plan.id).forEach(absence => {
@@ -3387,7 +3387,7 @@ function createRepository(db, defaultProjectId) {
       if (absence) db.prepare('INSERT INTO system_absences(user_id,absence_date,absence_type,note,created_by) VALUES(?,?,?,?,?)').run(targetUserId, targetDate, absence.absence_type, absence.note, currentUser.id);
       db.prepare('DELETE FROM planner_time_adjustments WHERE project_id=? AND user_id=? AND plan_date=?').run(activeProjectId(), targetUserId, targetDate);
       if (adjustment) db.prepare(`INSERT INTO planner_time_adjustments(project_id,user_id,plan_date,actual_hours_adjustment,overtime_raw_adjustment,overtime_weighted_adjustment,work_start_time,work_end_time,overtime_raw_balance_override,overtime_weighted_balance_override,note,updated_by)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).run(activeProjectId(), targetUserId, targetDate, adjustment.actual_hours_adjustment, adjustment.overtime_raw_adjustment, adjustment.overtime_weighted_adjustment, adjustment.work_start_time, adjustment.work_end_time, adjustment.overtime_raw_balance_override, adjustment.overtime_weighted_balance_override, adjustment.note, currentUser.id);
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).run(activeProjectId(), targetUserId, targetDate, 0, 0, 0, null, null, adjustment.overtime_raw_balance_override, adjustment.overtime_weighted_balance_override, adjustment.note, currentUser.id);
       if (!Number(input.copy)) {
         replacePlannerDay(sourceUserId, sourceDate, [], currentUser);
         db.prepare('DELETE FROM system_absences WHERE user_id=? AND absence_date=?').run(sourceUserId, sourceDate);

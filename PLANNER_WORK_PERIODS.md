@@ -58,3 +58,8 @@ historia pozostają dla zgodności z backupami, snapshotami i cofnięciem zmian;
 przywrócenie dawnych wartości nie przywraca wycofanego mechanizmu. Raporty
 historyczne po przeliczeniu bazują na zapisanych aktywnościach, nie na dawnych
 korektach czasu. Dane produkcyjne nie są przepisywane migracją.
+
+Kopiowanie/przenoszenie dni, wklejanie, cofanie/ponawianie, przywracanie
+snapshotów oraz tworzenie, rozszerzanie i publikacja RAW zapisują wycofane pola
+jako `0`/`NULL`. Zachowują oba salda (w tym jawne zero) i powód korekty.
+Archiwalne dane źródłowe w historii i snapshotach pozostają bez zmian.

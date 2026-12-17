@@ -124,3 +124,52 @@ test('end-of-day balance resets preserve day and night work, including RAW and r
     }
   }finally{repo.close();rmSync(dir,{recursive:true,force:true});}
 });
+
+test('copy, paste, undo/redo and snapshots preserve balances but never restore retired corrections',()=>{
+  const dir=mkdtempSync(join(tmpdir(),'plc-balance-restore-'));
+  process.env.APP_USER='admin';process.env.APP_PASSWORD='test-password';
+  const path=join(dir,'db.sqlite'),repo=openDatabase(path),sql=new DatabaseSync(path);
+  try {
+    const admin=repo.me(repo.authenticate('admin').id);
+    repo.savePlannerTimeSettings({planner_night_bonus_start:'22:00',planner_night_bonus_end:'06:00',planner_night_bonus_multiplier:2,planner_night_bonus_all_hours:0});
+    for(const [index,shift] of ['Dzień','Noc'].entries()) {
+      const worker=repo.saveUser(null,{username:`restore-${index}`,display_name:shift,password:'test-password',project_role:'user',planner_enabled:1});
+      const date='2034-01-09',copyDate='2034-01-10',pasteDate='2034-01-11';
+      const entry={activity_type:'work',allow_without_area:1,work_mode:'online',shift,work_period:shiftDefaults({},shift)};
+      const balances={overtime_raw_balance_override:0,overtime_weighted_balance_override:7,adjustment_note:'Rozliczenie'};
+      repo.savePlannerDay({user_id:worker.id,plan_date:date,entries:[entry],...balances},admin);
+      sql.prepare("UPDATE planner_time_adjustments SET actual_hours_adjustment=-0.5,overtime_raw_adjustment=99,overtime_weighted_adjustment=88,work_start_time='01:00',work_end_time='02:00' WHERE user_id=? AND plan_date=?").run(worker.id,date);
+      const verify=(day,raw=0,weighted=7)=>{
+        const detail=repo.planner(day,day,admin).time_details.details.find(row=>row.user_id===worker.id);
+        assert.equal(detail.actual_hours,10.5);assert.equal(detail.night_hours,index?6:0);
+        assert.equal(detail.overtime_raw,2.5);assert.equal(detail.overtime_weighted,index?5:3.75);
+        assert.equal(detail.overtime_raw_cumulative,raw);assert.equal(detail.overtime_weighted_cumulative,weighted);
+        const stored=sql.prepare('SELECT * FROM planner_time_adjustments WHERE user_id=? AND plan_date=?').get(worker.id,day);
+        for(const key of ['actual_hours_adjustment','overtime_raw_adjustment','overtime_weighted_adjustment'])assert.equal(stored[key],0);
+        assert.equal(stored.work_start_time,null);assert.equal(stored.work_end_time,null);
+        assert.equal(stored.overtime_raw_balance_override,raw);assert.equal(stored.overtime_weighted_balance_override,weighted);
+        assert.equal(stored.note,'Rozliczenie');
+      };
+      const snapshot=repo.createPlannerSnapshot({year:2034,quarter:1,name:`Legacy ${shift}`},admin);
+      repo.movePlannerDay({source_user_id:worker.id,source_date:date,target_user_id:worker.id,target_date:copyDate,copy:1},admin);
+      verify(copyDate);
+      repo.pastePlannerCells({items:[{user_id:worker.id,plan_date:pasteDate,entries:[entry],...balances,actual_hours_adjustment:-0.5,overtime_raw_adjustment:99,work_start_time:'01:00',work_end_time:'02:00'}]},admin);
+      verify(pasteDate);
+      const changed=repo.savePlannerDay({user_id:worker.id,plan_date:date,entries:[entry],...balances,overtime_raw_balance_override:3,overtime_weighted_balance_override:9},admin);
+      const undone=repo.restorePlannerDayChange(changed.undo_history_id,admin);
+      verify(date);
+      repo.restorePlannerDayChange(undone.undo_history_id,admin);
+      verify(date,3,9);
+      repo.restorePlannerSnapshot(snapshot.id,{from:date,to:date},admin);
+      verify(date);
+      // RAW is copied from an old production row, then may itself contain archival data.
+      sql.prepare('UPDATE planner_time_adjustments SET actual_hours_adjustment=-0.5 WHERE user_id=? AND plan_date=?').run(worker.id,date);
+      const raw=repo.createPlannerRawPlan({name:`Restore ${shift}`,from_date:date,to_date:date},admin);
+      const rawRow=sql.prepare('SELECT actual_hours_adjustment,overtime_raw_balance_override,overtime_weighted_balance_override FROM planner_raw_time_adjustments WHERE raw_plan_id=? AND user_id=?').get(raw.id,worker.id);
+      assert.deepEqual({...rawRow},{actual_hours_adjustment:0,overtime_raw_balance_override:0,overtime_weighted_balance_override:7});
+      sql.prepare('UPDATE planner_raw_time_adjustments SET actual_hours_adjustment=-0.5 WHERE raw_plan_id=? AND user_id=?').run(raw.id,worker.id);
+      repo.publishPlannerRawPlan(raw.id,{notify_users:0},admin);
+      verify(date);
+    }
+  }finally{sql.close();repo.close();rmSync(dir,{recursive:true,force:true});}
+});
