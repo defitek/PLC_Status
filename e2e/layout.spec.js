@@ -3377,7 +3377,7 @@ test('Ikony stanów mają wspólny rozmiar i środek we wszystkich motywach i ko
         for(const icon of fixture.querySelectorAll('.status-symbol')){
           const box=icon.getBoundingClientRect(),svg=icon.querySelector('svg'),frame=svg.querySelector('.status-icon-frame');
           const center=new DOMPoint(12,12).matrixTransform(svg.getScreenCTM());
-          if(Math.abs(box.width-24)>.1||Math.abs(box.height-24)>.1||Math.abs(center.x-box.x-box.width/2)>.1||Math.abs(center.y-box.y-box.height/2)>.1||!frame)errors.push(`${theme}: ${icon.parentElement.parentElement.className}`);
+          if(Math.abs(box.width-20)>.1||Math.abs(box.height-20)>.1||Math.abs(center.x-box.x-box.width/2)>.1||Math.abs(center.y-box.y-box.height/2)>.1||!frame)errors.push(`${theme}: ${icon.parentElement.parentElement.className}`);
         }
       }
     } finally {fixture.close();fixture.remove();document.documentElement.dataset.theme=previous;}
