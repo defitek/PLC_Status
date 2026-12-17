@@ -2552,7 +2552,7 @@ test('Status ma wspólną belkę i zapisuje kolejność tablic po zatwierdzeniu'
   }, `${testInfo.project.name}-${Date.now()}`);
   await page.reload(); await openView(page, 'status');
   await expect(page.locator('#desc')).toBeHidden();
-  const toolbar = page.locator('#status-panel > .status-main-toolbar');
+  const toolbar = page.locator('#content > .status-main-toolbar');
   await expect(toolbar.locator('.status-board-tabs')).toBeVisible();
   await expect(toolbar.locator('#status-matrix-search')).toBeVisible();
   await expect(toolbar.locator('#bulk-status-open')).toBeVisible();

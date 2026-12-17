@@ -1289,7 +1289,7 @@ function decorateUnifiedWorkspace() {
   state.planHeaderObserver?.disconnect();
   content.classList.toggle('has-plan-header',Boolean(planRange));
   planRange?.remove();
-  content.querySelector(':scope > .workspace-tabs')?.remove();
+  content.querySelector(':scope > .workspace-tabs:not(.status-main-toolbar)')?.remove();
   if (tabs.length) {
     const active = item => item.view === state.view
       && (!item.section || item.section === state.pointSection)
@@ -1321,7 +1321,7 @@ function syncModulePrimaryAction() {
   if (state.view === 'announcements' && state.announcementTab !== 'news') return;
 
   const targetSelector = {
-    status: '#status-panel .status-create-actions', tasks: '#task-filter-bar', points: '#point-filter-bar',
+    status: '.status-main-toolbar .status-create-actions', tasks: '#task-filter-bar', points: '#point-filter-bar',
     calendar: '.calendar-command', notes: '#content > .panel > .toolbar', announcements: '.announcement-range-filters .toolbar'
   }[state.view];
   let target = targetSelector ? $(targetSelector) : null;
@@ -5251,15 +5251,15 @@ function renderStatus() {
   if (state.statusFunctionGroupFilter && !functionGroupsInStatus.some(item => Number(item.id) === Number(state.statusFunctionGroupFilter))) state.statusFunctionGroupFilter = '';
   const unassignedCount = boardStatusRows().filter(item => !item.status_group_id).length;
   const groupingLabels = { global: 'Grupowanie: globalne', within: 'Grupowanie: wewnątrz grup' };
-  $('#content').innerHTML = `<div class="panel status-matrix-panel ${state.statusFocus ? 'status-focus' : ''}" id="status-panel">
-    <div class="toolbar module-toolbar announcement-tabs workspace-tabs status-main-toolbar">
+  $('#content').innerHTML = `<nav class="announcement-tabs workspace-tabs status-main-toolbar" aria-label="Tablice statusu i dodawanie punktów">
       ${statusBoardsUI.tabs(true)}
       <div class="status-search-tools" role="group" aria-label="Wyszukiwanie i filtrowanie">
         <input id="status-matrix-search" class="compact-search" type="search" aria-label="Szukaj punktu lub wartości" placeholder="Szukaj punktu lub wartości…" value="${escapeHtml(state.statusMatrixQuery)}">
 
       </div>
       <div class="status-create-actions" role="group" aria-label="Dodawanie punktów"><button id="bulk-status-open" class="secondary" ${currentStatusBoard()?.active ? '' : 'disabled'}>+ Dodaj wiele punktów</button></div>
-    </div>
+    </nav>
+    <div class="panel status-matrix-panel ${state.statusFocus ? 'status-focus' : ''}" id="status-panel">
     <div class="table-view-tools status-table-view-tools">
       <div class="status-view-controls" role="group" aria-label="Układ i widoczność">
         <select id="status-function-group-filter" aria-label="Filtr grupy funkcyjnej">${selectOptions(functionGroupsInStatus.map(item => ({ value: item.id, label: item.name })), state.statusFunctionGroupFilter, 'Wszystkie grupy funkcyjne')}</select>
