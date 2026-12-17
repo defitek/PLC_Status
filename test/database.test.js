@@ -2704,3 +2704,27 @@ test('task images are project-scoped, size-limited, audited and included in back
     rmSync(temporary.directory, { recursive: true, force: true });
   }
 });
+
+
+test('focus preference is per account, survives reopening and does not change the theme', () => {
+  const temporary = temporaryDatabase();
+  let repository = openDatabase(temporary.path);
+  try {
+    const account = repository.authenticate('admin');
+    const other = repository.saveUser(null, { username: 'focus-user', display_name: 'Focus User', password: 'test-password', project_role: 'user' });
+    repository.setPreference(account.id, { theme: 'modern-light' });
+    repository.setPreference(account.id, { status_focus: true });
+    assert.equal(repository.me(account.id).status_focus, 1);
+    assert.equal(repository.me(account.id).theme, 'modern-light');
+    assert.equal(repository.me(other.id).status_focus, 0);
+    repository.setPreference(account.id, { theme: 'industrial-pro' });
+    assert.equal(repository.me(account.id).status_focus, 1);
+    repository.close();
+    repository = openDatabase(temporary.path);
+    assert.equal(repository.me(account.id).status_focus, 1);
+    assert.equal(repository.me(other.id).status_focus, 0);
+    assert.throws(() => repository.setPreference(account.id, { status_focus: 'false' }), /tryb skupienia/);
+    repository.setPreference(account.id, { status_focus: false });
+    assert.equal(repository.me(account.id).status_focus, 0);
+  } finally { repository.close(); rmSync(temporary.directory, { recursive: true, force: true }); }
+});

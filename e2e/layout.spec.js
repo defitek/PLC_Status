@@ -3284,6 +3284,7 @@ test('Planner rozlicza przedziały pracy, noc i przyrost salda w edytorze dnia',
 });
 
 test('Status Skupienie zachowuje edycję i ukrywa metadane w tabelach oraz Pivocie', async({page},testInfo)=>{
+  await page.evaluate(()=>fetch('/api/preferences',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({status_focus:false})}));
   const setup=await createPivotExample(page,`Focus-${testInfo.project.name}-${Date.now()}`);
   const extra=await page.evaluate(async setup=>{
     const request=async(path,body,method='POST')=>{const r=await fetch(path,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});if(!r.ok)throw new Error((await r.json()).error);return r.json();};
@@ -3299,7 +3300,18 @@ test('Status Skupienie zachowuje edycję i ukrywa metadane w tabelach oraz Pivoc
   await page.locator('#status-focus').click();
   await expect(page.locator('#status-focus')).toHaveAttribute('aria-pressed','true');
   await expect(content.locator('.matrix-row-action,.matrix-last-update,[data-status-open]')).toHaveCount(0);
-  await expect(content.locator('.matrix-progress')).toHaveCount(0);
+  await expect(content.locator('.matrix-progress').first()).toBeVisible();
+  await expect(page.locator('.status-inline-metrics')).toBeVisible();
+  await expect(page.locator('#status-focus')).toBeEnabled();
+  await page.reload();await openView(page,'status');await page.locator(`[data-status-board="${setup.board.id}"]`).click();
+  await expect(page.locator('#status-focus')).toHaveAttribute('aria-pressed','true');
+  await page.evaluate(()=>fetch('/api/logout',{method:'POST'}));
+  await login(page);await openView(page,'status');await page.locator(`[data-status-board="${setup.board.id}"]`).click();
+  await expect(page.locator('#status-focus')).toHaveAttribute('aria-pressed','true');
+  if(testInfo.project.name!=='mobile') {
+    const overflow=await content.locator('.status-matrix-table').evaluateAll(tables=>tables.map(table=>table.scrollWidth-table.clientWidth));
+    expect(overflow.every(width=>width<=1),JSON.stringify(overflow)).toBeTruthy();
+  }
   const first=page.locator(`tr[data-id="${setup.points[0].id}"]`);
   await expect(first.locator(`[data-column="${setup.basic.id}"]`)).toContainText('BFW');
   await first.locator(`[data-status-cell][data-column="${setup.checked.id}"]`).click();

@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS users (
   mfa_enabled INTEGER NOT NULL DEFAULT 0 CHECK(mfa_enabled IN (0,1)),
   mfa_recovery_codes_json TEXT NOT NULL DEFAULT '[]',
   theme TEXT NOT NULL DEFAULT 'industrial-pro',
+  status_focus INTEGER NOT NULL DEFAULT 0 CHECK(status_focus IN (0,1)),
   active INTEGER NOT NULL DEFAULT 1,
   sort_order INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP

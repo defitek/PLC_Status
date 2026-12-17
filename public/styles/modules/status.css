@@ -199,7 +199,6 @@
 }
 
 /* Focus keeps record data and editable values while removing secondary context. */
-.status-focus .status-inline-metrics,
 .status-focus .status-matrix-group>header small,
 .status-focus .status-matrix-scope>header small,
 .status-focus .status-comparison-empty-note { display:none; }
@@ -209,3 +208,8 @@
 .status-focus .status-functional-global>header small,
 .status-focus .status-controller-block>header small,
 .status-focus .status-matrix-unassigned-head small { display:none; }
+
+/* Fit ordinary focus tables to their container; retain scrolling for genuine column overflow. */
+.status-focus .status-matrix-table:not(.status-pivot-table) table { width:100%; }
+/* With metadata removed, the last resize handle must stay inside the table. */
+.status-focus .status-matrix-table thead th:last-child .status-column-resizer { right:0; width:8px; }

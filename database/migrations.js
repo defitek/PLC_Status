@@ -167,6 +167,7 @@ export function prepareDatabase(db, { seedDemo, demoLimit = 100 }) {
   runMigration(db, '073-status-state-sets', () => { ensureColumn(db, 'status_columns', 'state_set_id', 'INTEGER REFERENCES status_state_sets(id) ON DELETE SET NULL'); ensureStatusStateSets(db); });
   runMigration(db, '074-status-scope-pivot', () => { for (const table of ['status_groups', 'status_subgroups']) ensureColumn(db, table, 'pivot_view', 'INTEGER NOT NULL DEFAULT 0 CHECK(pivot_view IN (0,1))'); });
   runMigration(db, '075-planner-work-periods', () => { for (const table of ['planner_entries','planner_raw_entries']) ensureColumn(db,table,'work_period',"TEXT NOT NULL DEFAULT ''"); });
+  runMigration(db, '076-user-status-focus', () => ensureColumn(db, 'users', 'status_focus', 'INTEGER NOT NULL DEFAULT 0 CHECK(status_focus IN (0,1))'));
   return defaultProjectId;
 }
 

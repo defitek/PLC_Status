@@ -5304,7 +5304,7 @@ function createRepository(db, defaultProjectId) {
       return projects.map(project => ({ ...project, unread_information_count: unread.get(project.id) || 0 }));
     },
     me(id, selectedProjectId = undefined) {
-      const account = one('SELECT id,username,display_name,system_role,theme FROM users WHERE id=? AND active=1', id);
+      const account = one('SELECT id,username,display_name,system_role,theme,status_focus FROM users WHERE id=? AND active=1', id);
       if (!account) return null;
       const projects = this.availableProjects(id);
       const requestedProjectId = selectedProjectId === undefined ? activeProjectId() : asId(selectedProjectId);
@@ -5319,8 +5319,10 @@ function createRepository(db, defaultProjectId) {
     setPreference(userId, input) {
       const allowedThemes = ['industrial-pro', 'modern-light', 'dark-professional', 'siemens-inspired', 'rockwell-inspired', 'green-automation', 'amber-industrial', 'tech-purple', 'steel-blue', 'minimal-pro'];
       const theme = allowedThemes.includes(clean(input.theme)) ? clean(input.theme) : 'industrial-pro';
-      db.prepare('UPDATE users SET theme=? WHERE id=?').run(theme, userId);
-      return { theme };
+      if (Object.hasOwn(input, 'status_focus') && typeof input.status_focus !== 'boolean') throw appError('Nieprawidłowy tryb skupienia', 400);
+      if (Object.hasOwn(input, 'theme')) db.prepare('UPDATE users SET theme=? WHERE id=?').run(theme, userId);
+      if (Object.hasOwn(input, 'status_focus')) db.prepare('UPDATE users SET status_focus=? WHERE id=?').run(Number(input.status_focus), userId);
+      return one('SELECT theme,status_focus FROM users WHERE id=?', userId);
     },
     changeOwnPassword(userId, input) {
       const user = one('SELECT password_hash FROM users WHERE id=? AND active=1', asId(userId));

@@ -470,6 +470,7 @@ async function initialize() {
   try {
     state.me = await api('/api/me');
     state.projects = state.me.projects || [];
+    state.statusFocus = Boolean(state.me.status_focus);
     applyTheme(state.me.theme || 'industrial-pro');
     bindShell();
     updateIdentity();
@@ -5282,7 +5283,24 @@ function renderStatus() {
   $('#status-function-group-filter').addEventListener('change', event => { state.statusFunctionGroupFilter = event.target.value; drawStatusRows(); });
   $('#status-group-functional').addEventListener('click', configureStatusFunctionGrouping);
   $('#status-show-unassigned').addEventListener('click', event => { state.statusShowUnassigned = !state.statusShowUnassigned; event.currentTarget.classList.toggle('active-toggle', state.statusShowUnassigned); event.currentTarget.setAttribute('aria-pressed', String(state.statusShowUnassigned)); drawStatusRows(); });
-  $('#status-focus').addEventListener('click', event => { state.statusFocus = !state.statusFocus; event.currentTarget.classList.toggle('active-toggle', state.statusFocus); event.currentTarget.setAttribute('aria-pressed', String(state.statusFocus)); $('#status-panel').classList.toggle('status-focus', state.statusFocus); drawStatusRows(); });
+  $('#status-focus').addEventListener('click', async event => {
+    const button = event.currentTarget;
+    const previous = state.statusFocus;
+    state.statusFocus = !previous;
+    const refresh = () => {
+      button.classList.toggle('active-toggle', state.statusFocus);
+      button.setAttribute('aria-pressed', String(state.statusFocus));
+      $('#status-panel')?.classList.toggle('status-focus', state.statusFocus);
+      if (button.isConnected) drawStatusRows();
+    };
+    button.disabled = true;
+    refresh();
+    try {
+      const preferences = await api('/api/preferences', { method: 'PATCH', body: JSON.stringify({ status_focus: state.statusFocus }) });
+      state.me.status_focus = preferences.status_focus;
+    } catch (error) { state.statusFocus = previous; refresh(); toast(error.message, true); }
+    finally { button.disabled = false; }
+  });
   $('#status-show-empty').addEventListener('click', event => { state.statusShowEmptyGroups = !state.statusShowEmptyGroups; event.currentTarget.classList.toggle('active-toggle', state.statusShowEmptyGroups); event.currentTarget.setAttribute('aria-pressed', String(state.statusShowEmptyGroups)); drawStatusRows(); });
   $('#status-collapse-all').addEventListener('click', () => { (state.config.status_groups || []).forEach(group => { state.collapsedStatusGroups.add(`group:${group.id}`); (group.subgroups || []).forEach(subgroup => state.collapsedStatusGroups.add(`subgroup:${subgroup.id}`)); }); drawStatusRows(); });
   $('#status-expand-all').addEventListener('click', () => { state.collapsedStatusGroups.clear(); drawStatusRows(); });
@@ -5484,7 +5502,7 @@ function statusMatrixGroupMetrics(group, rows) {
 }
 
 function statusMatrixProgressHtml(metrics) {
-  if (state.statusFocus || !metrics.total) return '';
+  if (!metrics.total) return '';
   return `<span class="matrix-progress"><b>${metrics.done}/${metrics.total}</b><i><u style="width:${metrics.progress}%"></u></i><strong>${metrics.progress}%</strong></span>`;
 }
 
