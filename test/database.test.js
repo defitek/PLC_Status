@@ -1658,7 +1658,7 @@ test('Planner tracks foreign work, duration, manpower and time changes, delivers
     let pending=repository.planner(dates[0],dates[1],admin).information_queue.filter(item=>item.status==='pending');
     assert.equal(pending.length,1,'direct foreign edits enter the source manager information queue');
     repository.savePlannerDay({user_id:worker.id,plan_date:dates[0],entries:[work,{...transport,duration_hours:3.5}]},admin);
-    repository.savePlannerDay({user_id:worker.id,plan_date:dates[1],entries:[{...work,count_in_manpower:0},transport],work_start_time:'06:00',work_end_time:'17:00'},admin);
+    repository.savePlannerDay({user_id:worker.id,plan_date:dates[1],entries:[{...work,count_in_manpower:0},transport],overtime_raw_balance_override:5},admin);
     pending=repository.planner(dates[0],dates[1],admin).information_queue.filter(item=>item.status==='pending');
     assert.equal(pending.length,2,'time, transport duration and manpower edits are tracked');
     const employee=repository.me(worker.id);assert.equal(repository.notifications(employee).length,0,'draft edits require explicit handover');
@@ -1687,7 +1687,7 @@ test('Planner tracks foreign work, duration, manpower and time changes, delivers
     assert.ok(JSON.stringify(repository.plannerNotificationDetails(rawMessage.id,employee)).includes('Tylko zmiana obcego projektu RAW'));
     repository.savePlannerDay({user_id:worker.id,plan_date:dates[0],entries:[{...work,allocated_hours:4}]},admin);
     repository.createPlannerCrossProjectRequests({target_project_id:foreign.id,items:[{user_id:worker.id,plan_date:dates[0],entries:[{...work,allocated_hours:6.5}],replace_all:1}]},admin);
-    assert.throws(()=>repository.savePlannerDay({user_id:worker.id,plan_date:dates[0],entries:[],clear_all_projects:1,work_start_time:'bad',work_end_time:'bad'},admin),/HH:MM/);
+    assert.throws(()=>repository.savePlannerDay({user_id:worker.id,plan_date:dates[0],entries:[],clear_all_projects:1,overtime_raw_balance_override:'bad'},admin),/Saldo nadgodzin/);
     assert.ok(repository.planner(dates[0],dates[0],admin).cross_project_entries.some(entry=>entry.user_id===worker.id),'failed validation rolls back foreign project deletion');
     const undoIds=[];
     for(const date of dates)undoIds.push(repository.savePlannerDay({user_id:worker.id,plan_date:date,entries:[],clear_all_projects:1,absence_type:'',work_start_time:'',work_end_time:'',actual_hours_adjustment:0,overtime_raw_adjustment:0,overtime_weighted_adjustment:0,overtime_raw_balance_override:null,overtime_weighted_balance_override:null},admin).undo_history_id);
@@ -1892,11 +1892,11 @@ test('V10 supports live-safe edits, scoped notes, targeted news, passwords and P
       assert.equal(updated.title, 'Najnowszy tytuł');
       assert.throws(() => repository.saveTask(task.id, { ...stale, title: 'Stary zapis', updated_at: stale.updated_at }, admin), /zmieniony przez inną osobę/i);
 
-      repository.savePlannerDay({ user_id: worker.id, plan_date: '2026-10-08', entries: [], actual_hours_adjustment: 9, overtime_raw_adjustment: 2, overtime_weighted_adjustment: 3, adjustment_note: 'Korekta testowa' }, admin);
+      repository.savePlannerDay({ user_id: worker.id, plan_date: '2026-10-08', entries: [{activity_type:'work',allow_without_area:1,work_mode:'online',work_period:{start:'06:00',end:'15:00',break_minutes:0}}], overtime_raw_balance_override:3, overtime_weighted_balance_override:4.5, adjustment_note: 'Korekta testowa' }, admin);
       const detail = repository.planner('2026-10-08', '2026-10-08', admin).time_details.details.find(item => item.user_id === worker.id);
       assert.equal(detail.actual_hours, 9);
-      assert.equal(detail.overtime_raw, 3);
-      assert.equal(detail.overtime_weighted, 4.5);
+      assert.equal(detail.overtime_raw, 1);
+      assert.equal(detail.overtime_weighted, 1.5);
       assert.equal(detail.overtime_raw_cumulative, 3);
       assert.equal(detail.adjustment_note, 'Korekta testowa');
       repository.savePlannerHolidaysBulk({ items: [{ holiday_date: '2026-12-25', name: 'Boże Narodzenie' }] }, admin);
@@ -1931,11 +1931,11 @@ test('V11 supports assignment visibility and manual working-time balance overrid
       assert.equal(repository.saveUser(worker.id, { assignable: 1 }).assignable, 1);
 
       repository.savePlannerDay({
-        user_id: worker.id, plan_date: '2026-10-08', entries: [], work_start_time: '07:00', work_end_time: '16:00',
+        user_id: worker.id, plan_date: '2026-10-08', entries: [{activity_type:'work',allow_without_area:1,work_mode:'online',work_period:{start:'07:00',end:'16:00',break_minutes:0}}],
         overtime_raw_balance_override: 5, overtime_weighted_balance_override: 7, adjustment_note: 'Otwarcie okresu'
       }, admin);
       repository.savePlannerDay({
-        user_id: worker.id, plan_date: '2026-10-09', entries: [], work_start_time: '07:00', work_end_time: '17:30'
+        user_id: worker.id, plan_date: '2026-10-09', entries: [{activity_type:'work',allow_without_area:1,work_mode:'online',work_period:{start:'07:00',end:'17:30',break_minutes:0}}]
       }, admin);
       const planner = repository.planner('2026-10-09', '2026-10-09', admin);
       const detail = planner.time_details.details.find(item => item.user_id === worker.id);
@@ -2516,7 +2516,7 @@ test('Planner RAW plans stay private, compare changes and publish with personal 
     assert.equal(snapshot.entries.find(item => item.user_id === worker.id)?.note, 'Produkcja');
     assert.equal(snapshot.cross_project_entries.find(item => item.project_id === foreignProject.id)?.note, 'Drugi projekt snapshot');
     assert.equal(snapshot.absences.find(item => item.user_id === worker.id)?.note, 'Urlop snapshot');
-    assert.equal(snapshot.time_adjustments.find(item=>item.user_id===worker.id)?.work_start_time,'06:00');
+    assert.equal(snapshot.time_adjustments.find(item=>item.user_id===worker.id)?.overtime_weighted_balance_override,2);
 
     repository.savePlannerRawDay(raw.id, { user_id: worker.id, plan_date: planDate, entries: [{ activity_type: 'work', allow_without_area: 1, work_mode: 'online', shift: 'Noc', note: 'Wariant prywatny' }],work_start_time:'07:00',work_end_time:'17:00',overtime_weighted_balance_override:5,adjustment_note:'Korekta RAW' }, admin);
     repository.savePlannerRawDay(raw.id, { target_project_id: foreignProject.id, user_id: worker.id, plan_date: planDate, entries: [{ activity_type: 'work', allow_without_area: 1, work_mode: 'online', shift: 'Dzień', note: 'Obcy projekt RAW' }] }, admin);
@@ -2534,14 +2534,14 @@ test('Planner RAW plans stay private, compare changes and publish with personal 
     assert.throws(()=>repository.savePlannerRawDay(raw.id,{user_id:worker.id,plan_date:outsideDate,entries:[]},admin),/zakresu planu RAW/);
     assert.ok(comparison.raw_changes.length >= 4);
     assert.ok(comparison.raw_changes.some(change=>change.kind==='time'&&change.plan_date===planDate));
-    assert.equal(comparison.time_adjustments.find(item=>item.user_id===worker.id&&item.plan_date===planDate)?.work_start_time,'07:00');
+    assert.equal(comparison.time_adjustments.find(item=>item.user_id===worker.id&&item.plan_date===planDate)?.overtime_weighted_balance_override,5);
     assert.equal(comparison.entries.find(item => item.plan_date === extendedDate)?.note, 'Snapshot rozszerzenia');
     assert.equal(repository.planner(planDate, planDate, admin).entries.find(item => item.user_id === worker.id).note, 'Późniejsza produkcja', 'RAW must not mutate production before publication');
 
     const published = repository.publishPlannerRawPlan(raw.id, { notify_users: 1 }, admin);
     assert.equal(published.notified_users, 1);
     assert.equal(repository.planner(planDate, planDate, admin).entries.find(item => item.user_id === worker.id).note, 'Wariant prywatny');
-    assert.equal(repository.planner(planDate,planDate,admin).time_adjustments.find(item=>item.user_id===worker.id)?.work_start_time,'07:00');
+    assert.equal(repository.planner(planDate,planDate,admin).time_adjustments.find(item=>item.user_id===worker.id)?.overtime_weighted_balance_override,5);
     assert.equal(repository.planner(planDate,planDate,admin).time_adjustments.find(item=>item.user_id===worker.id)?.overtime_weighted_balance_override,5);
     assert.equal(repository.planner(absenceDate, absenceDate, admin).absences.find(item => item.user_id === worker.id)?.note, 'Wolne RAW');
     assert.equal(repository.planner(extendedDate, extendedDate, admin).entries.find(item => item.user_id === worker.id).note, 'Snapshot rozszerzenia');

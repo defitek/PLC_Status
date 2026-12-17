@@ -83,3 +83,44 @@ test('work periods survive production, copying, undo, RAW publication, snapshots
     assert.equal(detail().actual_hours,10.5);
   }finally{repo.close();rmSync(dir,{recursive:true,force:true});}
 });
+
+test('end-of-day balance resets preserve day and night work, including RAW and retired corrections',()=>{
+  const dir=mkdtempSync(join(tmpdir(),'plc-balance-reset-'));
+  process.env.APP_USER='admin';process.env.APP_PASSWORD='test-password';
+  const path=join(dir,'db.sqlite'),repo=openDatabase(path);
+  try {
+    const admin=repo.me(repo.authenticate('admin').id);
+    repo.savePlannerTimeSettings({planner_night_bonus_start:'22:00',planner_night_bonus_end:'06:00',planner_night_bonus_multiplier:2,planner_night_bonus_all_hours:0});
+    const dates=['2034-01-09','2034-01-10','2034-01-11'];
+    for(const shift of ['Dzień','Noc']) {
+      const worker=repo.saveUser(null,{username:shift==='Noc'?'night-reset':'day-reset',display_name:shift,password:'test-password',project_role:'user',planner_enabled:1});
+      const entry={activity_type:'work',allow_without_area:1,work_mode:'online',shift,work_period:shiftDefaults({},shift)};
+      dates.forEach(date=>repo.savePlannerDay({user_id:worker.id,plan_date:date,entries:[entry]},admin));
+      const weighted=shift==='Noc'?5:3.75,night=shift==='Noc'?6:0;
+      const verify=(report,rawBalance=0,weightedBalance=0)=>{
+        const rows=report.time_details.details.filter(row=>row.user_id===worker.id);
+        assert.equal(rows.length,3);
+        for(const row of rows){assert.equal(row.actual_hours,10.5);assert.equal(row.night_hours,night);assert.equal(row.overtime_raw,2.5);assert.equal(row.overtime_weighted,weighted);}
+        assert.equal(rows[0].overtime_raw_cumulative,2.5);
+        assert.equal(rows[1].overtime_raw_cumulative,rawBalance);
+        assert.equal(rows[1].overtime_weighted_cumulative,weightedBalance);
+        assert.equal(rows[2].overtime_raw_cumulative,rawBalance+2.5);
+        assert.equal(rows[2].overtime_weighted_cumulative,weightedBalance+weighted);
+      };
+      const reset={user_id:worker.id,plan_date:dates[1],entries:[entry],overtime_raw_balance_override:0,overtime_weighted_balance_override:0,adjustment_note:'Wypłata nadgodzin'};
+      repo.savePlannerDay({...reset,actual_hours_adjustment:-0.5,overtime_raw_adjustment:99,overtime_weighted_adjustment:99,work_start_time:'01:00',work_end_time:'02:00'},admin);
+      verify(repo.planner(dates[0],dates[2],admin));
+      // Old database/snapshot values must not silently reactivate the retired mechanism.
+      const sql=new DatabaseSync(path);
+      try{sql.prepare("UPDATE planner_time_adjustments SET actual_hours_adjustment=-0.5,overtime_raw_adjustment=99,overtime_weighted_adjustment=99,work_start_time='01:00',work_end_time='02:00' WHERE user_id=? AND plan_date=?").run(worker.id,dates[1]);}finally{sql.close();}
+      verify(repo.planner(dates[0],dates[2],admin));
+      const raw=repo.createPlannerRawPlan({name:`Reset ${shift}`,from_date:dates[0],to_date:dates[2]},admin);
+      verify(repo.plannerRawData(raw.id,dates[0],dates[2],admin));
+      repo.savePlannerRawDay(raw.id,{...reset,overtime_raw_balance_override:3,overtime_weighted_balance_override:7},admin);
+      verify(repo.plannerRawData(raw.id,dates[0],dates[2],admin),3,7);
+      verify(repo.planner(dates[0],dates[2],admin));
+      repo.publishPlannerRawPlan(raw.id,{notify_users:0},admin);
+      verify(repo.planner(dates[0],dates[2],admin),3,7);
+    }
+  }finally{repo.close();rmSync(dir,{recursive:true,force:true});}
+});

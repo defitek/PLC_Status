@@ -16,7 +16,7 @@ try {
   const entry = {activity_type:'work', allow_without_area:1, work_mode:'online', shift:'Noc', work_period:{start:'17:00',end:'04:00',break_minutes:30}};
   const scenarios = [
     ['Bez korekty', '2034-01-09', {}],
-    ['Korekta salda nadgodzin', '2034-01-10', {overtime_raw_adjustment:1}],
+    ['Korekta salda nadgodzin', '2034-01-10', {overtime_raw_balance_override:0,overtime_weighted_balance_override:0}],
     ['Korekta czasu −30 min', '2034-01-11', {actual_hours_adjustment:-0.5}]
   ];
   const results = scenarios.map(([scenario,date,adjustments]) => {
@@ -27,15 +27,13 @@ try {
   console.table(results);
   assert.equal(results[0].night_hours,6);
   assert.equal(results[0].overtime_weighted,5);
+  assert.equal(results[1].overtime_raw,2.5);
   assert.equal(results[1].night_hours,6);
   assert.equal(results[1].overtime_weighted,5);
-  assert.equal(results[2].actual_hours,10);
-  // Do not assume which part of the shift a duration correction should affect.
-  // Removing just 30 minutes from this shift cannot remove all six night hours.
-  if (!(results[2].night_hours>0)) {
-    console.error('BUG CONFIRMED: a duration correction discards all night hours and the night multiplier.');
-    process.exitCode=1;
-  }
+  assert.equal(results[2].actual_hours,10.5);
+  assert.equal(results[2].night_hours,6);
+  assert.equal(results[2].overtime_weighted,5);
+  console.log('PASS: retired corrections do not change work hours or night calculations.');
 } finally {
   repository.close();
   rmSync(directory,{recursive:true,force:true});

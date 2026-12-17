@@ -2987,7 +2987,7 @@ async function confirmAdditionalPlannerTransports(requests){
 
 function plannerDayRequest(target, entries, day = plannerDaySnapshot(target.userId, target.date),includeForeign=false) {
   if(includeForeign&&day.foreign_entries?.length)return {...plannerDayRequest(target,entries,day),copied_project_days:[...new Set(day.foreign_entries.map(entry=>Number(entry.project_id)))].map(id=>({project_id:id,entries:uniquePlannerEntries(day.foreign_entries.filter(entry=>Number(entry.project_id)===id))}))};
-  return { user_id: target.userId, plan_date: target.date, entries: uniquePlannerEntries(entries), absence_type: day.absence_type || '', absence_note: day.absence_note || '', day_comment: day.day_comment || '', actual_hours_adjustment: Number(day.actual_hours_adjustment || 0), overtime_raw_adjustment: Number(day.overtime_raw_adjustment || 0), overtime_weighted_adjustment: Number(day.overtime_weighted_adjustment || 0), work_start_time: day.work_start_time || '', work_end_time: day.work_end_time || '', overtime_raw_balance_override: day.overtime_raw_balance_override ?? null, overtime_weighted_balance_override: day.overtime_weighted_balance_override ?? null, adjustment_note: day.adjustment_note || '' };
+  return { user_id: target.userId, plan_date: target.date, entries: uniquePlannerEntries(entries), absence_type: day.absence_type || '', absence_note: day.absence_note || '', day_comment: day.day_comment || '', actual_hours_adjustment: 0, overtime_raw_adjustment: 0, overtime_weighted_adjustment: 0, work_start_time: day.work_start_time || '', work_end_time: day.work_end_time || '', overtime_raw_balance_override: day.overtime_raw_balance_override ?? null, overtime_weighted_balance_override: day.overtime_weighted_balance_override ?? null, adjustment_note: day.adjustment_note || '' };
 }
 
 async function savePlannerBulkRequests(requests, message) {
@@ -3641,9 +3641,7 @@ function updatePlannerTimePreview() {
     const periods=kind==='work'?[...new Map($$('#planner-entry-list [data-plan-activity="work"]').map(row=>[row.querySelector('[data-plan-project]').value,plannerRowPeriod(row)])).values()]:[];
     const result=calculatePeriodOvertime(periods,{base_hours:Number(settings.planner_base_hours??8),weekend,day_multiplier:rate,night:nightRules(settings)});
     const old=state.plannerCell.timeDetail||{};
-    if(kind==='work'&&periods.length&&Number(old.actual_hours_adjustment||0)){result.actual_hours=Math.max(0,result.actual_hours+Number(old.actual_hours_adjustment));result.overtime_raw=weekend?result.actual_hours:Math.max(0,result.actual_hours-Number(settings.planner_base_hours??8));result.overtime_weighted=result.overtime_raw*rate;}
     if(!weekend&&(kind==='time_off'||(kind==='work'&&!periods.length&&!$('#planner-entry-list [data-plan-activity="transport"]'))))result.overtime_raw=result.overtime_weighted=-Number(settings.planner_time_off_debit??8);
-    result.overtime_raw+=Number(old.overtime_raw_adjustment||0);result.overtime_weighted+=Number(old.overtime_weighted_adjustment||0);
     for(const [id,value] of [['#planner-raw-day',result.overtime_raw],['#planner-weighted-day',result.overtime_weighted]]){ $(id).classList.toggle('positive',value>0);$(id).classList.toggle('negative',value<0); }
     $('#planner-raw-day').textContent=`W tym dniu: ${format(result.overtime_raw)}`;
     $('#planner-weighted-day').textContent=`W tym dniu: ${format(result.overtime_weighted)}`;
@@ -3653,7 +3651,7 @@ function updatePlannerTimePreview() {
     const ordered=periods.map(p=>{const start=clockMinutes(p.start);return {start,end:clockMinutes(p.end)+(clockMinutes(p.end)<=start?1440:0)};}).sort((a,b)=>a.start-b.start);
     const overlap=ordered.some((p,i)=>i>0&&p.start<ordered[i-1].end);
     $('#planner-work-total').classList.toggle('time-overlap',overlap);
-    $('#planner-work-total').textContent=`${overlap?'Uwaga: przedziały projektów nakładają się. ':''}${Number(old.actual_hours_adjustment||0)?`Korekta historyczna: ${format(Number(old.actual_hours_adjustment))}. `:''}Praca: ${Number(result.actual_hours.toFixed(2)).toLocaleString('pl-PL')} h · w porze nocnej: ${Number(result.night_hours.toFixed(2)).toLocaleString('pl-PL')} h`;
+    $('#planner-work-total').textContent=`${overlap?'Uwaga: przedziały projektów nakładają się. ':''}Praca: ${Number(result.actual_hours.toFixed(2)).toLocaleString('pl-PL')} h · w porze nocnej: ${Number(result.night_hours.toFixed(2)).toLocaleString('pl-PL')} h`;
   }catch(error){$('#planner-raw-day').textContent=$('#planner-weighted-day').textContent='Uzupełnij poprawny przedział pracy';$('#planner-work-total').textContent=error.message;}
 }
 
@@ -3761,7 +3759,7 @@ function openPlannerCell(userId, date, targetProjectId = Number(state.me.current
   $('#planner-raw-balance').placeholder = `Aktualnie: ${Number(timeDetail.overtime_raw_cumulative || 0).toFixed(1)} h`;
   $('#planner-weighted-balance').placeholder = `Aktualnie: ${Number(timeDetail.overtime_weighted_cumulative || 0).toFixed(1)} h`;
   $('#planner-adjustment-note').value = timeDetail.adjustment_note || '';
-  const editorEntries=plannerEditorEntries(entries).map(entry=>{if(entry.work_period||entry.transport_mode==='transport_only')return entry;const hours=timeDetail.project_hours?.find(row=>Number(row.project_id)===Number(entry.project_id))?.hours;return {...entry,allocated_hours:entry.allocated_hours??(hours==null?null:Math.max(0,hours-Number(timeDetail.actual_hours_adjustment||0)/(timeDetail.project_hours?.length||1)))};});
+  const editorEntries=plannerEditorEntries(entries).map(entry=>{if(entry.work_period||entry.transport_mode==='transport_only')return entry;const hours=timeDetail.project_hours?.find(row=>Number(row.project_id)===Number(entry.project_id))?.hours;return {...entry,allocated_hours:entry.allocated_hours??(hours==null?null:Math.max(0,hours))};});
   $('#planner-entry-list').innerHTML = editorEntries.map(plannerEntryRow).join('');
   $('.planner-day-kind').hidden = false;
   $('.planner-adjustments').hidden = false;
@@ -3811,11 +3809,11 @@ async function savePlannerCell(event) {
   try {
     if (state.plannerRawPlanId) {
       const targets=absenceType?[currentProjectId]:[...new Set([currentProjectId,...projectIds])];
-      const rawTimePayload={actual_hours_adjustment:previous.actual_hours_adjustment,overtime_raw_adjustment:previous.overtime_raw_adjustment,overtime_weighted_adjustment:previous.overtime_weighted_adjustment,work_start_time:'',work_end_time:'',overtime_raw_balance_override:$('#planner-raw-balance').value===''?null:Number($('#planner-raw-balance').value),overtime_weighted_balance_override:$('#planner-weighted-balance').value===''?null:Number($('#planner-weighted-balance').value),adjustment_note:$('#planner-adjustment-note').value};
+      const rawTimePayload={actual_hours_adjustment:0,overtime_raw_adjustment:0,overtime_weighted_adjustment:0,work_start_time:'',work_end_time:'',overtime_raw_balance_override:$('#planner-raw-balance').value===''?null:Number($('#planner-raw-balance').value),overtime_weighted_balance_override:$('#planner-weighted-balance').value===''?null:Number($('#planner-weighted-balance').value),adjustment_note:$('#planner-adjustment-note').value};
       for(const projectId of targets) await api(`/api/planner/raw-plans/${state.plannerRawPlanId}/day`, { method: 'PUT', body: JSON.stringify({ target_project_id:projectId, user_id: state.plannerCell.userId, plan_date: state.plannerCell.date, entries:absenceType?[]:[...entriesForProject(projectId),...(projectId===currentProjectId?transportEntries:[])], absence_type: absenceType, absence_note: $('#planner-absence-note').value,...(projectId===currentProjectId?rawTimePayload:{}) }) });
       $('#planner-dialog').close(); toast('Prywatny plan RAW i korekty czasu zostały zaktualizowane'); await reloadPlanner(); return;
     }
-    const request = { user_id: state.plannerCell.userId, plan_date: state.plannerCell.date, entries:absenceType?[]:[...entriesForProject(currentProjectId),...transportEntries], absence_type: absenceType, absence_note: $('#planner-absence-note').value, day_comment: $('#planner-day-comment').value, actual_hours_adjustment: previous.actual_hours_adjustment, overtime_raw_adjustment: previous.overtime_raw_adjustment, overtime_weighted_adjustment: previous.overtime_weighted_adjustment, work_start_time: '', work_end_time: '', overtime_raw_balance_override: $('#planner-raw-balance').value === '' ? null : Number($('#planner-raw-balance').value), overtime_weighted_balance_override: $('#planner-weighted-balance').value === '' ? null : Number($('#planner-weighted-balance').value), adjustment_note: $('#planner-adjustment-note').value };
+    const request = { user_id: state.plannerCell.userId, plan_date: state.plannerCell.date, entries:absenceType?[]:[...entriesForProject(currentProjectId),...transportEntries], absence_type: absenceType, absence_note: $('#planner-absence-note').value, day_comment: $('#planner-day-comment').value, actual_hours_adjustment: 0, overtime_raw_adjustment: 0, overtime_weighted_adjustment: 0, work_start_time: '', work_end_time: '', overtime_raw_balance_override: $('#planner-raw-balance').value === '' ? null : Number($('#planner-raw-balance').value), overtime_weighted_balance_override: $('#planner-weighted-balance').value === '' ? null : Number($('#planner-weighted-balance').value), adjustment_note: $('#planner-adjustment-note').value };
     const saved=await api('/api/planner/day', { method: 'PUT', body: JSON.stringify(request) });
     const undoIds=saved.undo_history_id?[saved.undo_history_id]:[];
     let awaitingApproval=0;
@@ -4526,7 +4524,7 @@ function plannerDaySnapshot(userId, date) {
     entries: state.planner.entries.filter(item => item.user_id === userId && item.plan_date === date),
     absence_type: absence?.absence_type || '', absence_note: absence?.note || '',
     day_comment: (state.planner.day_comments || []).find(item => Number(item.user_id) === Number(userId) && item.plan_date === date)?.comment || '',
-    actual_hours_adjustment: Number(adjustment?.actual_hours_adjustment || 0), overtime_raw_adjustment: Number(adjustment?.overtime_raw_adjustment || 0), overtime_weighted_adjustment: Number(adjustment?.overtime_weighted_adjustment || 0),
+    actual_hours_adjustment: 0, overtime_raw_adjustment: 0, overtime_weighted_adjustment: 0,
     work_start_time: adjustment?.work_start_time || '', work_end_time: adjustment?.work_end_time || '',
     overtime_raw_balance_override: adjustment?.overtime_raw_balance_override ?? null,
     overtime_weighted_balance_override: adjustment?.overtime_weighted_balance_override ?? null,

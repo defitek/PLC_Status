@@ -2392,7 +2392,7 @@ function createRepository(db, defaultProjectId) {
       let actual = 0; let credited = 0; let overtimeRaw = 0; let overtimeWeighted = 0; let label = '';
       if (absence?.absence_type === 'time_off') {
         const debit = isWorkingDay ? timeOffDebit : 0;
-        overtimeRaw = -debit; overtimeWeighted = -debit; label = 'Wolne z nadgodzin';
+        overtimeRaw = debit ? -debit : 0; overtimeWeighted = overtimeRaw; label = 'Wolne z nadgodzin';
       } else if (absence?.absence_type === 'vacation') {
         credited = isWorkingDay ? baseHours : 0; label = 'Urlop';
       } else if (dayEntries.length) {
@@ -2406,19 +2406,10 @@ function createRepository(db, defaultProjectId) {
           }
         }
       }
-      const actualAdjustment = Number(adjustment.actual_hours_adjustment || 0);
-      const manualStart = nullableTime(adjustment.work_start_time);
-      const manualEnd = nullableTime(adjustment.work_end_time);
-      if (!absence && !fullyAllocated && manualStart && manualEnd) {
-        const [startHour, startMinute] = manualStart.split(':').map(Number);
-        const [endHour, endMinute] = manualEnd.split(':').map(Number);
-        let workedMinutes = (endHour * 60 + endMinute) - (startHour * 60 + startMinute);
-        if (workedMinutes < 0) workedMinutes += 24 * 60;
-        actual = workedMinutes / 60;
-        label = `Ręcznie ${manualStart}–${manualEnd}`;
-      } else {
-        actual = Math.max(0, actual + actualAdjustment);
-      }
+      // Legacy duration and daily overtime corrections are archival only.
+      // Work is calculated from activities; only end-of-day balances can be overridden.
+      const actualAdjustment = 0;
+      const manualStart = null, manualEnd = null;
       if (!absence && actual > 0) {
         if (!label) label = 'Korekta';
         if (isSunday || holiday) { overtimeRaw = actual; overtimeWeighted = actual * sundayHolidayMultiplier; }
@@ -2431,15 +2422,14 @@ function createRepository(db, defaultProjectId) {
       }
       let nightHours=0,nightOvertimeHours=0;
       const timedProjects=new Map();for(const entry of workEntries)if(!timedProjects.has(Number(entry.project_id)))timedProjects.set(Number(entry.project_id),entry);
-      if(!absence&&actual>0&&timedProjects.size&&[...timedProjects.values()].some(entry=>Boolean(entry.work_period))&&!actualAdjustment){
+      if(!absence&&actual>0&&timedProjects.size&&[...timedProjects.values()].some(entry=>Boolean(entry.work_period))){
         const multiplier=(isSunday||holiday)?sundayHolidayMultiplier:isSaturday?saturdayMultiplier:weekdayMultiplier;
         const missing=[...timedProjects.values()].filter(e=>e.allocated_hours==null).length;
         const periods=[...timedProjects.values()].filter(entry=>entry.work_period||Number(entry.allocated_hours??Math.max(0,actual-explicitHours)/(missing||1))>0).map(entry=>entry.work_period||periodForLegacy(entry.allocated_hours??Math.max(0,actual-explicitHours)/(missing||1),shiftDefaults(periodSettings.get(Number(entry.project_id))||{},entry.shift)));
         const timed=calculatePeriodOvertime(periods,{base_hours:baseHours,day_multiplier:multiplier,weekend:isSaturday||isSunday||holiday,night:nightRules(nightSettings)});
         overtimeRaw=timed.overtime_raw;overtimeWeighted=timed.overtime_weighted;nightHours=timed.night_hours;nightOvertimeHours=timed.night_overtime_hours;
       }
-      overtimeRaw += Number(adjustment.overtime_raw_adjustment || 0);
-      overtimeWeighted += Number(adjustment.overtime_weighted_adjustment || 0);
+
       const projectWork = new Map();
       for (const entry of workEntries) if (!projectWork.has(Number(entry.project_id))) projectWork.set(Number(entry.project_id), { project_id:Number(entry.project_id),project_code:entry.project_code || '',project_name:entry.project_name || '',work_mode:entry.work_mode,work_period:entry.work_period||'',allocated_hours:entry.allocated_hours === null || entry.allocated_hours === undefined ? null : Number(entry.allocated_hours) });
       const allocations = [...projectWork.values()];
@@ -2456,8 +2446,8 @@ function createRepository(db, defaultProjectId) {
         actual_hours: actual, credited_hours: credited, travel_hours: travelHours, night_hours:nightHours,night_overtime_hours:nightOvertimeHours,
         overtime_raw: overtimeRaw, overtime_weighted: overtimeWeighted,
         actual_hours_adjustment: actualAdjustment,
-        overtime_raw_adjustment: Number(adjustment.overtime_raw_adjustment || 0),
-        overtime_weighted_adjustment: Number(adjustment.overtime_weighted_adjustment || 0),
+        overtime_raw_adjustment: 0,
+        overtime_weighted_adjustment: 0,
         work_start_time: manualStart || '', work_end_time: manualEnd || '',
         overtime_raw_balance_override: nullableNumber(adjustment.overtime_raw_balance_override),
         overtime_weighted_balance_override: nullableNumber(adjustment.overtime_weighted_balance_override),
@@ -2541,15 +2531,10 @@ function createRepository(db, defaultProjectId) {
         ON CONFLICT(user_id,plan_date) DO UPDATE SET comment=excluded.comment,updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP`).run(userId, planDate, dayComment, currentUser.id);
       else db.prepare('DELETE FROM planner_day_comments WHERE user_id=? AND plan_date=?').run(userId, planDate);
       if (['actual_hours_adjustment', 'overtime_raw_adjustment', 'overtime_weighted_adjustment', 'work_start_time', 'work_end_time', 'overtime_raw_balance_override', 'overtime_weighted_balance_override', 'adjustment_note'].some(key => Object.hasOwn(input, key))) {
-        const actualAdjustment = Number(input.actual_hours_adjustment || 0);
-        const rawAdjustment = Number(input.overtime_raw_adjustment || 0);
-        const weightedAdjustment = Number(input.overtime_weighted_adjustment || 0);
-        const rawStart = clean(input.work_start_time);
-        const rawEnd = clean(input.work_end_time);
-        if (Boolean(rawStart) !== Boolean(rawEnd)) throw appError('Podaj jednocześnie godzinę rozpoczęcia i zakończenia pracy');
-        const workStart = rawStart ? nullableTime(rawStart) : null;
-        const workEnd = rawEnd ? nullableTime(rawEnd) : null;
-        if ((rawStart && !workStart) || (rawEnd && !workEnd)) throw appError('Godziny pracy muszą mieć format HH:MM');
+        const actualAdjustment = 0;
+        const rawAdjustment = 0;
+        const weightedAdjustment = 0;
+        const workStart = null, workEnd = null;
         const rawBalance = nullableNumber(input.overtime_raw_balance_override);
         const weightedBalance = nullableNumber(input.overtime_weighted_balance_override);
         if (input.overtime_raw_balance_override !== '' && input.overtime_raw_balance_override !== null && input.overtime_raw_balance_override !== undefined && rawBalance === null) throw appError('Saldo nadgodzin musi być liczbą');
@@ -3073,10 +3058,7 @@ function createRepository(db, defaultProjectId) {
     all(`SELECT DISTINCT work_mode FROM planner_raw_entries WHERE raw_plan_id=? AND user_id=? AND plan_date=? AND project_id!=? AND transport_mode!='transport_only'`,plan.id,userId,planDate,targetProjectId).forEach(row=>rawModes.add(row.work_mode));
     if(rawModes.size>1&&!Number(input.clear_all_projects)) throw appError('Plan RAW nie może łączyć pracy ON i OFF tego samego dnia');
     const hasTimeAdjustment=['actual_hours_adjustment','overtime_raw_adjustment','overtime_weighted_adjustment','work_start_time','work_end_time','overtime_raw_balance_override','overtime_weighted_balance_override','adjustment_note'].some(key=>Object.hasOwn(input,key));
-    const rawStart=clean(input.work_start_time); const rawEnd=clean(input.work_end_time);
-    if(hasTimeAdjustment&&Boolean(rawStart)!==Boolean(rawEnd))throw appError('Podaj jednocześnie godzinę rozpoczęcia i zakończenia pracy');
-    const workStart=rawStart?nullableTime(rawStart):null; const workEnd=rawEnd?nullableTime(rawEnd):null;
-    if(hasTimeAdjustment&&((rawStart&&!workStart)||(rawEnd&&!workEnd)))throw appError('Godziny pracy muszą mieć format HH:MM');
+    const workStart=null, workEnd=null;
     if(!Number(input.clear_all_projects))validatePlannerRawAllocatedHours(plan.id,userId,planDate,targetProjectId,normalized);
     const insert = db.prepare(`INSERT INTO planner_raw_entries(raw_plan_id,project_id,user_id,plan_date,shift,controller_group_id,work_mode,transport_mode,duration_hours,work_period,allocated_hours,activity_order,count_in_manpower,vehicle_id,note) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
     if (manageTransaction) db.exec('BEGIN IMMEDIATE');
@@ -3095,7 +3077,7 @@ function createRepository(db, defaultProjectId) {
         normalized.forEach(entry => insert.run(plan.id, targetProjectId, userId, planDate, entry.shift, entry.groupId, entry.workMode, entry.transportMode, entry.durationHours, entry.workPeriod || '', entry.allocatedHours, entry.activityOrder, entry.countInManpower, entry.vehicleId, entry.note));
       }
       if(hasTimeAdjustment){
-        const actualAdjustment=Number(input.actual_hours_adjustment||0); const rawAdjustment=Number(input.overtime_raw_adjustment||0); const weightedAdjustment=Number(input.overtime_weighted_adjustment||0);
+        const actualAdjustment=0; const rawAdjustment=0; const weightedAdjustment=0;
         const rawBalance=nullableNumber(input.overtime_raw_balance_override); const weightedBalance=nullableNumber(input.overtime_weighted_balance_override); const adjustmentNote=clean(input.adjustment_note);
         if(input.overtime_raw_balance_override!==''&&input.overtime_raw_balance_override!==null&&input.overtime_raw_balance_override!==undefined&&rawBalance===null)throw appError('Saldo nadgodzin musi być liczbą');
         if(input.overtime_weighted_balance_override!==''&&input.overtime_weighted_balance_override!==null&&input.overtime_weighted_balance_override!==undefined&&weightedBalance===null)throw appError('Saldo nadgodzin z mnożnikiem musi być liczbą');

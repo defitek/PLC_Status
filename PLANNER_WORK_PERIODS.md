@@ -39,3 +39,22 @@ Migracja `075-planner-work-periods` dodaje pole przedziału do tabel produkcyjne
 ## Weryfikacja
 
 Pełny zestaw logiki i API: 130/130. Scenariusze UI dla desktopu, laptopa i telefonu: 27/27, w tym kopiowanie, cofanie, RAW, transport, edycja zmian i responsywność. Dodatkowo sprawdzono szerokości edytora 1000, 900 i 768 px. Testy przedziałów obejmują noc przechodzącą przez północ, przerwę w tańszych godzinach, niedzielę z nocą, niezależne ustawienia projektów, rollback błędnej konfiguracji, historię sprzed migracji oraz backup i odtwarzanie. Kontrole składni i `git diff --check` przeszły.
+
+## Korekty salda na koniec dnia
+
+Godziny pracy wynikają wyłącznie z aktywności (od–do i przerwy albo zgodnego
+wstecznie przydziału godzin). Ręcznie można ustawić tylko saldo nadgodzin bez
+mnożnika oraz saldo z mnożnikiem po zakończeniu całej zmiany przypisanej do dnia.
+Najpierw naliczane są godziny i nadgodziny tej zmiany, następnie saldo jest
+zastępowane wpisaną wartością; `0` zeruje saldo, a puste pole usuwa nadpisanie.
+Kolejny dzień nalicza saldo od tak ustalonej wartości. Dotyczy to również nocy
+przechodzących przez północ oraz planów RAW.
+
+Wycofane pola `actual_hours_adjustment`, `overtime_raw_adjustment`,
+`overtime_weighted_adjustment`, `work_start_time` i `work_end_time` nie wpływają
+na obliczenia ani podgląd formularza. Stare klucze w żądaniach są ignorowane,
+a nowe zapisy przechowują dla nich wartości neutralne. Kolumny i archiwalna
+historia pozostają dla zgodności z backupami, snapshotami i cofnięciem zmian;
+przywrócenie dawnych wartości nie przywraca wycofanego mechanizmu. Raporty
+historyczne po przeliczeniu bazują na zapisanych aktywnościach, nie na dawnych
+korektach czasu. Dane produkcyjne nie są przepisywane migracją.
