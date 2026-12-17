@@ -109,7 +109,9 @@ function professionalStatusIcon(systemKey, fallback) {
     done: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="m8 12.2 2.5 2.5L16.5 9"/></svg>',
     na: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M8 12h8"/></svg>'
   };
-  return icons[systemKey] || `<i aria-hidden="true">${escapeHtml(fallback || '?')}</i>`;
+  return icons[systemKey]
+    ? icons[systemKey].replace('<svg viewBox="0 0 24 24">', '<svg viewBox="-4 -4 32 32" aria-hidden="true"><circle class="status-icon-frame" cx="12" cy="12" r="15"/>')
+    : `<svg viewBox="-4 -4 32 32" aria-hidden="true"><circle class="status-icon-frame" cx="12" cy="12" r="15"/><text x="12" y="12" text-anchor="middle" dominant-baseline="central" fill="currentColor" stroke="none" font-size="16">${escapeHtml(fallback || '?')}</text></svg>`;
 }
 function statusSymbol(value, interactive = false) {
   const [symbol, label, tone, systemKey] = statusSymbolDetails(value);
