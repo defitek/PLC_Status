@@ -197,3 +197,15 @@
   .status-create-actions>button { flex:1; }
   .status-table-view-tools .status-inline-metrics { margin-left:0; }
 }
+
+/* Focus keeps record data and editable values while removing secondary context. */
+.status-focus .status-inline-metrics,
+.status-focus .status-matrix-group>header small,
+.status-focus .status-matrix-scope>header small,
+.status-focus .status-comparison-empty-note { display:none; }
+.status-focus .status-matrix-group>header>button,
+.status-focus .status-matrix-scope>header>button { padding-block:7px; }
+.status-focus .matrix-point-name { text-align:left; overflow-wrap:anywhere; }
+.status-focus .status-functional-global>header small,
+.status-focus .status-controller-block>header small,
+.status-focus .status-matrix-unassigned-head small { display:none; }

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { openDatabase } from '../database.js';
-import { matchesStatusStates, buildStatusComparison } from '../public/modules/status-pivot.js';
+import { matchesStatusStates, buildStatusComparison, statusPivotTableHtml } from '../public/modules/status-pivot.js';
 
 Object.assign(process.env, { APP_USER: 'pivot-admin', APP_PASSWORD: 'test-password', SEED_DEMO_DATA: 'false' });
 function fixture() {
@@ -144,4 +144,17 @@ test('upgrading a pre-pivot database preserves its data and defaults every scope
     assert.ok(repo.config().status_groups.every(group => !group.pivot_view && group.subgroups.every(subgroup => !subgroup.pivot_view)));
     repo.close();
   } finally { rmSync(join(f.path, '..'), { recursive: true, force: true }); }
+});
+
+
+test('focus removes Pivot metadata rows and keeps correct spans for duplicate records and basic-only layouts',()=>{
+  const columns=[{id:1,name:'Dokument',column_role:'basic',field_type:'text'},{id:2,name:'Delivered',column_role:'subpoint',field_type:'status'}];
+  const rows=[1,2].map(id=>({id,controller_id:1,function_detail:'BFW',test_id:`S${id}`,matrix_values:{1:'BFW',2:'Done'},progress_updated_at:'2026-12-01',progress_updated_by_name:'Tester'}));
+  const state={controllers:[{id:1,group_id:1,leaf_code:'PLC1'}],controllerGroups:[{id:1,name:'Linia 1'}],config:{status_workflow_states:[]},hiddenColumns:{status:new Set()},collapsedStatusGroups:new Set(),statusColumnWidths:{}};
+  const html=fields=>statusPivotTableHtml(rows,fields,{state,escapeHtml:String,cellHtml:(item,column)=>`<button data-status-cell data-id="${item.id}" data-column="${column.id}">✓</button>`,displayDateTime:String,keyPrefix:'focus:',allColumns:columns});
+  const full=html(columns);assert.match(full,/status-comparison-updates-row/);assert.match(full,/status-comparison-actions-row/);assert.match(full,/rowspan="6"/);
+  state.statusFocus=true;
+  const focus=html(columns);assert.doesNotMatch(focus,/status-comparison-updates-row|status-comparison-actions-row|data-status-open|2026-12-01/);assert.match(focus,/rowspan="2"/);assert.match(focus,/data-id="1"/);assert.match(focus,/data-id="2"/);assert.match(focus,/Delivered/);assert.match(focus,/BFW/);
+  const basicOnly=html([columns[0]]);assert.doesNotMatch(basicOnly,/Szczegóły|szczegóły/);assert.match(basicOnly,/>Punkt</);assert.match(basicOnly,/S1/);assert.match(basicOnly,/S2/);
+  state.statusFocus=false;state.hiddenColumns.status.add('progress_updated');assert.doesNotMatch(html(columns),/status-comparison-updates-row/);assert.match(html(columns),/status-comparison-actions-row/);
 });

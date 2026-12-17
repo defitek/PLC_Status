@@ -3282,3 +3282,64 @@ test('Planner rozlicza przedziały pracy, noc i przyrost salda w edytorze dnia',
     await page.request.patch('/api/planner/work-time-settings',{data:{settings:{planner_day_start:'06:00',planner_day_end:'17:00',planner_day_break_minutes:30,planner_night_start:'17:00',planner_night_end:'04:00',planner_night_break_minutes:30,planner_night_bonus_multiplier:1.5,planner_night_bonus_start:'22:00',planner_night_bonus_end:'06:00',planner_night_bonus_all_hours:0}}});
   }
 });
+
+test('Status Skupienie zachowuje edycję i ukrywa metadane w tabelach oraz Pivocie', async({page},testInfo)=>{
+  const setup=await createPivotExample(page,`Focus-${testInfo.project.name}-${Date.now()}`);
+  const extra=await page.evaluate(async setup=>{
+    const request=async(path,body,method='POST')=>{const r=await fetch(path,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});if(!r.ok)throw new Error((await r.json()).error);return r.json();};
+    const duplicate=await request('/api/status',{controller:setup.plcs[0].code,board_id:setup.board.id,status_group_id:setup.group.id,matrix_values:{[setup.basic.id]:'BFW',[setup.delivered.id]:'Done',[setup.checked.id]:'Never checked'}});
+    const legacy=await request('/api/status',{controller:setup.plcs[0].code,board_id:setup.board.id,function_detail:'Punkt bez grupy do uzupełnienia',status:'Never checked'});
+    return {duplicate,legacy};
+  },setup);
+  await page.reload();await openView(page,'status');await page.locator(`[data-status-board="${setup.board.id}"]`).click();
+  const content=page.locator('#status-matrix-content');
+  await expect(page.locator('#status-focus')).toHaveAttribute('aria-pressed','false');
+  await expect(content.locator('.matrix-row-action').first()).toBeVisible();
+  await expect(content.locator('.matrix-last-update').first()).toBeVisible();
+  await page.locator('#status-focus').click();
+  await expect(page.locator('#status-focus')).toHaveAttribute('aria-pressed','true');
+  await expect(content.locator('.matrix-row-action,.matrix-last-update,[data-status-open]')).toHaveCount(0);
+  await expect(content.locator('.matrix-progress')).toHaveCount(0);
+  const first=page.locator(`tr[data-id="${setup.points[0].id}"]`);
+  await expect(first.locator(`[data-column="${setup.basic.id}"]`)).toContainText('BFW');
+  await first.locator(`[data-status-cell][data-column="${setup.checked.id}"]`).click();
+  await page.locator('[data-matrix-status-value="Done"]').click();
+  await expect(page.locator('.matrix-status-popover')).not.toBeVisible();
+  await expect(page.locator('#status-focus')).toHaveAttribute('aria-pressed','true');
+  await expect(content.locator('[data-status-open],.matrix-last-update')).toHaveCount(0);
+  await first.locator('td').first().click();await expect(page.locator('#modal')).not.toBeVisible();
+  for(const mode of ['within','global','']){
+    await page.locator('#status-group-functional').click();await page.locator('#action-fields [name="mode"]').selectOption(mode);await page.locator('#action-submit').click();
+    await expect(page.locator('#status-focus')).toHaveAttribute('aria-pressed','true');await expect(content.locator('[data-status-open],.matrix-last-update')).toHaveCount(0);
+  }
+  await page.locator('#status-show-unassigned').click();
+  await expect(content.locator(`tr[data-id="${extra.legacy.id}"]`)).toContainText('Punkt bez grupy');
+  await content.locator(`tr[data-id="${extra.legacy.id}"] [data-status-legacy]`).click();
+  await page.locator('[data-matrix-status-value="Done"]').click();
+  await expect(page.locator('.matrix-status-popover')).not.toBeVisible();
+  await openView(page,'tasks');await openView(page,'status');
+  await expect(page.locator('#status-focus')).toHaveAttribute('aria-pressed','true');
+  await page.locator('#status-focus').click();
+  await expect(content.locator('.matrix-row-action').first()).toBeVisible();
+  await expect(content.locator('.matrix-last-update').first()).toBeVisible();
+  await page.evaluate(async setup=>{for(const [path,item] of [[`/api/status-groups/${setup.group.id}`,setup.group],[`/api/status-groups/${setup.group.id}/subgroups/${setup.subgroup.id}`,setup.subgroup]]){const r=await fetch(path,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({...item,pivot_view:1})});if(!r.ok)throw new Error((await r.json()).error);}},setup);
+  await page.reload();await openView(page,'status');await page.locator(`[data-status-board="${setup.board.id}"]`).click();
+  const pivot=page.locator(`[data-status-matrix-group="${setup.group.id}"] .direct .status-pivot-table`);
+  await expect(pivot.locator('.status-comparison-actions-row').first()).toBeVisible();
+  await page.locator('#status-focus').click();
+  await expect(content.locator('.status-comparison-updates-row,.status-comparison-actions-row,[data-status-open]')).toHaveCount(0);
+  await expect(pivot.locator(`[data-status-comparison-scope="plc:${setup.plcs[0].id}"] > th`)).toHaveAttribute('rowspan','2');
+  await pivot.locator(`[data-status-cell][data-id="${extra.duplicate.id}"][data-column="${setup.checked.id}"]`).click();
+  await page.locator('[data-matrix-status-value="Done"]').click();
+  await expect(page.locator('.matrix-status-popover')).not.toBeVisible();
+  await expect(pivot.locator(`[data-status-cell][data-id="${extra.duplicate.id}"]`)).toHaveCount(2);
+  await expect(page.locator('#status-focus')).toHaveAttribute('aria-pressed','true');
+  await expect(content.locator('.status-comparison-updates-row,.status-comparison-actions-row')).toHaveCount(0);
+  await expectViewportContained(page);
+  await page.screenshot({path:`/tmp/plc-focus-${testInfo.project.name}.png`});
+  await page.locator('#status-focus').click();
+  await expect(pivot.locator('.status-comparison-updates-row').first()).toBeVisible();
+  await expect(pivot.locator('.status-comparison-actions-row').first()).toBeVisible();
+  const data=await page.evaluate(async setup=>{const rows=await fetch(`/api/status?board_id=${setup.board.id}`).then(r=>r.json());return {original:rows.find(r=>r.id===setup.points[0].id).matrix_values[setup.checked.id],duplicate:rows.find(r=>r.id===setup.duplicateId).matrix_values[setup.checked.id],legacy:rows.find(r=>r.id===setup.legacyId).status};},{...setup,duplicateId:extra.duplicate.id,legacyId:extra.legacy.id});
+  expect(data).toEqual({original:'Done',duplicate:'Done',legacy:'Done'});
+});
