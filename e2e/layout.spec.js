@@ -3355,3 +3355,33 @@ test('Status Skupienie zachowuje edycję i ukrywa metadane w tabelach oraz Pivoc
   const data=await page.evaluate(async setup=>{const rows=await fetch(`/api/status?board_id=${setup.board.id}`).then(r=>r.json());return {original:rows.find(r=>r.id===setup.points[0].id).matrix_values[setup.checked.id],duplicate:rows.find(r=>r.id===setup.duplicateId).matrix_values[setup.checked.id],legacy:rows.find(r=>r.id===setup.legacyId).status};},{...setup,duplicateId:extra.duplicate.id,legacyId:extra.legacy.id});
   expect(data).toEqual({original:'Done',duplicate:'Done',legacy:'Done'});
 });
+
+
+test('Ikony stanów mają wspólny rozmiar i środek we wszystkich motywach i kontekstach', async ({page}) => {
+  await openView(page,'status');
+  const errors = await page.evaluate(() => {
+    const source = [...document.querySelectorAll('.status-symbol')].filter(icon=>icon.querySelector('svg'));
+    if (!source.length) return ['Brak ikon do sprawdzenia'];
+    const themes=['industrial-pro','modern-light','dark-professional','siemens-inspired','rockwell-inspired','green-automation','amber-industrial','tech-purple','steel-blue','minimal-pro'];
+    const contexts=['matrix-cell','status-symbol-legend','status-symbol-legend compact','status-subpoint-field','matrix-status-options','meeting-selection-table','status-comparison-value'];
+    const fixture=document.createElement('dialog');document.body.append(fixture);fixture.showModal();
+    const errors=[];const previous=document.documentElement.dataset.theme;
+    try {
+      for(const context of contexts){
+        const holder=document.createElement('div');holder.className=context;
+        const parent=context==='matrix-status-options'?document.createElement('button'):document.createElement('span');holder.append(parent);
+        source.forEach(icon=>parent.append(icon.cloneNode(true)));fixture.append(holder);
+      }
+      for(const theme of themes){
+        document.documentElement.dataset.theme=theme;
+        for(const icon of fixture.querySelectorAll('.status-symbol')){
+          const box=icon.getBoundingClientRect(),svg=icon.querySelector('svg'),frame=svg.querySelector('.status-icon-frame');
+          const center=new DOMPoint(12,12).matrixTransform(svg.getScreenCTM());
+          if(Math.abs(box.width-24)>.1||Math.abs(box.height-24)>.1||Math.abs(center.x-box.x-box.width/2)>.1||Math.abs(center.y-box.y-box.height/2)>.1||!frame)errors.push(`${theme}: ${icon.parentElement.parentElement.className}`);
+        }
+      }
+    } finally {fixture.close();fixture.remove();document.documentElement.dataset.theme=previous;}
+    return errors;
+  });
+  expect(errors).toEqual([]);
+});

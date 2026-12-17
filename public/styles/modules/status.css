@@ -175,7 +175,7 @@
 .status-comparison-point { min-height:30px; }
 .status-comparison-value { min-height:30px; }
 .status-comparison-value.status>button[data-status-cell] { width:30px; min-height:30px; margin:auto; padding:2px; }
-.status-comparison-value .status-symbol { width:23px; height:23px; }
+
 .status-comparison-value.text>button[data-status-cell] { min-height:30px; padding:2px; text-align:left; }
 .status-comparison-value.text .matrix-text-value { white-space:normal; overflow-wrap:anywhere; }
 .status-comparison-detail-only { display:grid; place-items:center; color:var(--muted); }

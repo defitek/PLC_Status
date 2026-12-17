@@ -304,7 +304,7 @@
 .meeting-selection-table td { vertical-align:middle; white-space:nowrap; }
 .meeting-selection-table td.maincell { min-width:220px; white-space:normal; }
 .meeting-selection-table td.maincell small { display:block; margin-top:2px; color:var(--muted); }
-.meeting-selection-table .status-symbol { width:20px; height:20px; flex-basis:20px; font-size:12px; }
+
 
 /* Podsumowanie odprawy */
 .meeting-summary-head {
