@@ -6,7 +6,7 @@ import { createStatusStateSetUI } from './modules/status-state-sets.js?v=1.0.0';
 import { createStatusColumnUI } from './modules/status-columns.js?v=1.1.0';
 import { createStatusConfiguratorUI } from './modules/status-configurator.js?v=1.3.0';
 import { createStatusDefaultUI } from './modules/status-defaults.js?v=2.2.0';
-import { createStatusBoardUI } from './modules/status-boards.js?v=1.4.0';
+import { createStatusBoardUI } from './modules/status-boards.js?v=1.4.1';
 import { parseStatusLayoutText, serializeStatusLayoutText } from './modules/status-layout-text.js?v=1.0.0';
 import { createTableTools } from './modules/table-tools.js?v=1.9.0';
 import {
@@ -5252,7 +5252,7 @@ function renderStatus() {
   const unassignedCount = boardStatusRows().filter(item => !item.status_group_id).length;
   const groupingLabels = { global: 'Grupowanie: globalne', within: 'Grupowanie: wewnątrz grup' };
   $('#content').innerHTML = `<div class="panel status-matrix-panel ${state.statusFocus ? 'status-focus' : ''}" id="status-panel">
-    <div class="toolbar module-toolbar status-main-toolbar">
+    <div class="toolbar module-toolbar announcement-tabs workspace-tabs status-main-toolbar">
       ${statusBoardsUI.tabs(true)}
       <div class="status-search-tools" role="group" aria-label="Wyszukiwanie i filtrowanie">
         <input id="status-matrix-search" class="compact-search" type="search" aria-label="Szukaj punktu lub wartości" placeholder="Szukaj punktu lub wartości…" value="${escapeHtml(state.statusMatrixQuery)}">

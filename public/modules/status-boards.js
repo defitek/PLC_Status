@@ -17,8 +17,7 @@ export function createStatusBoardUI({ state, $, $$, escapeHtml: esc, api, uiForm
   function tabs(inline = false) {
     const selected = current();
     if (!selected) return '';
-    const manager = ['system_admin', 'project_admin', 'moderator'].includes(state.me.role);
-    return `<div class="${inline ? 'status-board-inline' : 'status-board-bar'}"><div class="status-board-tabs" role="group" aria-label="Tablice statusu">${all().filter(board => board.active).map(board => `<button type="button" class="secondary ${board.id === selected.id ? 'active-toggle' : ''}" data-status-board="${board.id}" aria-pressed="${board.id === selected.id}">${esc(board.name)}</button>`).join('')}</div>${manager ? '<div class="status-board-actions"><button class="mini" type="button" data-status-board-new>+ Tablica</button></div>' : ''}</div>`;
+    return `<div class="${inline ? 'status-board-inline' : 'status-board-bar'}"><div class="status-board-tabs workspace-view-switch" role="group" aria-label="Tablice statusu">${all().filter(board => board.active).map(board => `<button type="button" class="secondary ${board.id === selected.id ? 'active-toggle active' : ''}" data-status-board="${board.id}" aria-pressed="${board.id === selected.id}">${esc(board.name)}</button>`).join('')}</div></div>`;
   }
   async function edit(id = null) {
     const board = id ? all().find(item => item.id === Number(id)) : null;
