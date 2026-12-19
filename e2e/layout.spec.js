@@ -3477,3 +3477,19 @@ test('Menu zachowuje użytkownika, wylogowanie i autora w małym oknie',async({p
   expect(separation).toBeGreaterThanOrEqual(12);
   await page.locator('.sidebar #logout').click();await page.waitForURL('**/login.html');
 });
+
+test('Zwijanie menu zachowuje pionowe pozycje i zmienia wylogowanie na ikonę',async({page})=>{
+  await page.setViewportSize({width:1440,height:900});
+  if(!await page.locator('body').evaluate(el=>el.classList.contains('sidebar-collapsed')))await page.locator('#sidebar-pin').click();
+  const logout=page.locator('.sidebar #logout');
+  await expect(logout.locator('.logout-icon')).toBeVisible();await expect(logout.locator('.logout-label')).toBeHidden();
+  await expect(logout).toHaveAttribute('title','Wyloguj');await expect(logout).toHaveAccessibleName('Wyloguj');
+  const geometry=()=>page.locator('.sidebar').evaluate(sidebar=>[...sidebar.querySelectorAll('#sidebar-pin,.select-label,#nav>button:not([hidden]),.sidebar-identity,.app-credit')].map(el=>({key:el.dataset.view||el.id||el.className,top:el.getBoundingClientRect().top,height:el.getBoundingClientRect().height})));
+  const before=await geometry();
+  await page.locator('#sidebar-pin').click();await expect(page.locator('body')).not.toHaveClass(/sidebar-collapsed/);
+  await expect(logout.locator('.logout-label')).toBeVisible();await expect(page.locator('.sidebar #me')).toBeVisible();
+  const after=await geometry();expect(after.map(row=>row.key)).toEqual(before.map(row=>row.key));
+  for(let i=0;i<before.length;i++){expect(Math.abs(after[i].top-before[i].top),before[i].key).toBeLessThanOrEqual(1);expect(Math.abs(after[i].height-before[i].height),before[i].key).toBeLessThanOrEqual(1);}
+  await page.locator('#sidebar-pin').click();
+  const again=await geometry();for(let i=0;i<before.length;i++)expect(Math.abs(again[i].top-before[i].top),before[i].key).toBeLessThanOrEqual(1);
+});

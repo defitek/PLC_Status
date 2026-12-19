@@ -172,3 +172,19 @@ test('Pivot omits a redundant scope column only for an explicitly selected singl
   state.controller='all';assert.match(render([row]),/Obszar \/ sterownik/);
   state.controller='group:1';assert.match(render([row,{...row,id:2,controller_id:2}]),/Obszar \/ sterownik/);
 });
+
+test('Pivot groups every populated area if any area has multiple PLCs, but never groups single-PLC areas alone',()=>{
+  const columns=[{id:1,name:'Dokument',column_role:'basic',field_type:'text'},{id:2,name:'Checked',column_role:'subpoint',field_type:'status'}];
+  const state={controller:'all',controllers:[{id:1,group_id:1,code:'A1'},{id:2,group_id:1,code:'A2'},{id:3,group_id:2,code:'B1'}],controllerGroups:[{id:1,name:'Linia A'},{id:2,name:'Linia B'}],config:{},hiddenColumns:{status:new Set()},collapsedStatusGroups:new Set()};
+  const point=(id,controller_id)=>({id,controller_id,function_detail:'BFW',matrix_values:{1:'BFW',2:'Done'}});
+  const render=rows=>statusPivotTableHtml(rows,columns,{state,escapeHtml:String,cellHtml:()=>'<button>✓</button>',displayDateTime:String,keyPrefix:'test:'});
+  const single=[point(1,1),point(2,3)];
+  assert.doesNotMatch(render(single),/class="status-comparison-area"/);
+  assert.doesNotMatch(render([...single,point(4,1)]),/class="status-comparison-area"/,'duplicate records on a PLC do not count as another PLC');
+  const mixed=[...single,point(3,2)];
+  const html=render(mixed);assert.equal((html.match(/class="status-comparison-area"/g)||[]).length,2);
+  assert.match(html,/data-status-global-toggle="test:comparison-area:2"/);
+  state.collapsedStatusGroups.add('test:comparison-area:2');
+  assert.doesNotMatch(render(mixed),/data-status-comparison-scope="plc:3"/);
+  assert.match(render(single),/data-status-comparison-scope="plc:3"/,'no headings means stale collapse state cannot hide a scope');
+});

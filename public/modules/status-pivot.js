@@ -142,8 +142,10 @@ export function statusPivotTableHtml(rows, columns, { state, escapeHtml: esc, ce
       return values + updates + actions;
     }).join('');
   };
+  const hasMultipleControllers = node => node.scopes.filter(scope=>!scope.wholeArea && scope.key!=='plc:0').length>1 || node.children.some(hasMultipleControllers);
+  const groupAreas = showScope && model.roots.some(hasMultipleControllers);
   function areaHtml(node, depth) {
-    const heading = node.count > 1 && (node.scopes.length > 0 || node.children.length > 1);
+    const heading = groupAreas && (node.scopes.length > 0 || node.children.length > 1);
     const key = `${keyPrefix}comparison-area:${node.id}`, collapsed = heading && state.collapsedStatusGroups.has(key);
     const header = heading ? `<tr class="status-comparison-area"><th class="status-comparison-scope-label" scope="row" style="--scope-depth:${Math.min(depth, 3)}"><button type="button" data-status-global-toggle="${esc(key)}" aria-expanded="${!collapsed}"><i>${collapsed ? '▸' : '▾'}</i><span>${esc(node.label)}</span></button></th><td colspan="${model.documents.length * slots.length}">${node.count} zakresów</td></tr>` : '';
     return header + (collapsed ? '' : node.scopes.map(scope => scopeHtml(scope, depth + Number(heading))).join('') + node.children.map(child => areaHtml(child, depth + Number(heading))).join(''));
