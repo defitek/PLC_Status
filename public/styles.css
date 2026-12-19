@@ -2282,3 +2282,23 @@ input:is([type=checkbox],[type=radio]) { accent-color:var(--blue); cursor:pointe
 .pagehead { margin-bottom:3px; gap:8px; }
 .pagehead .page-actions { min-height:30px; }
 main { padding-top:8px; }
+
+/* Keep account controls and credits visible; scroll module navigation independently. */
+.sidebar { overflow:hidden; }
+.sidebar>#nav { flex:1 1 auto; min-height:0; overflow-y:auto; overflow-x:hidden; }
+.sidebar>.select-label,.sidebar>.sidebar-pin,.sidebar>.app-credit { flex-shrink:0; }
+.sidebar #nav>[data-view="account"] { margin-top:14px; border-top:1px solid var(--line); }
+.sidebar-identity { flex-wrap:wrap; }
+.sidebar-identity #me { flex:1; min-width:0; }
+.sidebar-identity #logout { flex:0 0 auto; margin-left:auto; }
+body.sidebar-collapsed .sidebar-identity { justify-content:center; padding-inline:0; gap:5px; }
+body.sidebar-collapsed .sidebar-identity #logout { width:100%; margin:0; font-size:9px; }
+@media(max-width:1024px) {
+  .sidebar { height:calc(100dvh - 64px); max-height:calc(100dvh - 64px); }
+  body.nav-open .sidebar-identity #me { display:block; }
+  body.nav-open .sidebar-identity { flex-wrap:nowrap; justify-content:flex-start; }
+  body.nav-open .sidebar-identity #logout { width:auto; margin-left:auto; }
+  body.nav-open .sidebar .app-credit b { display:block; }
+  body.nav-open .sidebar .app-credit::after { content:none; }
+  body.nav-open .sidebar .app-credit { width:auto; margin-inline:0; text-align:left; }
+}

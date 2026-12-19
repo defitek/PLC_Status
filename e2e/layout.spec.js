@@ -3463,3 +3463,17 @@ test('Pivot ukrywa kolumnę zakresu dla jednego wybranego PLC i przywraca ją dl
   await expect(pivot.locator('thead')).toContainText('Obszar / sterownik');
   await expectViewportContained(page);
 });
+
+test('Menu zachowuje użytkownika, wylogowanie i autora w małym oknie',async({page})=>{
+  await expect(page.locator('.topbar #logout')).toHaveCount(0);
+  await expect(page.locator('.sidebar-identity #logout')).toHaveCount(1);
+  await page.setViewportSize({width:768,height:600});
+  await page.locator('#mobile-menu').click();
+  for(const selector of ['.sidebar #me','.sidebar #logout','.sidebar .app-credit b']){
+    const item=page.locator(selector);await expect(item).toBeVisible();
+    const box=await item.boundingBox();expect(box.y).toBeGreaterThanOrEqual(64);expect(box.y+box.height).toBeLessThanOrEqual(600);
+  }
+  const separation=await page.locator('#nav [data-view="account"]').evaluate(el=>parseFloat(getComputedStyle(el).marginTop));
+  expect(separation).toBeGreaterThanOrEqual(12);
+  await page.locator('.sidebar #logout').click();await page.waitForURL('**/login.html');
+});
