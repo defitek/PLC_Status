@@ -6216,7 +6216,7 @@ function createRepository(db, defaultProjectId) {
     },
     savePlannerTimeSettings(values) {
       const keys=Object.keys(values||{});
-      if(!keys.length||keys.some(key=>!SHIFT_SETTING_KEYS.includes(key)&&!NIGHT_SETTING_KEYS.includes(key)))throw appError('Nieprawidłowe ustawienia czasu pracy');
+      if(!keys.length||keys.some(key=>!SHIFT_SETTING_KEYS.includes(key)&&!NIGHT_SETTING_KEYS.includes(key)&&!globalPlannerSettingKeys.includes(key)))throw appError('Nieprawidłowe ustawienia czasu pracy');
       const current=Object.fromEntries([...all('SELECT key,value FROM settings WHERE project_id=?',activeProjectId()),...all('SELECT key,value FROM system_settings')].map(row=>[row.key,row.value]));
       const next={...current,...values};
       try{shiftDefaults(next,'Dzień');shiftDefaults(next,'Noc');const night=nightRules(next);if(clockMinutes(night.start)===null||clockMinutes(night.end)===null||night.start===night.end)throw new Error('Początek i koniec pory nocnej muszą być różne');}catch(error){throw appError(error.message);}

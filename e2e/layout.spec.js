@@ -3393,3 +3393,32 @@ test('Ikony stanów mają wspólny rozmiar i środek we wszystkich motywach i ko
   });
   expect(errors).toEqual([]);
 });
+
+test('Normy czasu pracy zapisują wszystkie pola wyłącznie wspólnym przyciskiem Zapisz',async({page})=>{
+  const initial=await page.evaluate(()=>fetch('/api/config').then(r=>r.json()).then(data=>data.settings));
+  const keys=['planner_online_hours','planner_base_hours','planner_night_bonus_start','planner_night_bonus_end','planner_night_bonus_multiplier'];
+  try {
+    await openView(page,'settings');await page.locator('[data-config-panel="planner_global"]').click();
+    const form=page.locator('#planner-norms-form');
+    await expect(form.locator('button')).toHaveCount(1);await expect(form.getByRole('button',{name:'Zapisz',exact:true})).toBeVisible();
+    await form.locator('[name="planner_online_hours"]').fill('11');
+    await form.locator('[name="planner_base_hours"]').fill('0');
+    await form.locator('[name="planner_night_bonus_start"]').fill('21:00');
+    await form.locator('[name="planner_night_bonus_end"]').fill('05:00');
+    await form.locator('[name="planner_night_bonus_multiplier"]').fill('2.5');
+    await form.locator('[name="planner_online_hours"]').focus();
+    const unsaved=await page.evaluate(()=>fetch('/api/config').then(r=>r.json()).then(data=>data.settings));
+    for(const key of keys)expect(unsaved[key]).toBe(initial[key]);
+    await page.locator('#config-full-close').click();await page.locator('[data-config-panel="planner_global"]').click();
+    await expect(form.locator('[name="planner_online_hours"]')).toHaveValue(String(initial.planner_online_hours));
+    for(const [key,value] of Object.entries({planner_online_hours:'11',planner_base_hours:'0',planner_night_bonus_start:'21:00',planner_night_bonus_end:'05:00',planner_night_bonus_multiplier:'2.5'}))await form.locator(`[name="${key}"]`).fill(value);
+    await Promise.all([page.waitForResponse(r=>r.url().endsWith('/api/planner/work-time-settings')&&r.request().method()==='PATCH'&&r.ok()),form.getByRole('button',{name:'Zapisz',exact:true}).click()]);
+    await expect(page.locator('#toast')).toHaveText('Ustawienia czasu pracy zostały zapisane');
+    await page.locator('#config-full-close').click();await page.locator('[data-config-panel="planner_global"]').click();
+    await expect(form.locator('[name="planner_base_hours"]')).toHaveValue('0');
+    await expect(form.locator('[name="planner_night_bonus_multiplier"]')).toHaveValue('2.5');
+    await expect(form.locator('[name="planner_night_bonus_start"]')).toHaveValue('21:00');
+  }finally{
+    await page.evaluate(async({initial,keys})=>{await fetch('/api/planner/work-time-settings',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({settings:Object.fromEntries(keys.map(key=>[key,initial[key]]))})});},{initial,keys});
+  }
+});

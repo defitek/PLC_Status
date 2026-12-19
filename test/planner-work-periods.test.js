@@ -253,3 +253,21 @@ test('balance charts use the final visible daily balance per CW, preserving nega
     assert.deepEqual(narrowed.rows[0].weightedBalance,[-3.75,0]);
   }
 });
+
+test('global work norms and night rules save atomically, including zero and invalid input rollback',()=>{
+  const dir=mkdtempSync(join(tmpdir(),'plc-norms-save-'));
+  process.env.APP_USER='admin';process.env.APP_PASSWORD='test-password';
+  const repo=openDatabase(join(dir,'db.sqlite'));
+  try {
+    repo.savePlannerTimeSettings({planner_online_hours:11,planner_base_hours:0,planner_weekday_multiplier:1.75,planner_night_bonus_start:'21:00',planner_night_bonus_end:'05:00',planner_night_bonus_multiplier:2.5});
+    const settings=repo.config().settings;
+    assert.equal(Number(settings.planner_online_hours),11);assert.equal(Number(settings.planner_base_hours),0);
+    assert.equal(settings.planner_night_bonus_start,'21:00');assert.equal(Number(settings.planner_night_bonus_multiplier),2.5);
+    assert.throws(()=>repo.savePlannerTimeSettings({planner_online_hours:12,planner_night_bonus_multiplier:99}));
+    assert.equal(Number(repo.config().settings.planner_online_hours),11);
+    assert.throws(()=>repo.savePlannerTimeSettings({planner_night_bonus_multiplier:3,planner_base_hours:25}));
+    assert.equal(Number(repo.config().settings.planner_night_bonus_multiplier),2.5);
+    assert.throws(()=>repo.savePlannerTimeSettings({planner_online_hours:12,planner_night_bonus_start:'05:00',planner_night_bonus_end:'05:00'}));
+    assert.equal(Number(repo.config().settings.planner_online_hours),11);
+  }finally{repo.close();rmSync(dir,{recursive:true,force:true});}
+});
