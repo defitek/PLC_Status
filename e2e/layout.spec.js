@@ -1350,19 +1350,27 @@ test('Planner przelicza godziny po dodaniu święta i dla ręcznie wybranego okr
   await expect(page.locator('.hours-rules')).toContainText('Transport: tylko pula „Podróże służbowe”, bez nadgodzin');
   await page.locator('#planner-hours-charts-open').click();
   await expect(page.locator('#planner-hours-charts-dialog')).toBeVisible();
-  await expect(page.locator('.hours-line-chart')).toHaveCount(7);
+  await expect(page.locator('.hours-line-chart')).toHaveCount(9);
+  for(const [key,title] of [['rawBalance','Saldo nadgodzin bez mnożnika'],['weightedBalance','Saldo nadgodzin z mnożnikiem']]){
+    const card=page.locator('.hours-chart-card').filter({has:page.getByRole('heading',{name:new RegExp(title)})});
+    await expect(card).toBeVisible();await expect(card).toContainText('stan na koniec CW');
+    await card.locator('summary').click();await card.locator(`[data-chart-select="${key}"][data-chart-select-value="none"]`).click();
+    await expect(card.locator('.chart-person-series')).toHaveCount(0);
+    await card.locator(`[data-chart-select="${key}"][data-chart-select-value="all"]`).click();
+    await expect(card.locator('.chart-person-series').first()).toBeVisible();await card.locator('summary').click();
+  }
   await page.locator('[data-hours-filter="visible"] summary').click();
   await page.locator('[data-chart-select="visible"][data-chart-select-value="none"]').click();
   await expect(page.locator('.hours-chart-card:visible')).toHaveCount(0);
   await expect(page.locator('[data-hours-filter="visible"]')).toHaveAttribute('open','');
   await page.locator('[data-chart-select="visible"][data-chart-select-value="all"]').click();
-  await expect(page.locator('.hours-chart-card:visible')).toHaveCount(7);
+  await expect(page.locator('.hours-chart-card:visible')).toHaveCount(9);
   await page.locator('[data-chart-visible="travel"]').uncheck();
   await expect(page.locator('[data-hours-filter="visible"]')).toHaveAttribute('open','');
-  await expect(page.locator('.hours-chart-card:visible')).toHaveCount(6);
+  await expect(page.locator('.hours-chart-card:visible')).toHaveCount(8);
   await page.locator('[data-chart-visible="travel"]').check();
   await expect(page.locator('[data-hours-filter="visible"]')).toHaveAttribute('open','');
-  await expect(page.locator('.hours-chart-card:visible')).toHaveCount(7);
+  await expect(page.locator('.hours-chart-card:visible')).toHaveCount(9);
   await page.locator('[data-hours-filter="visible"] summary').click();
   await page.locator('[data-hours-filter="users-weekly"] summary').click();
   await page.locator('[data-chart-select="weekly"][data-chart-select-value="none"]').click();

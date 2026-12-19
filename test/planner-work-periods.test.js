@@ -198,6 +198,7 @@ test('statistics and chart totals retain prior balance corrections when narrowin
         for(const mode of ['weekly','cumulative']){
           const series=buildPlannerHoursWeeklyData(report,mode,{weekLabel:()=> 'CW2 / 2034'}).rows.find(row=>row.id===worker.id);
           assert.deepEqual(series.weekly,[10.5]);assert.deepEqual(series.rawOvertime,[2.5]);assert.deepEqual(series.overtime,[weighted]);
+          assert.deepEqual(series.rawBalance,[expectedRaw]);assert.deepEqual(series.weightedBalance,[expectedWeighted]);
         }
       };
       verify(repo.planner(dates[2],dates[2],admin).time_details);
@@ -231,4 +232,24 @@ test('weekly and cumulative earned-overtime charts do not treat balance resets a
   assert.deepEqual(weekly.rawOvertime,[5,2.5]);assert.deepEqual(weekly.overtime,[10,5]);
   const cumulative=buildPlannerHoursWeeklyData(report,'cumulative',options).rows[0];
   assert.deepEqual(cumulative.rawOvertime,[5,7.5]);assert.deepEqual(cumulative.overtime,[10,15]);
+});
+
+
+test('balance charts use the final visible daily balance per CW, preserving negatives and resets in both modes',()=>{
+  const report={users:[{user_id:1,display_name:'Test'}],details:[
+    {user_id:1,date:'2034-01-16',overtime_raw_cumulative:-2.5,overtime_weighted_cumulative:-3.75},
+    {user_id:1,date:'2034-01-09',overtime_raw_cumulative:25,overtime_weighted_cumulative:50},
+    {user_id:1,date:'2034-01-10',overtime_raw_balance_override:0,overtime_weighted_balance_override:7,overtime_raw_cumulative:0,overtime_weighted_cumulative:7},
+    {user_id:1,date:'2034-01-23',overtime_raw_balance_override:0,overtime_weighted_balance_override:0,overtime_raw_cumulative:0,overtime_weighted_cumulative:0}
+  ]};
+  const options={weekLabel:date=>date<'2034-01-16'?'CW2':date<'2034-01-23'?'CW3':'CW4'};
+  for(const mode of ['weekly','cumulative']){
+    const chart=buildPlannerHoursWeeklyData(report,mode,options);
+    assert.deepEqual(chart.weeks,['CW2','CW3','CW4']);
+    assert.deepEqual(chart.rows[0].rawBalance,[0,-2.5,0]);
+    assert.deepEqual(chart.rows[0].weightedBalance,[7,-3.75,0]);
+    const narrowed=buildPlannerHoursWeeklyData({...report,details:report.details.filter(row=>row.date>='2034-01-16')},mode,options);
+    assert.deepEqual(narrowed.rows[0].rawBalance,[-2.5,0]);
+    assert.deepEqual(narrowed.rows[0].weightedBalance,[-3.75,0]);
+  }
 });

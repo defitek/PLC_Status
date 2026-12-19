@@ -71,3 +71,9 @@ poza zakresem snapshotu i uwzględnia wcześniejsze prywatne korekty.
 Wykresy nadgodzin pokazują godziny wypracowane w wybranym zakresie, per CW lub
 narastająco od jego początku. Nie są wykresami salda: wypłata/zerowanie salda
 nie usuwa wypracowanych godzin z wykresu ani nie zmienia mnożnika nocnego.
+
+Dostępne są również osobne wykresy „Saldo nadgodzin bez mnożnika” i „Saldo
+nadgodzin z mnożnikiem”. Każdy punkt jest saldem po ostatnim widocznym dniu
+odpowiedniego CW, z historią sprzed zakresu, korektami i wartościami ujemnymi.
+Takie saldo nie jest sumowane ponownie po zmianie widoku na narastający.
+Nowe wykresy mają niezależne filtry pracowników i widoczności.
