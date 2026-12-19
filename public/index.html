@@ -6,18 +6,18 @@
   <meta name="theme-color" content="#081B30">
   <title>PLC Commissioning Hub</title>
   <link rel="icon" type="image/png" href="/assets/favicon.png">
-  <link rel="stylesheet" href="/styles.css?v=2.10.3">
+  <link rel="stylesheet" href="/styles.css?v=2.11.0">
   <link rel="stylesheet" href="/styles/modules/themes.css?v=2.3.0">
   <link rel="stylesheet" href="/styles/modules/meetings.css?v=1.9.1">
   <link rel="stylesheet" href="/styles/modules/open-points.css?v=1.7.0">
   <link rel="stylesheet" href="/styles/modules/communication.css?v=2.1.0">
   <link rel="stylesheet" href="/styles/modules/planner-snapshots.css?v=1.0.0">
   <link rel="stylesheet" href="/styles/modules/planner-responsive.css?v=1.0.0">
-  <link rel="stylesheet" href="/styles/modules/status.css?v=2.9.2">
+  <link rel="stylesheet" href="/styles/modules/status.css?v=2.10.0">
   <link rel="stylesheet" href="/styles/modules/my-work.css?v=1.0.0">
   <link rel="stylesheet" href="/styles/modules/responsive-layout.css?v=1.1.0">
   <link rel="stylesheet" href="/styles/modules/planner-time.css?v=1.0.0">
-  <script type="module" src="/app.js?v=3.9.9"></script>
+  <script type="module" src="/app.js?v=3.10.0"></script>
 </head>
 <body class="sidebar-collapsed">
   <header class="topbar">
@@ -27,7 +27,7 @@
       <span class="brand"><strong>Commissioning Hub</strong><span>Status projektów i przestrzeń zespołu</span></span>
     </button>
     <div class="global-search"><span class="global-search-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"></circle><path d="m16 16 4 4"></path></svg></span><input id="global-search" type="search" autocomplete="off" placeholder="Szukaj w całym projekcie…" aria-label="Szukaj we wszystkich modułach"><kbd>Ctrl K</kbd><div id="global-search-results" class="global-search-results hidden"></div></div>
-    <div class="top-actions"><button id="notification-open" class="ghost notification-button" title="Centrum wiadomości" aria-label="Centrum wiadomości"><b id="notification-count">0</b></button><button id="project-switch" class="ghost project-chip">Wybierz projekt</button><button id="theme-switch" class="ghost" title="Zmień wygląd">◐ Motyw</button><div class="userbox"><span id="me"></span><button id="security-manage" class="ghost" title="Bezpieczeństwo konta">Bezpieczeństwo</button><button id="password-change" class="ghost" title="Zmień hasło">Hasło</button><button id="logout" class="ghost">Wyloguj</button></div></div>
+    <div class="top-actions"><button id="notification-open" class="ghost notification-button" title="Centrum wiadomości" aria-label="Centrum wiadomości"><b id="notification-count">0</b></button><button id="project-switch" class="ghost project-chip">Wybierz projekt</button><div class="userbox"><button id="logout" class="ghost">Wyloguj</button></div></div>
   </header>
   <div class="layout">
     <button id="sidebar-backdrop" class="sidebar-backdrop" aria-label="Zamknij menu"></button>
@@ -46,7 +46,9 @@
         <button data-view="operations"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/><path d="m15.5 8.5 5-5M17 3.5h3.5V7"/></svg></span><span>Priorytety i odprawy</span><b id="n-operations">0</b></button>
         <button data-view="announcements"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M21 15a3 3 0 0 1-3 3H9l-5.5 3v-6A3 3 0 0 1 3 13.3V6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3z"/><path d="M8 8h8M8 12h5"/></svg></span><span>Komunikacja</span><b id="n-announcements">0</b></button>
         <button data-view="settings" id="settings-nav"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.8 2.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6v.2h-4V21a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1L4.2 17l.1-.1a1.7 1.7 0 0 0 .3-1.9A1.7 1.7 0 0 0 3 14H2.8v-4H3a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9L4.2 7 7 4.2l.1.1a1.7 1.7 0 0 0 1.9.3A1.7 1.7 0 0 0 10 3V2.8h4V3a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1L19.8 7l-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1h.2v4H21a1.7 1.7 0 0 0-1.6 1z"/></svg></span><span>Konfiguracja</span></button>
+        <button data-view="account"><span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/></svg></span><span>Ustawienia użytkownika</span></button>
       </nav>
+      <div class="sidebar-identity"><span class="sidebar-avatar" aria-hidden="true">●</span><span id="me"></span></div>
       <footer class="app-credit" title="Marcin Defitowski @ AI"><b>Marcin Defitowski <em>@ AI</em></b></footer>
     </aside>
     <main>

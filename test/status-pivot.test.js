@@ -158,3 +158,17 @@ test('focus removes Pivot metadata rows and keeps correct spans for duplicate re
   const basicOnly=html([columns[0]]);assert.doesNotMatch(basicOnly,/Szczegóły|szczegóły/);assert.match(basicOnly,/>Punkt</);assert.match(basicOnly,/S1/);assert.match(basicOnly,/S2/);
   state.statusFocus=false;state.hiddenColumns.status.add('progress_updated');assert.doesNotMatch(html(columns),/status-comparison-updates-row/);assert.match(html(columns),/status-comparison-actions-row/);
 });
+
+test('Pivot omits a redundant scope column only for an explicitly selected single scope',()=>{
+  const columns=[{id:1,name:'Dokument',column_role:'basic',field_type:'text'},{id:2,name:'Checked',column_role:'subpoint',field_type:'status'}];
+  const row={id:1,controller_id:1,function_detail:'BFW',matrix_values:{1:'BFW',2:'Done'}};
+  const state={controller:'SPS1',controllers:[{id:1,code:'SPS1',group_id:1},{id:2,code:'SPS2',group_id:1}],controllerGroups:[{id:1,name:'Linia'}],config:{},hiddenColumns:{status:new Set()},collapsedStatusGroups:new Set()};
+  const render=rows=>statusPivotTableHtml(rows,columns,{state,escapeHtml:String,cellHtml:()=>'<button>✓</button>',displayDateTime:String});
+  for(const scope of ['SPS1','group:1']){
+    state.controller=scope;
+    const html=render([row]);assert.doesNotMatch(html,/comparison-scope:/);assert.doesNotMatch(html,/Obszar \/ sterownik/);
+    assert.match(html,/data-status-open="1"/);assert.match(html,/Checked/);
+  }
+  state.controller='all';assert.match(render([row]),/Obszar \/ sterownik/);
+  state.controller='group:1';assert.match(render([row,{...row,id:2,controller_id:2}]),/Obszar \/ sterownik/);
+});

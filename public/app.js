@@ -1,8 +1,8 @@
 import { buildPlannerHoursWeeklyData } from './modules/planner-hours-data.js?v=1.1.0';
 import { parseWorkPeriod, periodHours, periodForLegacy, shiftDefaults, nightRules, calculatePeriodOvertime, clockMinutes } from './modules/planner-time.js?v=1.0.0';
-import { shiftSettingsHtml, nightSettingsHtml, bindTimeSettings } from './modules/planner-time-settings.js?v=1.1.0';
+import { shiftSettingsHtml, nightSettingsHtml, bindTimeSettings, hasUnsavedTimeSettings } from './modules/planner-time-settings.js?v=1.2.0';
 import { cachedProjectRequest } from './modules/project-data-cache.js?v=1.0.0';
-import { matchesStatusStates, fitStatusPivotTable, statusPivotTableHtml } from './modules/status-pivot.js?v=2.4.0';
+import { matchesStatusStates, fitStatusPivotTable, statusPivotTableHtml } from './modules/status-pivot.js?v=2.5.0';
 import { createStatusStateSetUI } from './modules/status-state-sets.js?v=1.0.0';
 import { createStatusColumnUI } from './modules/status-columns.js?v=1.1.0';
 import { createStatusConfiguratorUI } from './modules/status-configurator.js?v=1.3.0';
@@ -73,6 +73,7 @@ const pageCopy = {
   points: ['Praca · Otwarte punkty', 'Problemy, oczekiwania i zależności zewnętrzne', '+ Nowy punkt'],
   notes: ['Komunikacja · Przekazania', 'Przekazania informacji dla projektu, obszarów i sterowników', '+ Nowe przekazanie'],
   history: ['Komunikacja · Historia zmian', 'Wszystkie zmiany projektu z bezpośrednim przejściem do elementu', ''],
+  account: ['Ustawienia użytkownika', '', ''],
   settings: ['Konfiguracja', 'Kolejność, sterowniki, użytkownicy, kategorie i słowniki', '']
 };
 
@@ -485,6 +486,8 @@ async function initialize() {
 
 function updateIdentity() {
   $('#me').textContent = `${state.me.display_name} · ${roleName(state.me.role)}`;
+  $('.sidebar-identity').title = $('#me').textContent;
+  $('.sidebar-avatar').textContent = state.me.display_name.split(/\s+/).slice(0,2).map(part=>part[0]).join('');
   $('#project-switch').textContent = state.me.current_project ? `${state.me.current_project.code} · ${state.me.current_project.name}` : 'Wybierz projekt';
   $('#settings-nav').hidden = !state.me.current_project || state.me.role === 'user';
   document.querySelector('[data-view="operations"]').hidden = !state.me.current_project || !canCoordinate();
@@ -574,9 +577,7 @@ function bindShell() {
   $('#brand-reload').addEventListener('click', () => location.reload());
   $('#project-switch').addEventListener('click', () => openProjectDialog(false));
   $('#project-close').addEventListener('click', () => { if (state.me.current_project) $('#project-dialog').close(); });
-  $('#theme-switch').addEventListener('click', openThemeDialog);
-  $('#security-manage').addEventListener('click', manageAccountSecurity);
-  $('#password-change').addEventListener('click', changeOwnPassword);
+  window.addEventListener('beforeunload',event=>{if(hasUnsavedTimeSettings()){event.preventDefault();event.returnValue='';}});
   $('#daily-summary-close').addEventListener('click', () => $('#daily-summary-dialog').close());
   $('#daily-summary-range').addEventListener('submit', event => { event.preventDefault(); loadDailySummary($('#daily-summary-from').value, $('#daily-summary-to').value); });
   $('#theme-close').addEventListener('click', () => $('#theme-dialog').close());
@@ -658,7 +659,7 @@ function bindShell() {
   $('#calendar-filter-cancel').addEventListener('click', () => $('#calendar-filter-dialog').close());
   $('#calendar-filter-form').addEventListener('submit', applyCalendarFilters);
   $('#config-full-close').addEventListener('click', closeConfigPanel);
-  $('#config-full-dialog').addEventListener('cancel', event => { if ((state.configPanel === 'status_matrix' || statusConfiguratorUI.hasDirty())) { event.preventDefault(); closeConfigPanel(); } });
+  $('#config-full-dialog').addEventListener('cancel', event => { event.preventDefault(); closeConfigPanel(); });
   $('#config-full-dialog').addEventListener('close', () => { if (!$('#config-full-dialog').dataset.refreshing) { statusConfiguratorUI.reset(); state.configPanel = null; } });
   $('#entity-selection-close').addEventListener('click', closeEntitySelection);
   $('#entity-selection-cancel').addEventListener('click', closeEntitySelection);
@@ -857,7 +858,7 @@ function installDialogOutsideClose() {
       if (event.target !== dialog || !startedOutside.get(dialog)) return;
       startedOutside.set(dialog, false);
       if (dialog.id === 'project-dialog' && !state.me.current_project) return;
-      if (dialog.id === 'config-full-dialog' && (state.configPanel === 'status_matrix' || statusConfiguratorUI.hasDirty())) { closeConfigPanel(); return; }
+      if (dialog.id === 'config-full-dialog') { closeConfigPanel(); return; }
       if (dialog.dataset.dirty === '1' && dialog.dataset.outsideWarning !== '1') {
         dialog.dataset.outsideWarning = '1'; dialog.classList.add('dirty-warning'); setTimeout(() => dialog.classList.remove('dirty-warning'), 600);
         toast('Masz niezapisane zmiany. Kliknij poza oknem ponownie, aby je odrzucić.', true); return;
@@ -1251,12 +1252,20 @@ function render() {
   state.statusColumnResizeCleanup?.(); state.statusColumnResizeCleanup = null;
   const copy = pageCopy[state.view];
   $('#title').textContent = copy[0];
+  $('#export').hidden = state.view === 'account';
   $('#desc').textContent = '';
   $('#desc').hidden = true;
   $('#add').textContent = copy[2];
   $('#add').hidden = !copy[2];
-  ({ overview: renderOverview, announcements: renderAnnouncements, mine: renderMine, operations: renderOperations, planner: renderPlanner, calendar: renderCalendar, status: renderStatus, tasks: renderTasks, goals: renderGoals, points: renderPoints, notes: renderNotes, history: renderHistory, settings: renderSettings })[state.view]();
+  ({ overview: renderOverview, announcements: renderAnnouncements, mine: renderMine, operations: renderOperations, planner: renderPlanner, calendar: renderCalendar, status: renderStatus, tasks: renderTasks, goals: renderGoals, points: renderPoints, notes: renderNotes, history: renderHistory, settings: renderSettings, account: renderUserSettings })[state.view]();
   decorateUnifiedWorkspace();
+}
+
+function renderUserSettings() {
+  $('#content').innerHTML=`<section class="panel user-settings-panel"><h2>${escapeHtml(state.me.display_name)}</h2><div class="user-settings-grid"><button type="button" class="secondary" id="theme-switch"><b>Motyw</b><span>Wybierz wygląd aplikacji</span></button><button type="button" class="secondary" id="password-change"><b>Hasło</b><span>Zmień hasło do konta</span></button><button type="button" class="secondary" id="security-manage"><b>Bezpieczeństwo</b><span>Uwierzytelnianie i ochrona konta</span></button></div></section>`;
+  $('#theme-switch').onclick=openThemeDialog;
+  $('#password-change').onclick=changeOwnPassword;
+  $('#security-manage').onclick=manageAccountSecurity;
 }
 
 function unifiedWorkspaceTabs() {
@@ -6433,7 +6442,7 @@ function configPanelDefinition(key) {
   ];
   const plannerVehiclesConfig = `<section class="config-subsection vehicle-config"><header class="vehicle-config-toolbar"><small class="sub">Wspólna lista aut dla wszystkich projektów.</small><button type="button" class="secondary" id="new-planner-vehicle">+ Dodaj auto</button></header><div class="vehicle-config-columns"><span>Kod</span><span>Rejestracja</span><span>Akcje</span></div><div class="planner-vehicle-list">${(state.config.planner_vehicles || []).map(vehicle => `<div class="vehicle-config-row"><b>${escapeHtml(vehicle.code)}</b><span>${escapeHtml(vehicle.registration_number)}</span><div><button type="button" class="mini edit-planner-vehicle" data-id="${vehicle.id}">Edytuj</button><button type="button" class="mini danger-outline delete-planner-vehicle" data-id="${vehicle.id}">Usuń</button></div></div>`).join('') || '<div class="empty compact-empty">Brak aut na liście.</div>'}</div><p class="sub vehicle-config-note">T — transport bez wskazanego auta.</p></section>`;
   const plannerConfig = `<section class="config-panel-body planner-config-grid">${plannerVehiclesConfig}</section>`;
-  const plannerGlobalConfig = `<section class="config-panel-body planner-config-grid"><section class="config-subsection"><span class="config-scope-badge global">GLOBALNE</span><h3>Normy czasu pracy</h3><p class="sub">Jedna konfiguracja obowiązuje we wszystkich projektach.</p><form class="planner-time-settings" id="planner-norms-form"><div class="planner-setting-grid">${plannerSettingFields.map(([key, label, fallback]) => `<label class="field"><span>${label}</span><input class="planner-setting" name="${key}" data-key="${key}" type="number" min="0" step="0.25" required value="${escapeHtml(state.config.settings[key] ?? fallback)}"></label>`).join('')}</div>${nightSettingsHtml(state.config.settings)}<button type="submit" class="primary">Zapisz</button></form></section><section class="config-subsection"><span class="config-scope-badge global">GLOBALNE</span><h3>Święta systemowe</h3><p class="sub">Ta lista jest wspólna dla wszystkich projektów.</p><div class="holiday-list-config"></div><label class="field"><span>Szybkie dodawanie — DD.MM.RRRR Nazwa święta</span><textarea id="planner-holidays-bulk" rows="7" placeholder="25.12.2026 Boże Narodzenie\n26.12.2026 Drugi dzień świąt"></textarea></label><button class="secondary" id="planner-holidays-bulk-save">Dodaj listę świąt</button></section></section>`;
+  const plannerGlobalConfig = `<section class="config-panel-body planner-config-grid"><section class="config-subsection"><span class="config-scope-badge global">GLOBALNE</span><h3>Normy czasu pracy</h3><p class="sub">Jedna konfiguracja obowiązuje we wszystkich projektach.</p><form class="planner-time-settings" id="planner-norms-form"><div class="planner-setting-grid">${plannerSettingFields.map(([key, label, fallback]) => `<label class="field"><span>${label}</span><input class="planner-setting" name="${key}" data-key="${key}" type="number" min="0" step="0.25" required value="${escapeHtml(state.config.settings[key] ?? fallback)}"></label>`).join('')}</div>${nightSettingsHtml(state.config.settings)}<div class="norms-actions"><button type="submit" class="primary">Zapisz</button><button type="button" class="secondary" data-time-settings-cancel>Anuluj zmiany</button></div></form></section><section class="config-subsection"><span class="config-scope-badge global">GLOBALNE</span><h3>Święta systemowe</h3><p class="sub">Ta lista jest wspólna dla wszystkich projektów.</p><div class="holiday-list-config"></div><label class="field"><span>Szybkie dodawanie — DD.MM.RRRR Nazwa święta</span><textarea id="planner-holidays-bulk" rows="7" placeholder="25.12.2026 Boże Narodzenie\n26.12.2026 Drugi dzień świąt"></textarea></label><button class="secondary" id="planner-holidays-bulk-save">Dodaj listę świąt</button></section></section>`;
   const definitions = {
     planner_shifts:['Godziny zmian projektu',shiftSettingsHtml(state.config.settings)],
     projects: ['Projekty systemu', `<section class="config-panel-body"><p class="sub">Konta są globalne, a role i dostęp są niezależne dla każdego projektu. Kolor i skrót rozróżniają projekty w Plannerze.</p>${state.projects.map(item => `<div class="settings-row project-settings-row" style="${projectColorStyle(item.planner_color)}"><i class="project-color-swatch" aria-hidden="true"></i><span><b>${escapeHtml(item.code)} · ${escapeHtml(item.planner_short_code || String(item.code).slice(0, 6))}</b><small class="sub">${escapeHtml(item.description || '')}</small></span><button class="mini edit-project" data-id="${item.id}">Edytuj</button><button class="mini danger-outline delete-project" data-id="${item.id}" ${state.projects.length <= 1 ? 'disabled title="Nie można usunąć ostatniego projektu"' : ''}>Usuń</button></div>`).join('')}<button class="secondary" id="new-project">+ Dodaj projekt</button></section>`],
@@ -6460,6 +6469,7 @@ function configPanelDefinition(key) {
 }
 
 async function closeConfigPanel() {
+  if(hasUnsavedTimeSettings() && !await uiConfirm('Niezapisane normy czasu pracy','Zamknięcie okna spowoduje utratę niezapisanych zmian.','Odrzuć zmiany',true)) return;
   if ((state.configPanel === 'status_matrix' || statusConfiguratorUI.hasDirty()) && !await statusConfiguratorUI.canClose()) return;
   $('#config-full-dialog').close();
 }
@@ -6493,6 +6503,7 @@ async function editStatusWorkflowState(id = null) {
 }
 
 function refreshConfigPanel() {
+  if(hasUnsavedTimeSettings()) return;
   if (!state.configPanel) return;
   const dialog = $('#config-full-dialog'); const [title, html] = configPanelDefinition(state.configPanel);
   const globalPanels = new Set(['projects', 'global_users', 'planner_global', 'planner', 'security']);

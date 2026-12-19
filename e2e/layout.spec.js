@@ -1496,6 +1496,7 @@ test('menedżer motywów udostępnia dziesięć profesjonalnych palet', async ({
     'steel-blue': ['#E7EFF9', '#164A86', '#2378CC', '#AECDEA', '#172A45'],
     'minimal-pro': ['#F7F9FC', '#182638', '#788796', '#CBD4DE', '#FFFFFF']
   };
+  await openView(page,'account');
   await page.locator('#theme-switch').evaluate(button => button.click());
   const cards = page.locator('#theme-list .theme-card');
   await expect(cards).toHaveCount(10);
@@ -3400,7 +3401,7 @@ test('Normy czasu pracy zapisują wszystkie pola wyłącznie wspólnym przyciski
   try {
     await openView(page,'settings');await page.locator('[data-config-panel="planner_global"]').click();
     const form=page.locator('#planner-norms-form');
-    await expect(form.locator('button')).toHaveCount(1);await expect(form.getByRole('button',{name:'Zapisz',exact:true})).toBeVisible();
+    await expect(form.locator('button')).toHaveCount(2);await expect(form.getByRole('button',{name:'Zapisz',exact:true})).toBeVisible();
     await form.locator('[name="planner_online_hours"]').fill('11');
     await form.locator('[name="planner_base_hours"]').fill('0');
     await form.locator('[name="planner_night_bonus_start"]').fill('21:00');
@@ -3409,7 +3410,16 @@ test('Normy czasu pracy zapisują wszystkie pola wyłącznie wspólnym przyciski
     await form.locator('[name="planner_online_hours"]').focus();
     const unsaved=await page.evaluate(()=>fetch('/api/config').then(r=>r.json()).then(data=>data.settings));
     for(const key of keys)expect(unsaved[key]).toBe(initial[key]);
-    await page.locator('#config-full-close').click();await page.locator('[data-config-panel="planner_global"]').click();
+    await page.locator('#config-full-close').click();
+    await expect(page.locator('#action-dialog')).toBeVisible();await page.locator('#action-cancel').click();
+    await expect(form.locator('[name="planner_online_hours"]')).toHaveValue('11');
+    await form.getByRole('button',{name:'Anuluj zmiany',exact:true}).click();
+    await expect(form.locator('[name="planner_online_hours"]')).toHaveValue(String(initial.planner_online_hours));
+    await expect(form.getByRole('button',{name:'Anuluj zmiany',exact:true})).toBeDisabled();
+    await form.locator('[name="planner_online_hours"]').fill('11');
+    await page.keyboard.press('Escape');await expect(page.locator('#action-dialog')).toBeVisible();
+    await page.locator('#action-submit').click();await expect(page.locator('#config-full-dialog')).not.toBeVisible();
+    await page.locator('[data-config-panel="planner_global"]').click();
     await expect(form.locator('[name="planner_online_hours"]')).toHaveValue(String(initial.planner_online_hours));
     for(const [key,value] of Object.entries({planner_online_hours:'11',planner_base_hours:'0',planner_night_bonus_start:'21:00',planner_night_bonus_end:'05:00',planner_night_bonus_multiplier:'2.5'}))await form.locator(`[name="${key}"]`).fill(value);
     await Promise.all([page.waitForResponse(r=>r.url().endsWith('/api/planner/work-time-settings')&&r.request().method()==='PATCH'&&r.ok()),form.getByRole('button',{name:'Zapisz',exact:true}).click()]);
@@ -3421,4 +3431,35 @@ test('Normy czasu pracy zapisują wszystkie pola wyłącznie wspólnym przyciski
   }finally{
     await page.evaluate(async({initial,keys})=>{await fetch('/api/planner/work-time-settings',{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({settings:Object.fromEntries(keys.map(key=>[key,initial[key]]))})});},{initial,keys});
   }
+});
+
+test('Ustawienia użytkownika są w osobnym module, a tożsamość w menu',async({page})=>{
+  await expect(page.locator('.topbar #me,.topbar #theme-switch,.topbar #password-change,.topbar #security-manage')).toHaveCount(0);
+  await expect(page.locator('.sidebar #me')).not.toBeEmpty();
+  await openView(page,'account');
+  await expect(page.locator('#title')).toHaveText('Ustawienia użytkownika');
+  await expect(page.locator('#theme-switch')).toBeVisible();await expect(page.locator('#password-change')).toBeVisible();await expect(page.locator('#security-manage')).toBeVisible();
+  await expect(page.locator('#export')).toBeHidden();
+  await page.locator('#theme-switch').click();await expect(page.locator('#theme-dialog')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await openView(page,'status');await expect(page.locator('#export')).toBeVisible();
+  await openView(page,'account');await expect(page.locator('#theme-switch')).toBeVisible();
+  await expectViewportContained(page);
+});
+
+test('Pivot ukrywa kolumnę zakresu dla jednego wybranego PLC i przywraca ją dla całego projektu',async({page},testInfo)=>{
+  const setup=await createPivotExample(page,`Scope-${testInfo.project.name}-${Date.now()}`);
+  await page.evaluate(async setup=>{const r=await fetch(`/api/status-groups/${setup.group.id}`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({...setup.group,pivot_view:1})});if(!r.ok)throw new Error('Nie udało się ustawić Pivot');},setup);
+  await page.reload();await openView(page,'status');await page.locator(`[data-status-board="${setup.board.id}"]`).click();
+  const pivot=page.locator(`[data-status-matrix-group="${setup.group.id}"] .direct .status-pivot-table`);
+  await expect(pivot.locator('thead')).toContainText('Obszar / sterownik');
+  await page.evaluate(code=>{const input=document.querySelector('#controller');input.value=code;input.dispatchEvent(new Event('change',{bubbles:true}));},setup.plcs[0].code);
+  await expect(pivot.locator('col[data-status-column-key^="comparison-scope:"]')).toHaveCount(0);
+  await expect(pivot.locator('thead')).not.toContainText('Obszar / sterownik');
+  await expect(pivot.locator('[data-status-cell]').first()).toBeVisible();
+  const widths=await pivot.locator('col').evaluateAll(cols=>cols.map(col=>col.getBoundingClientRect().width));
+  expect(widths.every(width=>Number.isFinite(width)&&width>=80)).toBeTruthy();
+  await page.evaluate(()=>{const input=document.querySelector('#controller');input.value='all';input.dispatchEvent(new Event('change',{bubbles:true}));});
+  await expect(pivot.locator('thead')).toContainText('Obszar / sterownik');
+  await expectViewportContained(page);
 });

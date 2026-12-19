@@ -144,7 +144,7 @@
 .status-comparison { --comparison-scope-width:240px; min-width:0; }
 .status-pivot-table { max-height:65vh; }
 .status-pivot-table table { width:max-content; table-layout:fixed; border-collapse:separate; border-spacing:0; }
-.status-pivot-table col:first-child { width:var(--comparison-scope-width); }
+.status-pivot-table col[data-status-column-key^="comparison-scope:"] { width:var(--comparison-scope-width); }
 .status-comparison-status-col,.status-comparison-details-col { width:88px; }
 .status-comparison-text-col { width:160px; }
 .status-pivot-table caption { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }

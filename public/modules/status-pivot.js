@@ -60,8 +60,9 @@ export function buildStatusComparison(rows, columns, { controllers = [], control
 // Keep widths per document/subpoint, so hiding a field cannot resize a neighbouring field.
 export function statusPivotWidthStyle(keys, widths = {}) {
   const width = (key, fallback) => { const saved = Number(widths?.[key]); return Number.isFinite(saved) && saved > 0 ? saved : fallback; };
-  const valuesWidth = keys.slice(1).reduce((sum, key) => sum + width(key, key.endsWith(':text') ? 160 : 88), 0);
-  return width(keys[0], 0) ? `${width(keys[0], 0) + valuesWidth}px` : `calc(var(--comparison-scope-width, 240px) + ${valuesWidth}px)`;
+  const scope = keys.find(key=>key.startsWith('comparison-scope:'));
+  const valuesWidth = keys.filter(key=>key!==scope).reduce((sum,key)=>sum+width(key,key.endsWith(':text')?160:88),0);
+  return scope ? width(scope,0) ? `${width(scope,0)+valuesWidth}px` : `calc(var(--comparison-scope-width, 240px) + ${valuesWidth}px)` : `${valuesWidth}px`;
 }
 
 // Fill the viewport without taking away each column's readable base width.
@@ -74,8 +75,9 @@ export function fitStatusPivotTable(table, widths = {}) {
   const saved = key => Number.isFinite(Number(widths[key])) && Number(widths[key]) > 0;
   const base = columns.map((column, index) => {
     const key = column.dataset.statusColumnKey;
-    const value = saved(key) ? Number(widths[key]) : index ? key.endsWith(':text') ? 160 : 88 : scopeWidth;
-    return index ? value : scopeWidth <= 160 ? Math.min(value, Math.max(160, available / 2)) : value;
+    const scope=key.startsWith('comparison-scope:');
+    const value=saved(key)?Number(widths[key]):scope?scopeWidth:key.endsWith(':text')?160:88;
+    return scope && scopeWidth<=160 ? Math.min(value,Math.max(160,available/2)) : value;
   });
   const minimum = base.reduce((sum, value) => sum + value, 0);
   const auto = columns.flatMap((column, index) => saved(column.dataset.statusColumnKey) ? [] : [index]);
@@ -99,6 +101,7 @@ export function statusPivotTableHtml(rows, columns, { state, escapeHtml: esc, ce
   const fields = columns.filter(column => column.column_role !== 'basic');
   // An all-hidden or basic-only layout still provides access to each original record.
   const slots = fields.length ? fields : [null];
+  const showScope = !(state.controller && state.controller !== 'all' && model.scopes.length === 1);
   const definitions = new Map((state.config?.status_workflow_states || []).map(item => [item.value, item.label]));
   const scopeKey = `${keyPrefix}comparison`, labelKey = `comparison-scope:${keyPrefix}`;
   const columnAttributes = key => `data-status-column-key="${esc(key)}"`;
@@ -129,7 +132,7 @@ export function statusPivotTableHtml(rows, columns, { state, escapeHtml: esc, ce
     return Array.from({ length: count }, (_, index) => {
       const items = documents.map(points => points[index]);
       const values = `<tr data-status-comparison-scope="${esc(scope.key)}" class="${index ? 'status-comparison-continuation' : ''}">
-        ${index ? '' : `<th class="status-comparison-scope-label" scope="row" rowspan="${count * blockRows}" style="--scope-depth:${Math.min(depth, 3)}"><b>${esc(scope.label)}</b><small>${esc(scope.subtitle)}</small></th>`}
+        ${index || !showScope ? '' : `<th class="status-comparison-scope-label" scope="row" rowspan="${count * blockRows}" style="--scope-depth:${Math.min(depth, 3)}"><b>${esc(scope.label)}</b><small>${esc(scope.subtitle)}</small></th>`}
         ${items.map(item => {
           if (!item) return `<td class="status-comparison-cell status-comparison-missing status-comparison-document-start" colspan="${slots.length}" rowspan="${blockRows}"><span class="status-comparison-empty" title="Brak punktu w tym zakresie i aktywnych filtrach">—</span></td>`;
           return slots.map((field, fieldIndex) => `<td class="status-comparison-cell ${fieldIndex ? '' : 'status-comparison-document-start'}" ${recordAttributes(item)}>${pointHtml(item, field, fieldIndex === 0, count > 1)}</td>`).join('');
@@ -145,11 +148,11 @@ export function statusPivotTableHtml(rows, columns, { state, escapeHtml: esc, ce
     const header = heading ? `<tr class="status-comparison-area"><th class="status-comparison-scope-label" scope="row" style="--scope-depth:${Math.min(depth, 3)}"><button type="button" data-status-global-toggle="${esc(key)}" aria-expanded="${!collapsed}"><i>${collapsed ? '▸' : '▾'}</i><span>${esc(node.label)}</span></button></th><td colspan="${model.documents.length * slots.length}">${node.count} zakresów</td></tr>` : '';
     return header + (collapsed ? '' : node.scopes.map(scope => scopeHtml(scope, depth + Number(heading))).join('') + node.children.map(child => areaHtml(child, depth + Number(heading))).join(''));
   }
-  const headers = `<tr><th class="status-comparison-scope-label status-resizable-column" scope="col" rowspan="2" ${columnAttributes(labelKey)}>Obszar / sterownik${resize(labelKey)}</th>${model.documents.map(doc => `<th class="status-comparison-document status-comparison-document-start" data-status-comparison-document scope="colgroup" colspan="${slots.length}"><b>${esc(doc.title)}</b>${doc.details.map(field => `<small>${esc(field.name)}: ${esc(field.value)}</small>`).join('')}</th>`).join('')}</tr>
+  const headers = `<tr>${showScope ? `<th class="status-comparison-scope-label status-resizable-column" scope="col" rowspan="2" ${columnAttributes(labelKey)}>Obszar / sterownik${resize(labelKey)}</th>` : ''}${model.documents.map(doc => `<th class="status-comparison-document status-comparison-document-start" data-status-comparison-document scope="colgroup" colspan="${slots.length}"><b>${esc(doc.title)}</b>${doc.details.map(field => `<small>${esc(field.name)}: ${esc(field.value)}</small>`).join('')}</th>`).join('')}</tr>
     <tr>${model.documents.map(doc => slots.map((field, index) => `<th class="status-comparison-field status-resizable-column ${index ? '' : 'status-comparison-document-start'}" scope="col" data-status-comparison-field="${field?.id || 0}" ${columnAttributes(fieldKey(doc, field))} title="${esc(field?.description || field?.name || (focus ? 'Punkt bez widocznych podpunktów' : 'Otwórz szczegóły punktu'))}"><span>${esc(field?.name || (focus ? 'Punkt' : 'Szczegóły'))}</span>${resize(fieldKey(doc, field))}</th>`).join('')).join('')}</tr>`;
   const body = model.roots.map(node => areaHtml(node, 0)).join('') + model.unassigned.map(scope => scopeHtml(scope, 0)).join('');
-  const keys = [labelKey, ...model.documents.flatMap(doc => slots.map(field => fieldKey(doc, field)))];
+  const keys = [...(showScope ? [labelKey] : []), ...model.documents.flatMap(doc => slots.map(field => fieldKey(doc, field)))];
   const width = statusPivotWidthStyle(keys, state.statusColumnWidths);
   const notice = fields.length ? '' : `<p class="status-comparison-notice">${allColumns.some(column => column.column_role !== 'basic') ? focus ? 'Wszystkie podpunkty są ukryte. Zmień wybór kolumn.' : 'Wszystkie podpunkty są ukryte. Zmień wybór kolumn lub otwórz szczegóły punktu.' : focus ? 'Brak podpunktów w tym układzie.' : 'Brak podpunktów w tym układzie. Punkty są dostępne przez szczegóły.'}</p>`;
-  return `<section class="status-comparison">${notice}<div class="tablewrap status-matrix-table status-pivot-table status-comparison-table" data-status-pivot-scroll="${esc(scopeKey)}"><table style="width:100%;min-width:${width}"><caption>Porównanie punktów według obszarów i sterowników. Kreska oznacza brak punktu w widoku.</caption><colgroup><col ${columnAttributes(labelKey)}>${model.documents.map(doc => slots.map(field => `<col class="status-comparison-${field?.field_type || 'details'}-col" ${columnAttributes(fieldKey(doc, field))}>`).join('')).join('')}</colgroup><thead>${headers}</thead><tbody>${body}</tbody></table></div><small class="status-comparison-empty-note">— brak punktu w widoku</small></section>`;
+  return `<section class="status-comparison">${notice}<div class="tablewrap status-matrix-table status-pivot-table status-comparison-table" data-status-pivot-scroll="${esc(scopeKey)}"><table style="width:100%;min-width:${width}"><caption>Porównanie punktów według obszarów i sterowników. Kreska oznacza brak punktu w widoku.</caption><colgroup>${showScope ? `<col ${columnAttributes(labelKey)}>` : ''}${model.documents.map(doc => slots.map(field => `<col class="status-comparison-${field?.field_type || 'details'}-col" ${columnAttributes(fieldKey(doc, field))}>`).join('')).join('')}</colgroup><thead>${headers}</thead><tbody>${body}</tbody></table></div><small class="status-comparison-empty-note">— brak punktu w widoku</small></section>`;
 }
