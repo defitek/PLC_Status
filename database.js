@@ -2487,7 +2487,7 @@ function createRepository(db, defaultProjectId) {
     });
     const projectHours = new Map();
     details.forEach(detail => (detail.project_hours || []).forEach(item => { const key=`${item.project_id}:${item.work_mode}`; const current=projectHours.get(key)||{ project_id:item.project_id,project_code:item.project_code,project_name:item.project_name,work_mode:item.work_mode,hours:0 }; current.hours += Number(item.hours||0); projectHours.set(key,current); }));
-    return { details, users: userSummary, projects: [...projectHours.values()].map(item => ({ ...item,hours:Math.round(item.hours*100)/100 })) };
+    return { calculation_from: range.from, details, users: userSummary, projects: [...projectHours.values()].map(item => ({ ...item,hours:Math.round(item.hours*100)/100 })) };
   }
 
   function savePlannerDay(input, currentUser, manageTransaction = true) {
@@ -3035,7 +3035,29 @@ function createRepository(db, defaultProjectId) {
     data.overlap_reviews = [...overlapGroups].filter(([, projects]) => projects.size > 1).map(([key, projects]) => { const [userId, planDate] = key.split(':'); return { project_id: currentProjectId, user_id: Number(userId), plan_date: planDate, status: 'pending', other_project_codes: [...projects].filter(projectId => projectId !== currentProjectId).map(projectId => projectMeta.get(projectId)?.project?.code).filter(Boolean).join(', ') }; });
     data.time_adjustments = data.can_manage_time ? all(`SELECT * FROM planner_raw_time_adjustments
       WHERE raw_plan_id=? AND project_id=? AND plan_date BETWEEN ? AND ? ORDER BY plan_date,user_id`,plan.id,currentProjectId,range.from,range.to).concat(contextAdjustments) : [];
-    if (data.can_manage_time) data.time_details = plannerTimeCalculation(range, data.users, visible, data.absences, data.holidays || [], data.time_adjustments || [], range);
+    if (data.can_manage_time) {
+      // Reconstruct the entire balance history, overlaying RAW only in its snapshot range.
+      // Visible totals remain limited to the requested range.
+      const calculationFrom = [data.time_details?.calculation_from || range.from, plan.from_date, range.from].sort()[0];
+      const calculationRange = safeDateRange(calculationFrom, range.to, 7305);
+      const ids = data.users.map(user => Number(user.id));
+      const placeholders = ids.map(() => '?').join(',');
+      const historicalEntries = ids.length ? all(`SELECT pe.*,p.code project_code,p.name project_name FROM planner_entries pe
+        JOIN projects p ON p.id=pe.project_id AND p.active=1
+        JOIN project_memberships pm ON pm.project_id=pe.project_id AND pm.user_id=pe.user_id AND pm.active=1 AND pm.planner_enabled=1
+        WHERE pe.user_id IN (${placeholders}) AND pe.plan_date BETWEEN ? AND ?
+          AND (pe.plan_date<? OR pe.plan_date>?)`, ...ids,calculationFrom,range.to,plan.from_date,plan.to_date) : [];
+      const historicalAbsences = ids.length ? all(`SELECT * FROM system_absences WHERE user_id IN (${placeholders}) AND absence_date BETWEEN ? AND ?
+        AND (absence_date<? OR absence_date>?)`,...ids,calculationFrom,range.to,plan.from_date,plan.to_date) : [];
+      const historicalAdjustments = all(`SELECT * FROM planner_time_adjustments WHERE project_id=? AND plan_date BETWEEN ? AND ?
+        AND (plan_date<? OR plan_date>?)`,currentProjectId,calculationFrom,range.to,plan.from_date,plan.to_date);
+      const rawEntries = all('SELECT * FROM planner_raw_entries WHERE raw_plan_id=? AND plan_date BETWEEN ? AND ?',plan.id,calculationFrom,range.to).map(decorate);
+      const rawAbsences = all('SELECT * FROM planner_raw_absences WHERE raw_plan_id=? AND absence_date BETWEEN ? AND ?',plan.id,calculationFrom,range.to);
+      const rawAdjustments = all('SELECT * FROM planner_raw_time_adjustments WHERE raw_plan_id=? AND project_id=? AND plan_date BETWEEN ? AND ?',plan.id,currentProjectId,calculationFrom,range.to);
+      const calculationHolidays = all('SELECT * FROM system_holidays WHERE holiday_date BETWEEN ? AND ?',calculationFrom,range.to);
+      data.time_details = plannerTimeCalculation(calculationRange,data.users,[...historicalEntries,...rawEntries],
+        [...historicalAbsences,...rawAbsences],calculationHolidays,[...historicalAdjustments,...rawAdjustments],range);
+    }
     data.raw_plan = plan; data.raw_changes = plannerRawChanges(plan);
     return data;
   }

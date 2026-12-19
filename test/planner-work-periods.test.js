@@ -1,3 +1,4 @@
+import { buildPlannerHoursWeeklyData } from '../public/modules/planner-hours-data.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -172,4 +173,62 @@ test('copy, paste, undo/redo and snapshots preserve balances but never restore r
       verify(date);
     }
   }finally{sql.close();repo.close();rmSync(dir,{recursive:true,force:true});}
+});
+
+
+test('statistics and chart totals retain prior balance corrections when narrowing production and RAW ranges',()=>{
+  const dir=mkdtempSync(join(tmpdir(),'plc-report-balance-'));
+  process.env.APP_USER='admin';process.env.APP_PASSWORD='test-password';
+  const repo=openDatabase(join(dir,'db.sqlite'));
+  try {
+    const admin=repo.me(repo.authenticate('admin').id);
+    repo.savePlannerTimeSettings({planner_night_bonus_start:'22:00',planner_night_bonus_end:'06:00',planner_night_bonus_multiplier:2,planner_night_bonus_all_hours:0});
+    const dates=['2034-01-09','2034-01-10','2034-01-11'];
+    for(const [index,shift] of ['Dzień','Noc'].entries()){
+      const worker=repo.saveUser(null,{username:`report-${index}`,display_name:shift,password:'test-password',project_role:'user',planner_enabled:1});
+      const entry={activity_type:'work',allow_without_area:1,work_mode:'online',shift,work_period:shiftDefaults({},shift)};
+      dates.forEach(date=>repo.savePlannerDay({user_id:worker.id,plan_date:date,entries:[entry]},admin));
+      repo.savePlannerDay({user_id:worker.id,plan_date:dates[1],entries:[entry],overtime_raw_balance_override:0,overtime_weighted_balance_override:7},admin);
+      const weighted=index?5:3.75;
+      const verify=(report,expectedRaw=2.5,expectedWeighted=7+weighted)=>{
+        const user=report.users.find(row=>row.user_id===worker.id),day=report.details.find(row=>row.user_id===worker.id);
+        assert.equal(user.actual_hours,10.5);assert.equal(user.overtime_raw,2.5);assert.equal(user.overtime_weighted,weighted);
+        assert.equal(user.overtime_raw_balance,expectedRaw);assert.equal(user.overtime_balance,expectedWeighted);
+        assert.equal(day.overtime_raw_cumulative,expectedRaw);assert.equal(day.overtime_weighted_cumulative,expectedWeighted);
+        for(const mode of ['weekly','cumulative']){
+          const series=buildPlannerHoursWeeklyData(report,mode,{weekLabel:()=> 'CW2 / 2034'}).rows.find(row=>row.id===worker.id);
+          assert.deepEqual(series.weekly,[10.5]);assert.deepEqual(series.rawOvertime,[2.5]);assert.deepEqual(series.overtime,[weighted]);
+        }
+      };
+      verify(repo.planner(dates[2],dates[2],admin).time_details);
+      const raw=repo.createPlannerRawPlan({name:`Report ${shift}`,from_date:dates[1],to_date:dates[2]},admin);
+      verify(repo.plannerRawData(raw.id,dates[2],dates[2],admin).time_details);
+      // A private correction must affect later RAW days without changing production.
+      repo.savePlannerRawDay(raw.id,{user_id:worker.id,plan_date:dates[1],entries:[entry],overtime_raw_balance_override:4,overtime_weighted_balance_override:0},admin);
+      verify(repo.plannerRawData(raw.id,dates[2],dates[2],admin).time_details,6.5,weighted);
+      verify(repo.planner(dates[2],dates[2],admin).time_details);
+      const full=repo.plannerRawData(raw.id,dates[1],dates[2],admin).time_details;
+      const sum=full.users.find(row=>row.user_id===worker.id);
+      assert.equal(sum.overtime_raw,5);assert.equal(sum.overtime_weighted,weighted*2);
+      assert.equal(sum.overtime_raw_balance,6.5);assert.equal(sum.overtime_balance,weighted);
+      const charts=buildPlannerHoursWeeklyData(full,'cumulative',{weekLabel:()=> 'CW2 / 2034'}).rows.find(row=>row.id===worker.id);
+      assert.deepEqual(charts.rawOvertime,[5]);assert.deepEqual(charts.overtime,[weighted*2]);
+      // History before the RAW snapshot still contributes to its opening balance.
+      const after=repo.createPlannerRawPlan({name:`After correction ${shift}`,from_date:dates[2],to_date:dates[2]},admin);
+      verify(repo.plannerRawData(after.id,dates[2],dates[2],admin).time_details);
+    }
+  }finally{repo.close();rmSync(dir,{recursive:true,force:true});}
+});
+
+test('weekly and cumulative earned-overtime charts do not treat balance resets as worked hours',()=>{
+  const report={users:[{user_id:1,display_name:'Test'}],details:[
+    {user_id:1,date:'2034-01-09',actual_hours:10.5,overtime_raw:2.5,overtime_weighted:5,overtime_raw_cumulative:20,overtime_weighted_cumulative:40},
+    {user_id:1,date:'2034-01-10',actual_hours:10.5,overtime_raw:2.5,overtime_weighted:5,overtime_raw_balance_override:0,overtime_weighted_balance_override:0,overtime_raw_cumulative:0,overtime_weighted_cumulative:0},
+    {user_id:1,date:'2034-01-16',actual_hours:10.5,overtime_raw:2.5,overtime_weighted:5,overtime_raw_cumulative:2.5,overtime_weighted_cumulative:5}
+  ]};
+  const options={weekLabel:date=>date<'2034-01-16'?'CW2 / 2034':'CW3 / 2034'};
+  const weekly=buildPlannerHoursWeeklyData(report,'weekly',options).rows[0];
+  assert.deepEqual(weekly.rawOvertime,[5,2.5]);assert.deepEqual(weekly.overtime,[10,5]);
+  const cumulative=buildPlannerHoursWeeklyData(report,'cumulative',options).rows[0];
+  assert.deepEqual(cumulative.rawOvertime,[5,7.5]);assert.deepEqual(cumulative.overtime,[10,15]);
 });

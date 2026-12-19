@@ -63,3 +63,11 @@ Kopiowanie/przenoszenie dni, wklejanie, cofanie/ponawianie, przywracanie
 snapshotów oraz tworzenie, rozszerzanie i publikacja RAW zapisują wycofane pola
 jako `0`/`NULL`. Zachowują oba salda (w tym jawne zero) i powód korekty.
 Archiwalne dane źródłowe w historii i snapshotach pozostają bez zmian.
+
+Statystyki pokazują osobno sumę nadgodzin z wybranego zakresu i saldo na jego
+koniec. Saldo uwzględnia wcześniejsze dni oraz korekty sprzed początku zakresu.
+Tak samo działa RAW: kalkulacja nakłada prywatny plan na historię produkcyjną
+poza zakresem snapshotu i uwzględnia wcześniejsze prywatne korekty.
+Wykresy nadgodzin pokazują godziny wypracowane w wybranym zakresie, per CW lub
+narastająco od jego początku. Nie są wykresami salda: wypłata/zerowanie salda
+nie usuwa wypracowanych godzin z wykresu ani nie zmienia mnożnika nocnego.
