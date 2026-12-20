@@ -1,5 +1,5 @@
 // Execution defaults use field names so layout copies remain independent of column IDs.
-export function createStatusConditions({db,projectId,error,columnsFor,setDependencies,syncDependencies,setRequirements,snapshot,audit,assertEditable,isComplete,log}) {
+export function createStatusConditions({db,projectId,error,columnsFor,setDependencies,syncDependencies,setRequirements,snapshot,audit,assertEditable,isComplete,log,valuesForColumn,refreshAggregate}) {
   const one=(sql,...args)=>db.prepare(sql).get(...args);
   const all=(sql,...args)=>db.prepare(sql).all(...args);
   const empty=()=>({dependency_refs:[],requirement_ids:[],column_dependencies:{},column_requirement_ids:{}});
@@ -84,6 +84,7 @@ export function createStatusConditions({db,projectId,error,columnsFor,setDepende
         if(user)assertEditable('status',point.id,user);
         apply(point,user,{synchronize:false});
         if(kind==='point'&&requirements)setColumnRequirements(point,requirements);
+        synchronizeCells(point,user);
         db.prepare("UPDATE status_items SET updated_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE id=?").run(point.id);
         audit('status',point.id,'update',user,before.get(point.id).snapshot,snapshot('status',point.id));
       }
@@ -111,6 +112,35 @@ export function createStatusConditions({db,projectId,error,columnsFor,setDepende
       if(dependents.length)message=`Najpierw cofnij ukończenie podpunktów w tym wierszu: ${dependents.join(', ')}`;
     }
     if(message){const cause=error(message);cause.statusConditionFailure={kind:'point',id:row.id,column:column.name,reason:message};throw cause;}
+  }
+  function synchronizeCells(row,user){
+    const rules=effective(row).rules.column_dependencies||{};
+    const columns=columnsFor(row.status_group_id,row.status_subgroup_id).filter(column=>column.field_type==='status');
+    const cells=all('SELECT * FROM status_cell_values WHERE status_item_id=?',row.id);
+    const byId=new Map(cells.map(cell=>[cell.column_id,cell]));
+    let changed=false;
+    const update=db.prepare("UPDATE status_cell_values SET value=?,dependency_blocked=?,dependency_previous_value=?,updated_by=?,updated_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE status_item_id=? AND column_id=?");
+    const visibleIds=new Set(columns.map(column=>column.id));
+    for(const cell of cells)if(cell.dependency_blocked&&!visibleIds.has(cell.column_id)){
+      update.run(cell.value==='Blocked'?cell.dependency_previous_value:cell.value,0,'',user?.id||null,row.id,cell.column_id);changed=true;
+    }
+    for(const column of columns){
+      const cell=byId.get(column.id);if(!cell)continue;
+      const required=Object.hasOwn(rules,column.name)?rules[column.name]:[];
+      const missing=required.some(name=>{const source=columns.find(field=>field.name===name);return !source||!isComplete(byId.get(source.id)?.value??row.status);});
+      let next=cell.value,blocked=Number(cell.dependency_blocked),previous=cell.dependency_previous_value;
+      if(isComplete(cell.value)){blocked=0;previous='';}
+      else if(missing&&cell.value!=='Blocked'){next='Blocked';blocked=1;previous=cell.value;}
+      else if(!missing&&blocked){
+        const allowed=valuesForColumn(column);
+        next=allowed.has(previous)&&!isComplete(previous)?previous:'Ready to test';blocked=0;previous='';
+      }
+      if(next!==cell.value||blocked!==Number(cell.dependency_blocked)||previous!==cell.dependency_previous_value){
+        update.run(next,blocked,previous,user?.id||null,row.id,column.id);changed=true;
+      }
+    }
+    if(changed)refreshAggregate(row.id,user);
+    return changed;
   }
   function normalizeRequirements(input,row){
     if(!input||typeof input!=='object'||Array.isArray(input))throw error('Nieprawidłowe zapotrzebowania podpunktów');
@@ -206,5 +236,5 @@ export function createStatusConditions({db,projectId,error,columnsFor,setDepende
       if(JSON.stringify(rules)!==before)write(config.scope_type,config.scope_id,rules);
     }
   }
-  return {get,save,effective,apply,assertCell,captureExplicit,portable,importRules,columnChange,view,adoptLegacy,copyScope,removeReference,columnRequirements};
+  return {get,save,effective,apply,assertCell,captureExplicit,portable,importRules,columnChange,view,adoptLegacy,copyScope,removeReference,columnRequirements,synchronizeCells};
 }

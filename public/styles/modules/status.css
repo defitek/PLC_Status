@@ -101,6 +101,15 @@
 }
 
 /* Status toolbars and board management. */
+.status-cell-tooltip { position:fixed; inset:auto; z-index:2000; width:min(340px,calc(100vw - 16px)); max-height:calc(100dvh - 16px); overflow:auto; box-sizing:border-box; margin:0; padding:12px; color:var(--text); background:var(--surface); border:1px solid var(--line); border-radius:8px; box-shadow:var(--shadow); pointer-events:none; font-family:inherit; font-size:11px; line-height:1.45; overflow-wrap:anywhere; }
+.status-cell-tooltip[hidden] { display:none; }
+.status-cell-tooltip header { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:5px; }
+.status-cell-tooltip header>span,.status-cell-tooltip small { color:var(--muted); }
+.status-cell-tooltip section { margin-top:9px; padding-top:7px; border-top:1px solid var(--line); }
+.status-cell-tooltip h4,.status-cell-tooltip p { margin:0 0 5px; }.status-cell-tooltip h4 { font-size:11px; }
+.status-cell-tooltip ul { list-style:none; margin:0; padding:0; display:grid; gap:6px; }
+.status-cell-tooltip li { display:grid; gap:1px; }.status-cell-tooltip li>span { color:var(--muted); }
+.status-cell-tooltip .is-met>b { color:var(--green); }.status-cell-tooltip .is-missing>b,.status-cell-tooltip .status-cell-missing { color:var(--amber); }
 .status-board-bar { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-bottom:8px; padding:7px; background:var(--panel-alt); border:1px solid var(--line); border-radius:8px; }
 .status-board-inline { display:flex; flex:1 1 400px; gap:6px; align-items:center; min-width:0; }
 .status-board-tabs.workspace-view-switch { display:flex; gap:5px; flex:1 1 260px; flex-wrap:nowrap; overflow-x:auto; min-width:0; max-width:100%; padding:2px; }

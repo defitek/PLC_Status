@@ -23,7 +23,7 @@ test('group and subgroup execution defaults apply to existing/new rows; point ex
   assert.deepEqual(f.repo.statusConditions('point',first.id).rules.column_dependencies,{Checked:['Delivered']});
   const next=f.point();
   for(const point of [first,next,sub])assert.throws(()=>f.repo.saveStatusCell(point.id,f.checked.id,{value:'Done'},f.user),/Delivered/);
-  assert.equal(f.repo.statusRecord(first.id,f.user).matrix_values[f.checked.id],'Never checked');
+  assert.equal(f.repo.statusRecord(first.id,f.user).matrix_values[f.checked.id],'Blocked');
   f.save('point',first.id,{column_dependencies:{}});
   f.repo.saveStatusCell(first.id,f.checked.id,{value:'Done'},f.user);
   assert.throws(()=>f.repo.saveStatusCell(next.id,f.checked.id,{value:'Done'},f.user),/Delivered/);
@@ -304,5 +304,113 @@ test('default requirements can be edited in inherited layouts without changing t
   f.repo.saveStatusColumns(f.group.id,subgroup.id,{expected_columns:config.columns,columns:[],expected_column_requirements:{},column_requirements_by_id:{[f.checked.id]:[req.id]}},f.user);
   assert.deepEqual(f.repo.statusConditions('group',f.group.id).rules.column_requirement_ids,{});
   assert.deepEqual(f.point({status_subgroup_id:subgroup.id}).column_requirements,{Checked:[req.id]});
+ }finally{f.close();}
+});
+
+test('missing same-row prerequisites automatically block only the dependent subpoints and unblock each row independently',()=>{
+ const f=fixture();try{
+  const approved=f.repo.saveStatusColumn(f.group.id,null,null,{name:'Approved',column_role:'subpoint',field_type:'status',include_in_progress:1});
+  f.save('group',f.group.id,{column_dependencies:{Checked:['Delivered'],Approved:['Delivered','Checked']}});
+  const first=f.point(),second=f.point();
+  for(const point of [first,second]){
+   assert.equal(point.matrix_values[f.checked.id],'Blocked');assert.equal(point.matrix_values[approved.id],'Blocked');
+   assert.equal(point.automatic_cell_blocks[f.checked.id].previous_value,'Never checked');assert.equal(point.status,'Blocked');
+  }
+  assert.throws(()=>f.repo.saveStatusCell(first.id,approved.id,{value:'Done'},f.user),/Delivered.*Checked/);
+  let saved=f.repo.saveStatusCell(first.id,f.delivered.id,{value:'Done'},f.user);
+  assert.equal(saved.matrix_values[f.checked.id],'Never checked');assert.equal(saved.matrix_values[approved.id],'Blocked');
+  saved=f.repo.saveStatusCell(first.id,f.checked.id,{value:'Done'},f.user);
+  assert.equal(saved.matrix_values[approved.id],'Never checked');assert.deepEqual(saved.automatic_cell_blocks,{});
+  assert.equal(f.repo.statusRecord(second.id,f.user).matrix_values[f.checked.id],'Blocked');
+  f.repo.saveStatusCell(first.id,approved.id,{value:'Done'},f.user);
+  assert.throws(()=>f.repo.saveStatusCell(first.id,f.checked.id,{value:'Ready to test'},f.user),/cofnij.*Approved/);
+ }finally{f.close();}
+});
+test('automatic cell blocks restore the prior work state, preserve manual blocks, and keep requirement tags informational',()=>{
+ const f=fixture();try{
+  const req=f.repo.saveCompletionRequirement(null,{name:'Documentation available'});
+  const running=f.point(),manual=f.point();
+  f.repo.saveStatusCell(running.id,f.checked.id,{value:'In progress'},f.user);
+  f.repo.saveStatusCell(manual.id,f.checked.id,{value:'Blocked',status_change_comment:'Manual stop for review'},f.user);
+  f.save('group',f.group.id,{column_dependencies:{Checked:['Delivered']},column_requirement_ids:{Delivered:[req.id]}});
+  assert.equal(f.repo.statusRecord(running.id,f.user).matrix_values[f.checked.id],'Blocked');
+  assert.equal(f.repo.statusRecord(running.id,f.user).automatic_cell_blocks[f.checked.id].previous_value,'In progress');
+  assert.deepEqual(f.repo.statusRecord(manual.id,f.user).automatic_cell_blocks,{});
+  const unlocked=f.repo.saveStatusCell(running.id,f.delivered.id,{value:'Done'},f.user);
+  assert.equal(unlocked.matrix_values[f.checked.id],'In progress');
+  f.repo.saveStatusCell(manual.id,f.delivered.id,{value:'Done'},f.user);
+  assert.equal(f.repo.statusRecord(manual.id,f.user).matrix_values[f.checked.id],'Blocked');
+  const tagged=f.point();assert.deepEqual(tagged.column_requirements,{Delivered:[req.id]});assert.equal(tagged.matrix_values[f.delivered.id],'Never checked');
+  const history=f.repo.history({types:['status']},f.user).filter(item=>item.entity_id===running.id);
+  assert.ok(history.some(item=>item.changes.automatic_cell_blocks));
+  f.save('group',f.group.id,{});
+  assert.equal(f.repo.statusRecord(tagged.id,f.user).matrix_values[f.checked.id],'Never checked');
+  assert.equal(f.repo.statusRecord(manual.id,f.user).matrix_values[f.checked.id],'Blocked');
+ }finally{f.close();}
+});
+test('startup backfill and project backups preserve automatic block ownership and do not duplicate migration history',()=>{
+ const f=fixture();try{
+  f.save('group',f.group.id,{column_dependencies:{Checked:['Delivered']}});
+  const point=f.point();
+  const sql=new DatabaseSync(f.path);
+  try{sql.exec("UPDATE status_cell_values SET value='Never checked',dependency_blocked=0,dependency_previous_value='';ALTER TABLE status_cell_values DROP COLUMN dependency_previous_value;ALTER TABLE status_cell_values DROP COLUMN dependency_blocked;DELETE FROM schema_migrations WHERE id IN ('079-status-cell-dependency-blocking','080-status-cell-dependency-backfill')");}finally{sql.close();}
+  const reopened=openDatabase(f.path);
+  let auditCount;
+  try{
+   const actual=reopened.statusRecord(point.id,f.user);assert.equal(actual.matrix_values[f.checked.id],'Blocked');
+   assert.equal(actual.automatic_cell_blocks[f.checked.id].previous_value,'Never checked');
+   const backup=reopened.projectBackup();reopened.restoreProjectBackup(backup);
+   assert.equal(reopened.statusRecord(point.id,f.user).automatic_cell_blocks[f.checked.id].previous_value,'Never checked');
+   const check=new DatabaseSync(f.path);try{auditCount=check.prepare('SELECT COUNT(*) count FROM audit_log').get().count;}finally{check.close();}
+  }finally{reopened.close();}
+  const again=openDatabase(f.path);try{
+   const check=new DatabaseSync(f.path);try{assert.equal(check.prepare('SELECT COUNT(*) count FROM audit_log').get().count,auditCount);}finally{check.close();}
+   assert.equal(again.saveStatusCell(point.id,f.delivered.id,{value:'Done'},f.user).matrix_values[f.checked.id],'Never checked');
+  }finally{again.close();}
+ }finally{f.close();}
+});
+
+test('changing an inherited layout clears hidden automatic blocks without seeding new fields with the old blocked aggregate',()=>{
+ const f=fixture();try{
+  const subgroup=f.repo.saveStatusSubgroup(f.group.id,null,{name:'Changing layout'});
+  f.save('subgroup',subgroup.id,{column_dependencies:{Checked:['Delivered']}});
+  const point=f.point({status_subgroup_id:subgroup.id});assert.equal(point.matrix_values[f.checked.id],'Blocked');
+  const other=f.repo.saveStatusColumn(f.group.id,subgroup.id,null,{name:'Different check',field_type:'status',column_role:'subpoint',include_in_progress:1});
+  const actual=f.repo.statusRecord(point.id,f.user);
+  assert.deepEqual(actual.automatic_cell_blocks,{});assert.equal(actual.matrix_values[other.id],'Never checked');assert.equal(actual.matrix_values[f.checked.id],'Never checked');
+ }finally{f.close();}
+});
+
+test('copying boards and duplicating points preserve automatic block semantics rather than turning them into manual blocks',()=>{
+ const f=fixture();try{
+  f.save('group',f.group.id,{column_dependencies:{Checked:['Delivered']}});
+  const source=f.point();
+  const duplicate=f.point({duplicate_source_id:source.id,current_note:'An independent copy',matrix_values:source.matrix_values});
+  assert.equal(duplicate.automatic_cell_blocks[f.checked.id].previous_value,'Never checked');
+  assert.equal(f.repo.saveStatusCell(duplicate.id,f.delivered.id,{value:'Done'},f.user).matrix_values[f.checked.id],'Never checked');
+  const board=f.repo.saveStatusBoard(null,{name:'Automatic block copy',source_board_id:f.group.board_id,copy_points:1},f.user);
+  const group=f.repo.config().status_groups.find(group=>group.board_id===board.id&&group.name===f.group.name);
+  const delivered=group.columns.find(column=>column.name==='Delivered'),checked=group.columns.find(column=>column.name==='Checked');
+  const copied=f.repo.status('all',f.user,board.id).find(point=>point.matrix_values[checked.id]==='Blocked');
+  assert.ok(copied);assert.equal(copied.automatic_cell_blocks[checked.id].previous_value,'Never checked');
+  assert.equal(f.repo.saveStatusCell(copied.id,delivered.id,{value:'Done'},f.user).matrix_values[checked.id],'Never checked');
+ }finally{f.close();}
+});
+
+test('workflow completion changes reconcile requirements from non-progress columns and renames preserve the paused work state',()=>{
+ const f=fixture();try{
+  const sourceState=f.repo.saveStatusWorkflowState(null,{label:'Source received',icon:'✓',included:1,counts_as_done:0});
+  const pausedState=f.repo.saveStatusWorkflowState(null,{label:'Review underway',icon:'↻',included:1,counts_as_done:0});
+  f.repo.saveStatusColumn(f.group.id,null,f.delivered.id,{...f.delivered,include_in_progress:0});
+  const point=f.point();
+  f.repo.saveStatusCell(point.id,f.delivered.id,{value:sourceState.value},f.user);
+  f.repo.saveStatusCell(point.id,f.checked.id,{value:pausedState.value},f.user);
+  f.save('group',f.group.id,{column_dependencies:{Checked:['Delivered']}});
+  assert.equal(f.repo.statusRecord(point.id,f.user).matrix_values[f.checked.id],'Blocked');
+  const renamed=f.repo.saveStatusWorkflowState(pausedState.id,{...pausedState,label:'Review in progress'},f.user);
+  assert.equal(f.repo.statusRecord(point.id,f.user).automatic_cell_blocks[f.checked.id].previous_value,renamed.value);
+  f.repo.saveStatusWorkflowState(sourceState.id,{...sourceState,counts_as_done:1},f.user);
+  assert.equal(f.repo.statusRecord(point.id,f.user).matrix_values[f.checked.id],renamed.value);
+  assert.deepEqual(f.repo.statusRecord(point.id,f.user).automatic_cell_blocks,{});
  }finally{f.close();}
 });

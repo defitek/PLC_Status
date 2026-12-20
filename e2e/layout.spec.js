@@ -3541,7 +3541,7 @@ test('Warunki wykonania dziedziczą się z konfiguratora, a wyjątek punktu nie 
   await page.locator('#fields [data-execution-conditions="point"]').click();await expect(editor.locator('[name="mode"]')).toHaveValue('inherit');
   await editor.locator('[name="mode"]').selectOption('custom');await checked.locator('summary').click();await checked.locator('input[value="Delivered"]').uncheck();
   await editor.getByRole('button',{name:'Zapisz warunki',exact:true}).click();await expect(editor).not.toBeVisible();await expect(page.locator('#modal')).toBeVisible();
-  await page.locator('#close').click();await cell.click();await page.locator('[data-matrix-status-value="Done"]').click();
+  await page.locator('#fields [name="current_note"]').fill('Edycja po zdjęciu automatycznej blokady');await page.locator('#record-save').click();await expect(page.locator('#modal')).not.toBeVisible();await cell.click();await page.locator('[data-matrix-status-value="Done"]').click();
   await expect(page.locator('.matrix-status-popover')).not.toBeVisible();
   const conditions=await page.evaluate(async({group,point})=>({group:await fetch(`/api/status-conditions/group/${group}`).then(r=>r.json()),point:await fetch(`/api/status-conditions/point/${point}`).then(r=>r.json())}),{group:setup.group.id,point:point.id});
   expect(conditions.group.rules.column_dependencies.Checked).toEqual(['Delivered']);expect(conditions.point.mode).toBe('custom');expect(conditions.point.rules.column_dependencies).toEqual({});
@@ -3606,5 +3606,33 @@ test('formularz statusu zapisuje kilka podpunktów w kolejności reguł także p
   };
   await editValues('Done');await editValues('Ready to test');
   const actual=await page.evaluate(id=>fetch(`/api/status/${id}`).then(r=>r.json()),point.id);
-  expect(actual.matrix_values[setup.delivered.id]).toBe('Ready to test');expect(actual.matrix_values[setup.checked.id]).toBe('Ready to test');
+  expect(actual.matrix_values[setup.delivered.id]).toBe('Ready to test');expect(actual.matrix_values[setup.checked.id]).toBe('Blocked');expect(actual.automatic_cell_blocks[setup.checked.id].previous_value).toBe('Ready to test');
+});
+
+test('ikona podpunktu pokazuje wymagania i przypisane zapotrzebowania, a blokada działa w tabeli i pivocie',async({page},testInfo)=>{
+  const setup=await createPivotExample(page,`Hints-${testInfo.project.name}-${Date.now()}`);
+  const created=await page.evaluate(async setup=>{
+    const request=async(path,body,method='POST')=>{const response=await fetch(path,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});if(!response.ok)throw new Error(await response.text());return response.json();};
+    const requirement=await request('/api/completion-requirements',{name:`Dostęp do dokumentacji ${Date.now()}`,description:'Dokumentacja dostępna do weryfikacji'});
+    await request(`/api/status-conditions/group/${setup.group.id}`,{mode:'custom',rules:{column_dependencies:{Checked:['Delivered']},column_requirement_ids:{Checked:[requirement.id]}}},'PUT');
+    const point=await request('/api/status',{controller:setup.plcs[0].code,board_id:setup.board.id,status_group_id:setup.group.id,matrix_values:{[setup.basic.id]:'Dokument do sprawdzenia'}});
+    const second=await request('/api/status',{controller:setup.plcs[1].code,board_id:setup.board.id,status_group_id:setup.group.id,matrix_values:{[setup.basic.id]:'Inny dokument'}});
+    return {requirement,point,second};
+  },setup);
+  await page.reload();await openView(page,'status');await page.locator(`[data-status-board="${setup.board.id}"]`).click();
+  const checked=()=>page.locator(`[data-status-cell][data-id="${created.point.id}"][data-column="${setup.checked.id}"]`).first();
+  await expect(checked().locator('.status-symbol')).toHaveAttribute('aria-label','Zablokowany');
+  await checked().locator('.status-symbol').hover();const hint=page.locator('#status-cell-tooltip');await expect(hint).toBeVisible();
+  await expect(hint.locator('.is-missing')).toContainText('Delivered');await expect(hint).toContainText(created.requirement.name);await expect(hint).toContainText(created.requirement.description);
+  await page.keyboard.press('Escape');await expect(hint).toBeHidden();
+  const delivered=page.locator(`[data-status-cell][data-id="${created.point.id}"][data-column="${setup.delivered.id}"]`).first();
+  await delivered.click();await page.locator('[data-matrix-status-value="Done"]').click();
+  await expect(checked().locator('.status-symbol')).toHaveAttribute('aria-label','Nigdy nie sprawdzone');
+  await expect(page.locator(`[data-status-cell][data-id="${created.second.id}"][data-column="${setup.checked.id}"]`).first().locator('.status-symbol')).toHaveAttribute('aria-label','Zablokowany');
+  await checked().focus();await expect(hint).toBeVisible();await expect(hint.locator('.is-met')).toContainText('Delivered');
+  await page.keyboard.press('Escape');
+  const changed=await page.request.patch(`/api/status-groups/${setup.group.id}`,{data:{...setup.group,pivot_view:1}});expect(changed.ok()).toBeTruthy();
+  await page.reload();await openView(page,'status');await page.locator(`[data-status-board="${setup.board.id}"]`).click();
+  await checked().hover();await expect(hint).toBeVisible();await expect(hint).toContainText(created.requirement.name);await expect(hint.locator('.is-met')).toContainText('Delivered');
+  await expectViewportContained(page);
 });

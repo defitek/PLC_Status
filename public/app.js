@@ -1,3 +1,4 @@
+import { createStatusCellHints } from './modules/status-cell-hints.js?v=1.0.0';
 import { createRecordWorkspace } from './modules/record-workspace.js?v=1.0.0';
 import { createStatusConditionsUI, orderStatusColumnEdits } from './modules/status-conditions.js?v=1.1.0';
 import { buildPlannerHoursWeeklyData } from './modules/planner-hours-data.js?v=1.1.0';
@@ -117,9 +118,9 @@ function professionalStatusIcon(systemKey, fallback) {
     ? icons[systemKey].replace('<svg viewBox="0 0 24 24">', '<svg viewBox="-4 -4 32 32" aria-hidden="true"><circle class="status-icon-frame" cx="12" cy="12" r="15"/>')
     : `<svg viewBox="-4 -4 32 32" aria-hidden="true"><circle class="status-icon-frame" cx="12" cy="12" r="15"/><text x="12" y="12" text-anchor="middle" dominant-baseline="central" fill="currentColor" stroke="none" font-size="16">${escapeHtml(fallback || '?')}</text></svg>`;
 }
-function statusSymbol(value, interactive = false) {
+function statusSymbol(value, interactive = false, nativeTitle = true) {
   const [symbol, label, tone, systemKey] = statusSymbolDetails(value);
-  return `<span class="status-symbol ${tone} ${interactive ? 'interactive' : ''}" title="${escapeHtml(label)}" aria-label="${escapeHtml(label)}">${professionalStatusIcon(systemKey, symbol)}</span>`;
+  return `<span class="status-symbol ${tone} ${interactive ? 'interactive' : ''}" ${nativeTitle?`title="${escapeHtml(label)}"`: ''} aria-label="${escapeHtml(label)}">${professionalStatusIcon(systemKey, symbol)}</span>`;
 }
 function statusSymbolLegend(compact = false) {
   return `<div class="status-symbol-legend ${compact ? 'compact' : ''}" aria-label="Legenda statusów"><b>Legenda</b>${statusWorkflowOptions('', null, true).map(item => `<span>${statusSymbol(item.value)}<small>${escapeHtml(item.label)}</small></span>`).join('')}</div>`;
@@ -472,11 +473,21 @@ const {
   drawStatusRows, drawTaskListRows, drawPointRows, renderOperations, renderTasks, drawTasks, render
 });
 
+const statusCellHints=createStatusCellHints({state,escapeHtml,columnsFor:statusEditorColumns});
 const recordWorkspace=createRecordWorkspace({toggleHistory:toggleAudit});
 const executionConditionsUI=createStatusConditionsUI({api,state,escapeHtml,toast,onSaved:async context=>{
   invalidateDataCache('config');
   if(context.kind==='point'&&state.dialog?.type==='status'&&state.dialog.record?.id===context.id){
-    const fresh=await api(`/api/status/${context.id}`);Object.assign(state.dialog.record,{updated_at:fresh.updated_at,execution_conditions:fresh.execution_conditions,dependency_refs:fresh.dependency_refs,requirement_ids:fresh.requirement_ids,column_requirements:fresh.column_requirements,requirements:fresh.requirements});
+    const previous=state.dialog.record,fresh=await api(`/api/status/${context.id}`);
+    // Refresh server-derived blocks without losing other matrix values being edited.
+    $$('#fields [data-matrix-value]').forEach(control=>{
+      const id=control.dataset.column,oldValue=previous.matrix_values?.[id]??(control.dataset.columnType==='status'?previous.status:'');
+      if(String(control.value)===String(oldValue??'')){
+        control.value=fresh.matrix_values?.[id]??(control.dataset.columnType==='status'?fresh.status:'');
+        const symbol=control.closest('.status-subpoint-field')?.querySelector('.status-symbol');if(symbol)symbol.outerHTML=statusSymbol(control.value);
+      }
+    });
+    Object.assign(previous,{status:fresh.status,matrix_values:fresh.matrix_values,automatic_cell_blocks:fresh.automatic_cell_blocks,updated_at:fresh.updated_at,execution_conditions:fresh.execution_conditions,dependency_refs:fresh.dependency_refs,requirement_ids:fresh.requirement_ids,column_requirements:fresh.column_requirements,requirements:fresh.requirements});
     state.dialog.auditLoaded=false;
     const summary=$('#fields [data-execution-summary]');if(summary)summary.innerHTML=statusExecutionSummary(fresh);
   }
@@ -5344,6 +5355,7 @@ function bindStatusModeButtons() {
 }
 
 function drawStatusRows() {
+  statusCellHints.hide();
   const root = $('#status-matrix-content'); if (!root) return;
   const pivotScroll = new Map([...root.querySelectorAll('[data-status-pivot-scroll]')].map(table => [table.dataset.statusPivotScroll, { left: table.scrollLeft, top: table.scrollTop }]));
   state.statusColumnResizeCleanup?.();
@@ -5522,7 +5534,9 @@ function statusMatrixProgressHtml(metrics) {
 
 function statusMatrixCellButton(item, column, tooltip = null) {
   const value = item.matrix_values?.[column.id] ?? (column.field_type === 'status' ? item.status : '');
-  return `<button type="button" data-status-cell data-id="${item.id}" data-column="${column.id}" aria-label="${escapeHtml(`${item.function_detail} · ${column.name}`)}" title="${escapeHtml(tooltip || column.description || (column.field_type === 'status' ? `${column.name}: ${badgeMap[value]?.[0] || value}` : `Edytuj: ${column.name}`))}">${column.field_type === 'status' ? statusSymbol(value, true) : `<span class="matrix-text-value">${escapeHtml(value || '—')}</span>`}</button>`;
+  const hint=column.field_type==='status'&&Number.isSafeInteger(column.id);
+  const title=tooltip||column.description||(column.field_type==='status'?`${column.name}: ${badgeMap[value]?.[0]||value}`:`Edytuj: ${column.name}`);
+  return `<button type="button" data-status-cell data-id="${item.id}" data-column="${column.id}" aria-label="${escapeHtml(`${item.function_detail} · ${column.name}`)}" ${hint?'data-status-hint':`title="${escapeHtml(title)}"`}>${column.field_type === 'status' ? statusSymbol(value, true, !hint) : `<span class="matrix-text-value">${escapeHtml(value || '—')}</span>`}</button>`;
 }
 
 function statusMatrixTableHtml(rows, columns, emptyLabel, keyPrefix = '', pivot = false, functionalWithin = false) {
@@ -8482,7 +8496,7 @@ async function loadTimeline(type, id) {
 
 function auditAction(action) { return ({ create: 'utworzenie', update: 'edycja', delete: 'usunięcie', migrate: 'migracja danych' })[action] || action; }
 function fieldLabel(field) { return ({
-  execution_conditions:'Warunki wykonania',column_requirements:'Zapotrzebowania podpunktów',status_conditions_event:'Zależności i zapotrzebowania',created: 'Utworzenie elementu', migrated: 'Migracja danych', controller_id: 'Sterownik', controller_group_id: 'Zakres hierarchii',
+  automatic_cell_blocks:'Automatyczne blokady podpunktów',execution_conditions:'Warunki wykonania',column_requirements:'Zapotrzebowania podpunktów',status_conditions_event:'Zależności i zapotrzebowania',created: 'Utworzenie elementu', migrated: 'Migracja danych', controller_id: 'Sterownik', controller_group_id: 'Zakres hierarchii',
   title: 'Tytuł', description: 'Opis', status: 'Status', priority: 'Priorytet', category: 'Kategoria', subcategory: 'Podkategoria',
   station: 'Stacja / obiekt', function_detail: 'Dane identyfikujące', function_group_id: 'Grupa funkcyjna', function_group_element_id: 'Element grupy', function_group_subcategory_id: 'Podkategoria grupy funkcyjnej', status_group_id: 'Grupa tabeli statusowej', status_subgroup_id: 'Podgrupa tabeli statusowej', matrix_values: 'Wartości tabeli statusowej',
   other_object: 'Inny obiekt', owner: 'Odpowiedzialny (opis)', owner_user_id: 'Odpowiedzialny', responsible: 'Odpowiedzialny (opis)', responsible_user_id: 'Odpowiedzialny', responsible_user_ids: 'Osoby odpowiedzialne', direct_assignee_user_ids: 'Odpowiedzialni', mentioned_user_ids: 'Wspomniane osoby',
@@ -8595,6 +8609,11 @@ function auditChangesHtml(changes) { return Object.entries(changes || {}).map(([
 
 function auditChangeHtml(field, change) {
   if (['id', 'project_id', 'test_id', 'issue_id', 'linked_test_id', 'created_at'].includes(field)) return '';
+  if(field==='automatic_cell_blocks'){
+    const before=change.from||{},after=change.to||{},columns=statusGroups().flatMap(group=>[...(group.columns||[]),...(group.subgroups||[]).flatMap(sub=>sub.columns||[])]);
+    const ids=[...new Set([...Object.keys(before),...Object.keys(after)])].filter(id=>JSON.stringify(before[id])!==JSON.stringify(after[id]));
+    return ids.length?`<div class="audit-change complex"><span>Automatyczne blokady podpunktów</span><ul>${ids.map(id=>`<li><b>${escapeHtml(columns.find(column=>column.id===Number(id))?.name||`Kolumna ${id}`)}</b>: ${after[id]?'Zablokowano z powodu niespełnionych wymagań.':'Usunięto automatyczną blokadę po zmianie wymagań lub ukończeniu poprzedników.'}</li>`).join('')}</ul></div>`:'';
+  }
   if(['execution_conditions','column_requirements'].includes(field)){
     const flatten=data=>{
       if(field==='column_requirements')return Object.fromEntries(Object.entries(data||{}).map(([name,ids])=>[name,formatAuditValue('requirement_ids',ids)]));

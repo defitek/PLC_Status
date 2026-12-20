@@ -203,7 +203,19 @@ CREATE TRIGGER IF NOT EXISTS cleanup_execution_rules_subgroup AFTER DELETE ON st
     db.exec(`CREATE TRIGGER IF NOT EXISTS cleanup_status_column_requirements AFTER DELETE ON status_columns
       BEGIN DELETE FROM entity_requirements WHERE status_column_id=OLD.id; END;`);
   });
+  runMigration(db, '079-status-cell-dependency-blocking', () => {
+    ensureColumn(db,'status_cell_values','dependency_blocked','INTEGER NOT NULL DEFAULT 0 CHECK(dependency_blocked IN (0,1))');
+    ensureColumn(db,'status_cell_values','dependency_previous_value',"TEXT NOT NULL DEFAULT ''");
+  });
   return defaultProjectId;
+}
+
+// Reuse repository layout/workflow resolution for the one-time data backfill.
+export function prepareStatusCellBlockingData(db,synchronize){
+  if(db.prepare('SELECT 1 FROM schema_migrations WHERE id=?').get('080-status-cell-dependency-backfill'))return;
+  db.exec('BEGIN IMMEDIATE');
+  try{runMigration(db,'080-status-cell-dependency-backfill',synchronize);db.exec('COMMIT');}
+  catch(error){db.exec('ROLLBACK');throw error;}
 }
 
 function migrateFormalPlannerModel(db) {

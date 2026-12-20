@@ -325,6 +325,8 @@ CREATE TABLE IF NOT EXISTS status_cell_values (
   status_item_id INTEGER NOT NULL REFERENCES status_items(id) ON DELETE CASCADE,
   column_id INTEGER NOT NULL REFERENCES status_columns(id) ON DELETE CASCADE,
   value TEXT NOT NULL DEFAULT '',
+  dependency_blocked INTEGER NOT NULL DEFAULT 0 CHECK(dependency_blocked IN (0,1)),
+  dependency_previous_value TEXT NOT NULL DEFAULT '',
   updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY(status_item_id,column_id)

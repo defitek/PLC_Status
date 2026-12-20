@@ -22,6 +22,7 @@ import {
 } from './public/modules/workflow-model.js';
 import {
   prepareDatabase,
+  prepareStatusCellBlockingData,
   columnNames,
   ensureStatusWorkflowStates,
   migrateStatusMatrix,
@@ -113,13 +114,15 @@ function createRepository(db, defaultProjectId) {
         test_id: nextProjectIdentifier('status', 'ST', 'status_items', 'test_id'), function_group_check_id: null, dependency_override: 0,
         progress_updated_at: null, progress_updated_by: null, responsible_user_id: null, responsible: '', created_by: user.id });
       const oldColumns = applicableStatusColumns(point.status_group_id, point.status_subgroup_id);
-      const oldValues = statusCellValues(point.id);
+      const oldCells=statusCellSnapshot(point.id),oldValues=oldCells.matrix_values;
       for (const column of applicableStatusColumns(targetGroup?.id, targetSubgroup?.id)) {
         const source = oldColumns.find(item => item.name === column.name);
-        db.prepare('INSERT INTO status_cell_values(status_item_id,column_id,value,updated_by) VALUES(?,?,?,?)').run(copyId, column.id, oldValues[source?.id] || '', user.id);
+        db.prepare('INSERT INTO status_cell_values(status_item_id,column_id,value,updated_by) VALUES(?,?,?,?)').run(copyId, column.id, oldCells.automatic_cell_blocks[source?.id]?.previous_value??oldValues[source?.id]??'', user.id);
       }
       pointDefaults.copyOrigin(point.id, copyId, targetGroup?.id, targetSubgroup?.id, point.controller_id);
       executionConditions.apply(one('SELECT * FROM status_items WHERE id=?',copyId),user,{initialize:true});
+      executionConditions.synchronizeCells(one('SELECT * FROM status_items WHERE id=?',copyId),user);
+      refreshStatusCellAggregate(copyId,user);
       writeAudit('status', copyId, 'create', user, null, baseSnapshot('status', copyId));
     }
   });
@@ -175,7 +178,7 @@ function createRepository(db, defaultProjectId) {
   }
 
   const executionConditions = createStatusConditions({db,projectId:activeProjectId,error:appError,columnsFor:applicableStatusColumns,
-    setDependencies:setEntityDependencies,syncDependencies:syncStatusDependencyState,setRequirements:setEntityRequirements,snapshot:baseSnapshot,audit:writeAudit,assertEditable:assertEntityEditable,isComplete:value=>dependencyComplete('status',value),log:logStatusConditions});
+    setDependencies:setEntityDependencies,syncDependencies:syncStatusDependencyState,setRequirements:setEntityRequirements,snapshot:baseSnapshot,audit:writeAudit,assertEditable:assertEntityEditable,isComplete:value=>dependencyComplete('status',value),log:logStatusConditions,valuesForColumn:column=>stateSets.values(column.state_set_id),refreshAggregate:refreshStatusCellAggregate});
 
   function logStatusConditions(event,user,details){
     const title=event==='configuration_saved'?'Zmiana konfiguracji zależności i zapotrzebowań':'Odrzucona operacja Statusu';
@@ -372,8 +375,18 @@ function createRepository(db, defaultProjectId) {
     return statusColumnLayout(groupId, subgroupId).columns;
   }
 
-  function statusCellValues(statusId) {
-    return Object.fromEntries(all('SELECT column_id,value FROM status_cell_values WHERE status_item_id=? ORDER BY column_id', statusId).map(item => [item.column_id, item.value]));
+  function statusCellSnapshot(statusId){
+    const cells=all('SELECT column_id,value,dependency_blocked,dependency_previous_value FROM status_cell_values WHERE status_item_id=? ORDER BY column_id',statusId);
+    return {matrix_values:Object.fromEntries(cells.map(cell=>[cell.column_id,cell.value])),automatic_cell_blocks:Object.fromEntries(cells.filter(cell=>cell.dependency_blocked).map(cell=>[cell.column_id,{previous_value:cell.dependency_previous_value}]))};
+  }
+  function statusCellValues(statusId) { return statusCellSnapshot(statusId).matrix_values; }
+  function refreshStatusCellAggregate(id,user){
+    const row=one('SELECT * FROM status_items WHERE id=? AND project_id=?',id,activeProjectId());if(!row)return;
+    const cells=statusCellSnapshot(id),columns=applicableStatusColumns(row.status_group_id,row.status_subgroup_id).filter(column=>column.field_type==='status');
+    const fallback=aggregateWorkflowValues(columns.map(column=>cells.matrix_values[column.id]??row.status),row.status);
+    let next=Object.keys(cells.automatic_cell_blocks).length?'Blocked':aggregateMatrixStatus(id,fallback);
+    if(!Number(row.dependency_override)&&unresolvedDependencies(dependencyRefs('status',id)).length)next='Blocked';
+    db.prepare("UPDATE status_items SET status=?,updated_at=strftime('%Y-%m-%d %H:%M:%f','now'),progress_updated_at=strftime('%Y-%m-%d %H:%M:%f','now'),progress_updated_by=? WHERE id=? AND project_id=?").run(next,user?.id||null,id,activeProjectId());
   }
 
   function syncStatusIdentity(statusId) {
@@ -389,6 +402,7 @@ function createRepository(db, defaultProjectId) {
   function ensureStatusCells(statusId, groupId, subgroupId, defaultStatus, userId = null) {
     const columns = applicableStatusColumns(groupId, subgroupId);
     if (!columns.length) return;
+    if(defaultStatus==='Blocked'&&one('SELECT 1 FROM status_cell_values WHERE status_item_id=? AND dependency_blocked=1 LIMIT 1',statusId))defaultStatus='Never checked';
     // Preserve values retained by the template rollback, including hidden columns.
     const insert = db.prepare('INSERT OR IGNORE INTO status_cell_values(status_item_id,column_id,value,updated_by) VALUES(?,?,?,?)');
     for (const column of columns) insert.run(statusId, column.id, column.field_type === 'status' ? (stateSets.values(column.state_set_id).has(defaultStatus) ? defaultStatus : 'Never checked') : '', userId);
@@ -397,10 +411,13 @@ function createRepository(db, defaultProjectId) {
   function refreshAllStatusCells(userId = null, boardId) {
     const items = all('SELECT id,status,status_group_id,status_subgroup_id FROM status_items WHERE project_id=? AND board_id=? AND status_group_id IS NOT NULL', activeProjectId(), boardId);
     for (const item of items) {
+      const before=baseSnapshot('status',item.id);
       ensureStatusCells(item.id, item.status_group_id, item.status_subgroup_id, item.status, userId);
-      const nextStatus = aggregateMatrixStatus(item.id, item.status);
+      const automaticChange=executionConditions.synchronizeCells(item,userId?{id:userId}:null);
+      const nextStatus = Object.keys(statusCellSnapshot(item.id).automatic_cell_blocks).length?'Blocked':aggregateMatrixStatus(item.id,one('SELECT status FROM status_items WHERE id=?',item.id)?.status||item.status);
       if (nextStatus !== item.status) db.prepare("UPDATE status_items SET status=?,updated_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE id=?").run(nextStatus, item.id);
       syncStatusIdentity(item.id);
+      if(automaticChange)writeAudit('status',item.id,'update',userId?{id:userId}:null,before,baseSnapshot('status',item.id));
     }
   }
 
@@ -589,7 +606,7 @@ function createRepository(db, defaultProjectId) {
     }
     if (type === 'status') {
       row.responsible_user_ids = all('SELECT user_id FROM status_assignees WHERE project_id=? AND status_id=? ORDER BY user_id', activeProjectId(), id).map(item => item.user_id);
-      row.matrix_values = statusCellValues(id);
+      Object.assign(row,statusCellSnapshot(id));
       row.execution_conditions = executionConditions.view(row);
       row.column_requirements=executionConditions.columnRequirements(row);
     }
@@ -939,7 +956,7 @@ function createRepository(db, defaultProjectId) {
     const blockers = dependencies.filter(item => !item.is_complete);
     let nextStatus = row.status;
     if (blockers.length && row.status !== 'Blocked') nextStatus = 'Blocked';
-    else if (!blockers.length && (dependencies.length || hadDependency) && row.status === 'Blocked') nextStatus = 'Ready to test';
+    else if (!blockers.length && (dependencies.length || hadDependency) && row.status === 'Blocked') nextStatus = Object.keys(statusCellSnapshot(id).automatic_cell_blocks).length?'Blocked':'Ready to test';
     if (nextStatus === row.status) return false;
     const before = recordAudit ? baseSnapshot('status',row.id) : null;
     db.prepare("UPDATE status_items SET status=?,updated_at=strftime('%Y-%m-%d %H:%M:%f','now'),progress_updated_at=strftime('%Y-%m-%d %H:%M:%f','now'),progress_updated_by=? WHERE id=? AND project_id=?").run(nextStatus, currentUser?.id || null, row.id, activeProjectId());
@@ -1046,7 +1063,7 @@ function createRepository(db, defaultProjectId) {
     return {
       ...row, execution_conditions:executionConditions.view(row), column_requirements:executionConditions.columnRequirements(row), links, related_work_total: actionable.length, related_work_done: completed,
       related_work_progress: actionable.length ? Math.round(completed * 100 / actionable.length) : 100,
-      matrix_values: statusCellValues(row.id),
+      ...statusCellSnapshot(row.id),
       assignees,
       responsible_user_ids: assignees.map(item => item.user_id),
       responsible_name: assignees.map(item => item.display_name).join(', ') || row.responsible_name || '',
@@ -1717,6 +1734,7 @@ function createRepository(db, defaultProjectId) {
       migrateStatusWorkflow(db);
       ensureStatusStateSets(db, projectId);
       if(!Array.isArray(payload.tables.status_execution_rules))executionConditions.adoptLegacy();
+      for(const row of all('SELECT * FROM status_items WHERE project_id=?',projectId)){const before=baseSnapshot('status',row.id);if(executionConditions.synchronizeCells(row,null))writeAudit('status',row.id,'update',null,before,baseSnapshot('status',row.id));}
       db.exec('COMMIT');
     } catch {
       db.exec('ROLLBACK');
@@ -6056,7 +6074,10 @@ function createRepository(db, defaultProjectId) {
         const upsert = db.prepare(`INSERT INTO status_cell_values(status_item_id,column_id,value,updated_at) VALUES(?,?,?,CURRENT_TIMESTAMP)
           ON CONFLICT(status_item_id,column_id) DO UPDATE SET value=excluded.value,updated_at=CURRENT_TIMESTAMP`);
         const workflowValues = stateSets.values(stateSetId);
-        for (const item of scopedItems) upsert.run(item.id, id, fieldType === 'status' ? (workflowValues.has(item.status) ? item.status : 'Never checked') : '');
+        for (const item of scopedItems){
+          const initial=item.status==='Blocked'&&Object.keys(statusCellSnapshot(item.id).automatic_cell_blocks).length?'Never checked':item.status;
+          upsert.run(item.id,id,fieldType==='status'?(workflowValues.has(initial)?initial:'Never checked'):'');
+        }
       }
       if (columnRole === 'basic' || previous?.column_role === 'basic') for (const item of scopedItems) syncStatusIdentity(item.id);
       refreshAllStatusCells(null, group.board_id);
@@ -6198,15 +6219,17 @@ function createRepository(db, defaultProjectId) {
             db.prepare(`UPDATE status_cell_values SET value=?,updated_at=CURRENT_TIMESTAMP WHERE value=? AND status_item_id IN
               (SELECT id FROM status_items WHERE project_id=?) AND column_id IN (SELECT id FROM status_columns WHERE field_type='status')`).run(value, previous.value, activeProjectId());
           }
+          if(previous.value!==value)db.prepare(`UPDATE status_cell_values SET dependency_previous_value=? WHERE dependency_previous_value=? AND dependency_blocked=1
+            AND status_item_id IN (SELECT id FROM status_items WHERE project_id=?)`).run(value,previous.value,activeProjectId());
           db.prepare('UPDATE status_workflow_states SET value=?,label=?,icon=?,description=?,included=?,counts_as_done=?,updated_at=CURRENT_TIMESTAMP WHERE id=?').run(value, label, icon, description, included, countsAsDone, previous.id);
           if (Number(previous.counts_as_done) !== countsAsDone) {
             const scopeColumns = new Map();
             const affected = new Set(all(`SELECT id,status,status_group_id,status_subgroup_id FROM status_items WHERE project_id=? AND (status=? OR id IN
               (SELECT v.status_item_id FROM status_cell_values v JOIN status_columns c ON c.id=v.column_id
-               WHERE v.value=? AND c.field_type='status' AND c.active=1 AND c.include_in_progress=1))`, activeProjectId(), value, value).filter(item => {
+               WHERE v.value=? AND c.field_type='status' AND c.active=1))`, activeProjectId(), value, value).filter(item => {
               if (item.status === value) return true;
               const key = `${item.status_group_id}:${item.status_subgroup_id || 0}`;
-              if (!scopeColumns.has(key)) scopeColumns.set(key, applicableStatusColumns(item.status_group_id, item.status_subgroup_id).filter(column => column.field_type === 'status' && Number(column.include_in_progress)));
+              if (!scopeColumns.has(key)) scopeColumns.set(key, applicableStatusColumns(item.status_group_id, item.status_subgroup_id).filter(column => column.field_type === 'status'));
               const cells = statusCellValues(item.id);
               return scopeColumns.get(key).some(column => cells[column.id] === value);
             }).map(item => item.id));
@@ -6217,9 +6240,11 @@ function createRepository(db, defaultProjectId) {
               const dependencies = dependencyRefs('status', statusId);
               for (const dependency of dependencies) if (dependency.entity_type === 'status') recalculate(dependency.entity_id);
               const before = baseSnapshot('status', statusId);
-              let next = aggregateMatrixStatus(statusId, before.status);
+              const automaticChanged=executionConditions.synchronizeCells(before,currentUser);
+              const fresh=baseSnapshot('status',statusId);
+              let next = Object.keys(fresh.automatic_cell_blocks).length?'Blocked':aggregateMatrixStatus(statusId,fresh.status);
               if (!Number(before.dependency_override) && unresolvedDependencies(dependencies).length) next = 'Blocked';
-              if (next !== before.status) {
+              if (next !== before.status||automaticChanged) {
                 db.prepare("UPDATE status_items SET status=?,updated_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE id=? AND project_id=?").run(next, statusId, activeProjectId());
                 writeAudit('status', statusId, 'update', currentUser, before, baseSnapshot('status', statusId));
               }
@@ -6548,12 +6573,13 @@ function createRepository(db, defaultProjectId) {
         if (blockers.length && !overrideFlag) aggregate = 'Blocked';
       }
       db.prepare(`INSERT INTO status_cell_values(status_item_id,column_id,value,updated_by,updated_at) VALUES(?,?,?,?,CURRENT_TIMESTAMP)
-        ON CONFLICT(status_item_id,column_id) DO UPDATE SET value=excluded.value,updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP`).run(statusId, column.id, value, currentUser.id);
+        ON CONFLICT(status_item_id,column_id) DO UPDATE SET value=excluded.value,updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP,dependency_blocked=CASE WHEN excluded.value='Blocked' THEN status_cell_values.dependency_blocked ELSE 0 END,dependency_previous_value=CASE WHEN excluded.value='Blocked' THEN status_cell_values.dependency_previous_value ELSE '' END`).run(statusId, column.id, value, currentUser.id);
       if (column.field_type === 'text') syncStatusIdentity(statusId);
       db.prepare(`UPDATE status_items SET status=?,dependency_override=?,updated_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE id=? AND project_id=?`)
         .run(aggregate, overrideFlag, statusId, activeProjectId());
       if (statusChanged) db.prepare("UPDATE status_items SET progress_updated_at=strftime('%Y-%m-%d %H:%M:%f','now'),progress_updated_by=? WHERE id=? AND project_id=?").run(currentUser.id, statusId, activeProjectId());
 
+      executionConditions.synchronizeCells(before,currentUser);
       const after = baseSnapshot('status', statusId);
       writeAudit('status', statusId, 'update', currentUser, before, after);
       if (statusChanged && statusComment) {
@@ -6660,11 +6686,13 @@ function createRepository(db, defaultProjectId) {
         ensureStatusCells(recordId, matrixGroupId, matrixSubgroupId, effectiveStatus, currentUser.id);
         if (!id && input.matrix_values && typeof input.matrix_values === 'object' && matrixGroupId) {
           const columns = applicableStatusColumns(matrixGroupId, matrixSubgroupId);
+          const duplicate=input.duplicate_source_id?baseSnapshot('status',asId(input.duplicate_source_id)):null;
           const upsertCell = db.prepare(`INSERT INTO status_cell_values(status_item_id,column_id,value,updated_by,updated_at) VALUES(?,?,?,?,CURRENT_TIMESTAMP)
             ON CONFLICT(status_item_id,column_id) DO UPDATE SET value=excluded.value,updated_by=excluded.updated_by,updated_at=CURRENT_TIMESTAMP`);
           for (const column of columns) {
             if (!Object.hasOwn(input.matrix_values, column.id)) continue;
             let cellValue = clean(input.matrix_values[column.id]);
+            if(cellValue==='Blocked'&&duplicate?.automatic_cell_blocks?.[column.id])cellValue=duplicate.automatic_cell_blocks[column.id].previous_value;
             if (column.field_type === 'status') cellValue = stateSets.values(column.state_set_id).has(normalizeStatusWorkflow(cellValue)) ? normalizeStatusWorkflow(cellValue) : effectiveStatus;
             else cellValue = cellValue.slice(0, 4000);
             upsertCell.run(recordId, column.id, cellValue, currentUser.id);
@@ -6672,7 +6700,7 @@ function createRepository(db, defaultProjectId) {
         }
         if (effectiveStatusChanged && matrixGroupId) {
           const statusColumnIds = applicableStatusColumns(matrixGroupId, matrixSubgroupId).filter(column => column.field_type === 'status').map(column => column.id);
-          if (statusColumnIds.length) db.prepare(`UPDATE status_cell_values SET value=?,updated_by=?,updated_at=CURRENT_TIMESTAMP
+          if (statusColumnIds.length) db.prepare(`UPDATE status_cell_values SET value=?,updated_by=?,updated_at=CURRENT_TIMESTAMP,dependency_blocked=0,dependency_previous_value=''
             WHERE status_item_id=? AND column_id IN (${statusColumnIds.map(() => '?').join(',')})`).run(effectiveStatus, currentUser.id, recordId, ...statusColumnIds);
         }
         if (!id && matrixGroupId && !blockers.length) db.prepare('UPDATE status_items SET status=? WHERE id=?').run(aggregateMatrixStatus(recordId, effectiveStatus), recordId);
@@ -6686,6 +6714,7 @@ function createRepository(db, defaultProjectId) {
         executionConditions.apply(conditionsRow,currentUser,{initialize:!id});
         const conditionValues=statusCellValues(recordId);
         for(const field of applicableStatusColumns(conditionsRow.status_group_id,conditionsRow.status_subgroup_id)) if(!before||conditionValues[field.id]!==before.matrix_values?.[field.id])executionConditions.assertCell(conditionsRow,field,conditionValues[field.id],conditionValues,v=>dependencyComplete('status',v),before?.matrix_values||{});
+        executionConditions.synchronizeCells(conditionsRow,currentUser);
         if (Array.isArray(input.links)) setEntityLinks('status', recordId, input.links, currentUser);
         const after = baseSnapshot('status', recordId);
         writeAudit('status', recordId, id ? 'update' : 'create', currentUser, before, after);
@@ -7190,5 +7219,15 @@ function createRepository(db, defaultProjectId) {
       };
     }
   };
+  prepareStatusCellBlockingData(db,()=>{
+    for(const project of all('SELECT id FROM projects'))projectStorage.run(project.id,()=>{
+      const hasRules=all('SELECT rules_json FROM status_execution_rules WHERE project_id=?',project.id).some(rule=>Object.keys(JSON.parse(rule.rules_json).column_dependencies||{}).length);
+      if(!hasRules&&!one('SELECT 1 FROM status_cell_values c JOIN status_items s ON s.id=c.status_item_id WHERE s.project_id=? AND c.dependency_blocked=1 LIMIT 1',project.id))return;
+      for(const row of all('SELECT * FROM status_items WHERE project_id=?',project.id)){
+        const before=baseSnapshot('status',row.id);
+        if(executionConditions.synchronizeCells(row,null))writeAudit('status',row.id,'update',null,before,baseSnapshot('status',row.id));
+      }
+    });
+  });
   return repository;
 }

@@ -33,8 +33,11 @@ punkt, również przy zapisie całego formularza. Cykle i odwołania do obcych
 projektów są odrzucane. Zmiana domyślnych warunków obejmuje istniejące i nowe
 punkty dziedziczące; nie zmienia wyjątków ani nie cofa historycznie wpisanych
 ukończeń podpunktów. Po zmianie konfiguracji raportowane są niespójne ukończenia;
-edytor pozostaje otwarty i pokazuje wpis, podpunkt i brakujące warunki. Konfiguracja
-nie zmienia automatycznie stanów wpisów. Zmiana nazwy podpunktu aktualizuje reguły. Usunięcie lub
+edytor pozostaje otwarty i pokazuje wpis, podpunkt i brakujące warunki. Nieukończone
+podpunkty z niespełnionymi poprzednikami automatycznie otrzymują stan „Zablokowany”.
+Po ukończeniu poprzedników wracają do poprzedniego stanu pracy. Ręczne blokady nie
+są automatycznie zdejmowane, a historycznie ukończone podpunkty nie są cofane —
+pozostają widoczne w raporcie niespójności. Zmiana nazwy podpunktu aktualizuje reguły. Usunięcie lub
 zmiana typu podpunktu używanego w regule wymaga wcześniejszego usunięcia odwołań.
 Usunięcie rekordu zależności lub pozycji zapotrzebowania usuwa też jego odwołania
 z domyślnych warunków i wyjątków, aby nie blokować późniejszej edycji punktów.
@@ -95,3 +98,22 @@ a pole dodawania komentarza pozostaje dostępne. Na mniejszych ekranach są
 zakładki „Dane”, „Komentarze (liczba)” i „Historia”, dostępne także z klawiatury.
 Przełączanie nie przebudowuje pól ani nie kasuje szkiców. Zagnieżdżone okna
 zachowują wybraną zakładkę, szkic i pozycje przewijania rekordu źródłowego.
+
+## Podgląd i automatyczne blokady komórek
+
+Najechanie lub ustawienie fokusu na ikonie w zwykłej tabeli albo pivocie pokazuje
+natychmiastowy podgląd: aktualny stan, wymagane podpunkty z ich bieżącymi stanami
+oraz faktycznie przypisane zapotrzebowania z opisami. Zapotrzebowania całego wpisu
+mają osobne oznaczenie; nowe wartości domyślne nie zastępują danych starszych wpisów.
+
+Migracja 079 dodaje do istniejących komórek znacznik automatycznej blokady i poprzedni
+stan. Migracja danych 080 jednorazowo uzgadnia starsze wpisy, korzystając z tego samego
+mechanizmu, co zapis komórki i konfiguracji. Obie są rejestrowane w `schema_migrations`.
+Zmiana poprzednika uzgadnia zależne podpunkty tylko tego samego wiersza, z zachowaniem
+walidacji cofania ukończenia. Historia obejmuje wartości komórek i powód automatycznej
+blokady lub jej zdjęcia. Kopiowanie i duplikowanie zachowuje znaczenie automatycznych
+blokad; backup zachowuje także ich poprzednie stany. Zmiana układu usuwa znaczniki
+blokad nieobecnych już w nim komórek.
+
+Przypisane zapotrzebowania pozostają informacyjną listą istniejącego słownika: nie
+mają osobnego stanu realizacji, więc samo ich przypisanie nie blokuje ukończenia.
