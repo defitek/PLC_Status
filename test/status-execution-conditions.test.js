@@ -224,3 +224,46 @@ test('group defaults do not prevent creating rows in subgroups with a different 
   assert.throws(()=>f.repo.saveStatusCell(point.id,f.delivered.id,{value:'Never checked'},f.user),/cofnij/);
  }finally{f.close();}
 });
+
+test('inline prerequisite edits are atomic, reject cycles and foreign columns, and preserve legacy record relationships',()=>{
+ const f=fixture();try{
+  const task=f.repo.saveTask(null,{controller:f.plc.code,title:'Existing relationship'},f.user);
+  f.save('group',f.group.id,{dependency_refs:[{entity_type:'task',entity_id:task.id}]});
+  const point=f.point();
+  const save=(map,changes=[])=>{
+   const config=f.repo.config().status_groups.find(group=>group.id===f.group.id);
+   return f.repo.saveStatusColumns(f.group.id,null,{expected_columns:config.own_columns,columns:changes,
+    expected_column_dependencies:config.execution_conditions.rules.column_dependencies,column_dependencies_by_id:map},f.user);
+  };
+  save({[f.checked.id]:[f.delivered.id]});
+  assert.throws(()=>f.repo.saveStatusCell(point.id,f.checked.id,{value:'Done'},f.user),/Delivered/);
+  assert.equal(f.repo.statusRecord(point.id,f.user).dependencies[0].entity_id,task.id);
+  const checked=f.repo.config().status_groups.find(group=>group.id===f.group.id).own_columns.find(c=>c.id===f.checked.id);
+  assert.throws(()=>save({[f.checked.id]:[f.delivered.id],[f.delivered.id]:[f.checked.id]},[{...checked,description:'Must roll back'}]),/Cykl/);
+  assert.notEqual(f.repo.config().status_groups.find(group=>group.id===f.group.id).own_columns.find(c=>c.id===f.checked.id).description,'Must roll back');
+  assert.throws(()=>save({[f.checked.id]:[999999]}),/tego samego/);
+  assert.throws(()=>save({[f.checked.id]:[f.checked.id]}),/samego siebie/);
+  assert.deepEqual(f.repo.statusConditions('group',f.group.id).rules.column_dependencies,{Checked:['Delivered']});
+ }finally{f.close();}
+});
+test('inherited column layouts can define their own same-row prerequisites without changing the source',()=>{
+ const f=fixture();try{
+  const subgroup=f.repo.saveStatusSubgroup(f.group.id,null,{name:'Inherited columns'});
+  const config=f.repo.config().status_groups.find(group=>group.id===f.group.id).subgroups.find(s=>s.id===subgroup.id);
+  assert.ok(config.inheritance);
+  f.repo.saveStatusColumns(f.group.id,subgroup.id,{expected_columns:config.columns,columns:[],expected_column_dependencies:{},column_dependencies_by_id:{[f.checked.id]:[f.delivered.id]}},f.user);
+  assert.deepEqual(f.repo.statusConditions('subgroup',subgroup.id).rules.column_dependencies,{Checked:['Delivered']});
+  assert.deepEqual(f.repo.statusConditions('group',f.group.id).rules.column_dependencies,{});
+  const point=f.point({status_subgroup_id:subgroup.id});
+  assert.throws(()=>f.repo.saveStatusCell(point.id,f.checked.id,{value:'Done'},f.user),/Delivered/);
+ }finally{f.close();}
+});
+test('batch column renaming and prerequisite edits keep names connected to the correct column IDs',()=>{
+ const f=fixture();try{
+  f.save('group',f.group.id,{column_dependencies:{Checked:['Delivered']}});
+  const scope=f.repo.config().status_groups.find(group=>group.id===f.group.id);
+  const column=scope.own_columns.find(c=>c.id===f.delivered.id);
+  f.repo.saveStatusColumns(f.group.id,null,{expected_columns:scope.own_columns,columns:[{...column,name:'Received'}],expected_column_dependencies:scope.execution_conditions.rules.column_dependencies,column_dependencies_by_id:{[f.checked.id]:[f.delivered.id]}},f.user);
+  assert.deepEqual(f.repo.statusConditions('group',f.group.id).rules.column_dependencies,{Checked:['Received']});
+ }finally{f.close();}
+});

@@ -5947,16 +5947,22 @@ function createRepository(db, defaultProjectId) {
       db.prepare('DELETE FROM status_subgroups WHERE id=?').run(subgroup.id);
       refreshAllStatusCells(null, group.board_id);
     },
-    saveStatusColumns(groupId, subgroupId, input) {
+    saveStatusColumns(groupId, subgroupId, input, currentUser = null) {
       if (!input || typeof input !== 'object' || Array.isArray(input)) throw appError('Nieprawidłowa konfiguracja kolumn');
       db.exec('BEGIN IMMEDIATE');
       try {
         const { group, subgroup } = statusMatrixScope(groupId, subgroupId);
-        if (statusColumnLayout(group.id, subgroup?.id).inherited) throw appError('Edytuj kolumny w źródle dziedziczonego układu', 409);
-        const current = all('SELECT * FROM status_columns WHERE status_group_id=? AND COALESCE(status_subgroup_id,0)=? AND active=1 ORDER BY id', group.id, subgroup?.id || 0);
+        const layout=statusColumnLayout(group.id,subgroup?.id);
+        const current=[...layout.columns].sort((a,b)=>a.id-b.id);
+        const kind=subgroup?'subgroup':'group',scopeId=subgroup?.id||group.id;
+        const beforeConditions=executionConditions.get(kind,scopeId);
+        const hasRules=Object.hasOwn(input,'column_dependencies_by_id');
+        const canonical=map=>JSON.stringify(Object.entries(map||{}).sort(([a],[b])=>a.localeCompare(b)).map(([name,refs])=>[name,[...refs].sort()]));
+        if(hasRules&&canonical(input.expected_column_dependencies)!==canonical(beforeConditions.rules.column_dependencies))throw appError('Wymagania zostały zmienione przez inną osobę. Anuluj zmiany i wczytaj konfigurację ponownie.',409);
+        if(layout.inherited&&input.columns?.length)throw appError('Edytuj kolumny w źródle dziedziczonego układu',409);
         const snapshot = column => [column.id, column.name, column.description || '', column.column_role, column.field_type, Number(column.include_in_progress), column.state_set_id || null];
         if (!Array.isArray(input.expected_columns) || input.expected_columns.some(column => !column || typeof column !== 'object') || JSON.stringify(current.map(snapshot)) !== JSON.stringify([...input.expected_columns].sort((a, b) => a.id - b.id).map(snapshot))) throw appError('Konfiguracja została zmieniona. Anuluj zmiany, aby wczytać najnowszą wersję.', 409);
-        if (!Array.isArray(input.columns) || !input.columns.length || input.columns.length > 100) throw appError('Wybierz od 1 do 100 kolumn do zapisania');
+        if (!Array.isArray(input.columns) || (!input.columns.length&&!hasRules) || input.columns.length > 100) throw appError('Wybierz od 1 do 100 kolumn do zapisania');
         const ids = new Set();
         const changes = input.columns.map(column => {
           const previous = current.find(item => item.id === column?.id);
@@ -5968,12 +5974,34 @@ function createRepository(db, defaultProjectId) {
         });
         const finalNames = current.map(column => (changes.find(item => item.id === column.id) || column).name.toLocaleLowerCase('pl-PL'));
         if (new Set(finalNames).size !== finalNames.length) throw appError('Kolumna o tej nazwie już istnieje w tej tabeli', 409);
-        // Release changed names together so swapping two names is a valid atomic edit.
-        for (const column of changes) db.prepare('UPDATE status_columns SET name=? WHERE id=?').run(`__pending_${randomBytes(16).toString('hex')}`, column.id);
+        // Release names and their rule references together, including name swaps.
+        for (const column of changes) {
+          const previous=current.find(item=>item.id===column.id),temporary=`__pending_${randomBytes(16).toString('hex')}`;
+          executionConditions.columnChange(column.id,previous.name,temporary);
+          db.prepare('UPDATE status_columns SET name=? WHERE id=?').run(temporary,column.id);
+        }
         for (const column of changes) repository.saveStatusColumn(group.id, subgroup?.id || null, column.id, column);
+        let inconsistencies=[];
+        if(hasRules){
+          const requested=input.column_dependencies_by_id;
+          if(!requested||typeof requested!=='object'||Array.isArray(requested))throw appError('Nieprawidłowa lista wymaganych podpunktów');
+          const finalColumns=statusColumnLayout(group.id,subgroup?.id).columns.filter(column=>column.field_type==='status');
+          const names=new Map(finalColumns.map(column=>[column.id,column.name]));
+          const dependencies=Object.create(null);
+          for(const [id,refs] of Object.entries(requested)){
+            if(!names.has(Number(id))||!Array.isArray(refs)||refs.some(ref=>!Number.isSafeInteger(ref)||!names.has(ref)))throw appError('Wymagania mogą wskazywać tylko podpunkty statusowe tego samego układu');
+            if(refs.length)dependencies[names.get(Number(id))]=refs.map(ref=>names.get(ref));
+          }
+          const conditions=executionConditions.get(kind,scopeId);
+          // This editor changes only same-row prerequisites; existing record links are retained.
+          if(canonical(dependencies)!==canonical(conditions.rules.column_dependencies)){
+            const result=executionConditions.save(kind,scopeId,{mode:'custom',rules:{...conditions.rules,column_dependencies:dependencies}},currentUser);
+            inconsistencies=result.inconsistencies||[];
+          }
+        }
         db.exec('COMMIT');
-        return { saved: changes.length };
-      } catch (error) { db.exec('ROLLBACK'); throw error; }
+        return { saved: changes.length,inconsistencies };
+      } catch (error) { db.exec('ROLLBACK');if(Object.hasOwn(input,'column_dependencies_by_id'))logStatusConditions('operation_rejected',currentUser,{kind:subgroupId?'subgroup':'group',id:subgroupId||groupId,reason:error.message});throw error; }
     },
     saveStatusColumn(groupId, subgroupId, id, input) {
       const { group, subgroup } = statusMatrixScope(groupId, subgroupId);

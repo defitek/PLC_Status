@@ -6,8 +6,8 @@ import { shiftSettingsHtml, nightSettingsHtml, bindTimeSettings, hasUnsavedTimeS
 import { cachedProjectRequest } from './modules/project-data-cache.js?v=1.0.0';
 import { matchesStatusStates, fitStatusPivotTable, statusPivotTableHtml } from './modules/status-pivot.js?v=2.6.0';
 import { createStatusStateSetUI } from './modules/status-state-sets.js?v=1.0.0';
-import { createStatusColumnUI } from './modules/status-columns.js?v=1.1.0';
-import { createStatusConfiguratorUI } from './modules/status-configurator.js?v=1.5.0';
+import { createStatusColumnUI } from './modules/status-columns.js?v=1.2.0';
+import { createStatusConfiguratorUI } from './modules/status-configurator.js?v=1.6.0';
 import { createStatusDefaultUI } from './modules/status-defaults.js?v=2.2.0';
 import { createStatusBoardUI } from './modules/status-boards.js?v=1.4.2';
 import { parseStatusLayoutText, serializeStatusLayoutText } from './modules/status-layout-text.js?v=1.0.0';
@@ -749,7 +749,12 @@ function installDropdownLayers() {
     if (event.target.closest?.('.dropdown-layer')) return;
     // Scrolling another pane, including a redrawn matrix, leaves the menu's anchor in place.
     document.querySelectorAll(selector).forEach(menu => {
-      if (menu.open && (!(event.target instanceof Element) || event.target.contains(menu))) menu.open = false;
+      if (menu.open && (!(event.target instanceof Element) || event.target.contains(menu))) {
+        const panel=menu.querySelector(':scope > div');
+        // Focus may finish scrolling the anchor before its queued toggle opens the popover.
+        if(panel&&'showPopover' in panel&&!panel.matches(':popover-open'))return;
+        menu.open = false;
+      }
     });
   }, true);
   window.addEventListener('resize', closeMenus);

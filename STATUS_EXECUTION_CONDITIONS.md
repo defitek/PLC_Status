@@ -1,10 +1,21 @@
 # Zależności i zapotrzebowania Statusu
 
-Konfigurator tabeli zawiera przycisk „Zależności i zapotrzebowania” dla wybranej grupy
-lub podgrupy. Grupa określa domyślne warunki swoich punktów. Podgrupa dziedziczy
-je z grupy albo definiuje własny, kompletny zestaw. W szczegółach punktu można
-włączyć indywidualny wyjątek lub wrócić do dziedziczenia. Pusty własny zestaw
-wyłącza warunki w tym zakresie. Wszystko zapisuje się przyciskiem „Zapisz warunki”.
+W konfiguratorze tabeli każdy podpunkt statusowy ma pole „Wymaga” pomiędzy
+zestawem stanów a opisem dla pracownika. Multiwybór zawiera tylko pozostałe
+podpunkty statusowe tego samego układu grupy lub podgrupy. Nie zawiera zadań,
+otwartych punktów ani pozycji słownika zapotrzebowania. Nie ma osobnego przycisku
+„Zależności i zapotrzebowania” ani takiej pozycji w opcjach grupy.
+
+Wybór jest szkicem zapisywanym razem z kolumnami przez „Zapisz zmiany”.
+„Anuluj zmiany” przywraca poprzednią konfigurację. Reguły można również określić
+osobno dla podgrupy korzystającej z dziedziczonego układu, bez zmieniania kolumn
+w źródle. Sprawdzane są konflikty równoczesnej edycji, cykle i obce identyfikatory.
+Po zmianie nazw podpunktów reguły nadal odnoszą się do właściwych kolumn.
+
+Model zachowuje zgodność z wcześniej zapisanymi powiązaniami i zapotrzebowaniami.
+Poniższy opis danych historycznych i importu pozostaje istotny dla istniejących
+projektów oraz indywidualnej edycji wpisu; konfigurator nie udostępnia już
+osobnego edytora tych wartości domyślnych.
 
 Warunki zawierają:
 - wspólne zależności do rekordów Statusu, Zadań i Otwartych punktów;
