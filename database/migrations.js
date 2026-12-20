@@ -168,6 +168,23 @@ export function prepareDatabase(db, { seedDemo, demoLimit = 100 }) {
   runMigration(db, '074-status-scope-pivot', () => { for (const table of ['status_groups', 'status_subgroups']) ensureColumn(db, table, 'pivot_view', 'INTEGER NOT NULL DEFAULT 0 CHECK(pivot_view IN (0,1))'); });
   runMigration(db, '075-planner-work-periods', () => { for (const table of ['planner_entries','planner_raw_entries']) ensureColumn(db,table,'work_period',"TEXT NOT NULL DEFAULT ''"); });
   runMigration(db, '076-user-status-focus', () => ensureColumn(db, 'users', 'status_focus', 'INTEGER NOT NULL DEFAULT 0 CHECK(status_focus IN (0,1))'));
+  runMigration(db, '077-status-execution-rules', () => {
+    db.exec(`CREATE TABLE IF NOT EXISTS status_execution_rules (
+ project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+ scope_type TEXT NOT NULL CHECK(scope_type IN ('group','subgroup','point')),
+ scope_id INTEGER NOT NULL,
+ rules_json TEXT NOT NULL DEFAULT '{}',updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY(project_id,scope_type,scope_id)
+) STRICT;
+`);
+    db.exec(`CREATE TRIGGER IF NOT EXISTS cleanup_execution_rules_point AFTER DELETE ON status_items BEGIN DELETE FROM status_execution_rules WHERE scope_type='point' AND scope_id=OLD.id; END;
+CREATE TRIGGER IF NOT EXISTS cleanup_execution_rules_group AFTER DELETE ON status_groups BEGIN DELETE FROM status_execution_rules WHERE scope_type='group' AND scope_id=OLD.id; END;
+CREATE TRIGGER IF NOT EXISTS cleanup_execution_rules_subgroup AFTER DELETE ON status_subgroups BEGIN DELETE FROM status_execution_rules WHERE scope_type='subgroup' AND scope_id=OLD.id; END;
+`);
+    db.exec(`INSERT OR IGNORE INTO status_execution_rules(project_id,scope_type,scope_id,rules_json)
+      SELECT s.project_id,'point',s.id,json_object('dependency_refs',json(COALESCE((SELECT json_group_array(json_object('entity_type',prerequisite_type,'entity_id',prerequisite_id)) FROM entity_dependencies WHERE project_id=s.project_id AND dependent_type='status' AND dependent_id=s.id),'[]')),'requirement_ids',json(COALESCE((SELECT json_group_array(requirement_id) FROM entity_requirements WHERE project_id=s.project_id AND entity_type='status' AND entity_id=s.id),'[]')),'column_dependencies',json('{}')) FROM status_items s
+      WHERE EXISTS(SELECT 1 FROM entity_dependencies WHERE project_id=s.project_id AND dependent_type='status' AND dependent_id=s.id) OR EXISTS(SELECT 1 FROM entity_requirements WHERE project_id=s.project_id AND entity_type='status' AND entity_id=s.id)`);
+  });
   return defaultProjectId;
 }
 

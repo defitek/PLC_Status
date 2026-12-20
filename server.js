@@ -513,6 +513,12 @@ async function handleProjectApi(request, response, url, user) {
     requireRole(user, 'moderator'); const input = await readJson(request, 3_000_000);
     return json(response, 200, path.endsWith('/preview') ? repository.previewStatusDefaultPoints(input.group_id, input.subgroup_id, input) : repository.applyStatusDefaultPoints(input.group_id, input.subgroup_id, input, user));
   }
+  const executionRuleMatch=path.match(/^\/api\/status-conditions\/(group|subgroup|point)\/(\d+)$/);
+  if(executionRuleMatch){
+    const kind=executionRuleMatch[1],id=Number(executionRuleMatch[2]);
+    if(method==='GET')return json(response,200,repository.statusConditions(kind,id));
+    if(method==='PUT'){if(kind!=='point')requireRole(user,'moderator');return json(response,200,repository.saveStatusConditions(kind,id,await readJson(request),user));}
+  }
   if (path === '/api/status-layout/export' && method === 'GET') return json(response, 200, repository.exportStatusLayout(Number(url.searchParams.get('board_id'))));
   if (method === 'POST' && path === '/api/status-layout/import') { requireRole(user, 'moderator'); return json(response, 200, repository.importStatusLayout(await readJson(request, 2_000_000))); }
   if (path === '/api/status-boards' && method === 'GET') return json(response, 200, repository.statusBoards());

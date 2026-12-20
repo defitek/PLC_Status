@@ -1,3 +1,5 @@
+import { createRecordWorkspace } from './modules/record-workspace.js?v=1.0.0';
+import { createStatusConditionsUI } from './modules/status-conditions.js?v=1.0.0';
 import { buildPlannerHoursWeeklyData } from './modules/planner-hours-data.js?v=1.1.0';
 import { parseWorkPeriod, periodHours, periodForLegacy, shiftDefaults, nightRules, calculatePeriodOvertime, clockMinutes } from './modules/planner-time.js?v=1.0.0';
 import { shiftSettingsHtml, nightSettingsHtml, bindTimeSettings, hasUnsavedTimeSettings } from './modules/planner-time-settings.js?v=1.2.0';
@@ -5,9 +7,9 @@ import { cachedProjectRequest } from './modules/project-data-cache.js?v=1.0.0';
 import { matchesStatusStates, fitStatusPivotTable, statusPivotTableHtml } from './modules/status-pivot.js?v=2.6.0';
 import { createStatusStateSetUI } from './modules/status-state-sets.js?v=1.0.0';
 import { createStatusColumnUI } from './modules/status-columns.js?v=1.1.0';
-import { createStatusConfiguratorUI } from './modules/status-configurator.js?v=1.3.0';
+import { createStatusConfiguratorUI } from './modules/status-configurator.js?v=1.4.0';
 import { createStatusDefaultUI } from './modules/status-defaults.js?v=2.2.0';
-import { createStatusBoardUI } from './modules/status-boards.js?v=1.4.1';
+import { createStatusBoardUI } from './modules/status-boards.js?v=1.4.2';
 import { parseStatusLayoutText, serializeStatusLayoutText } from './modules/status-layout-text.js?v=1.0.0';
 import { createTableTools } from './modules/table-tools.js?v=1.9.0';
 import {
@@ -227,7 +229,7 @@ function invalidateCacheForMutation(path) {
   if (pathname === '/api/status-defaults/preview') return;
   if (pathname === '/api/status-defaults/apply') invalidateDataCache('config');
   invalidateDataCache('notifications', 'navigationCounts', 'meetingSummaries');
-  if (/^\/api\/(?:settings|options|categories|subcategories|task-categories|task-subcategories|function-groups|status-boards|status-state-sets|status-groups|status-subgroups|status-columns|status-workflow-states|status-layout|completion-requirements|announcement-labels|export-templates)(?:\/|$)/.test(pathname) || /^\/api\/planner\/(?:holidays|vehicles|work-time-settings)(?:\/|$)/.test(pathname)) invalidateDataCache('config');
+  if (/^\/api\/(?:status-conditions|settings|options|categories|subcategories|task-categories|task-subcategories|function-groups|status-boards|status-state-sets|status-groups|status-subgroups|status-columns|status-workflow-states|status-layout|completion-requirements|announcement-labels|export-templates)(?:\/|$)/.test(pathname) || /^\/api\/planner\/(?:holidays|vehicles|work-time-settings)(?:\/|$)/.test(pathname)) invalidateDataCache('config');
   if (/^\/api\/(?:controllers|controller-groups)(?:\/|$)/.test(pathname)) invalidateDataCache('controllers', 'controllerGroups', 'config');
   if (/^\/api\/(?:users|projects|project-memberships|project-users)(?:\/|$)/.test(pathname)) invalidateDataCache('users');
   if (/^\/api\/saved-views(?:\/|$)/.test(pathname)) invalidateDataCache('savedViews');
@@ -470,6 +472,17 @@ const {
   drawStatusRows, drawTaskListRows, drawPointRows, renderOperations, renderTasks, drawTasks, render
 });
 
+const recordWorkspace=createRecordWorkspace({toggleHistory:toggleAudit});
+const executionConditionsUI=createStatusConditionsUI({api,state,escapeHtml,toast,onSaved:async context=>{
+  invalidateDataCache('config');
+  if(context.kind==='point'&&state.dialog?.type==='status'&&state.dialog.record?.id===context.id){
+    const fresh=await api(`/api/status/${context.id}`);Object.assign(state.dialog.record,{updated_at:fresh.updated_at,execution_conditions:fresh.execution_conditions,dependency_refs:fresh.dependency_refs,requirement_ids:fresh.requirement_ids});
+    state.dialog.auditLoaded=false;
+    const summary=$('#fields [data-execution-summary]');if(summary)summary.textContent=statusExecutionSummary(fresh);
+  }
+  await loadData(true);
+}});
+
 async function initialize() {
   try {
     state.me = await api('/api/me');
@@ -513,6 +526,11 @@ function updateNavigationToggle() {
 }
 
 function bindShell() {
+  document.body.addEventListener('click',event=>{const button=event.target.closest('[data-execution-conditions]');if(!button)return;
+    if(button.dataset.executionConditions==='point'&&state.dialog?.type==='status'){const record=state.dialog.record;const group=$('#fields [name="status_group_id"]'),subgroup=$('#fields [name="status_subgroup_id"]');if(group&&Number(group.value||0)!==Number(record?.status_group_id||0)||subgroup&&Number(subgroup.value||0)!==Number(record?.status_subgroup_id||0))return toast('Zapisz zmianę grupy lub podgrupy przed edycją warunków punktu.',true);}
+    if(button.dataset.executionConditions!=='point'&&statusConfiguratorUI.hasDirty())return toast('Zapisz lub anuluj zmiany układu przed edycją warunków.',true);
+    executionConditionsUI.open(button.dataset.executionConditions,button.dataset.executionId);
+  });
   if (navigationMedia.matches) document.body.classList.remove('sidebar-collapsed');
   else document.body.classList.toggle('sidebar-collapsed', localStorage.getItem('sidebar-expanded') !== '1');
   $$('#nav button').forEach(button => {
@@ -6289,8 +6307,8 @@ function statusLayoutPayload(groups = boardStatusGroups(), stateSets = undefined
   return {
     format: 'plc-status-layout', version: 1, state_sets: stateSets, board: { name: currentStatusBoard()?.name, description: currentStatusBoard()?.description }, exported_at: new Date().toISOString(),
     groups: groups.map(group => ({
-      name: group.name, description: group.description || '', pivot_view: Number(group.pivot_view || 0), default_points: group.default_points, columns: (group.columns || []).map(column),
-      subgroups: (group.subgroups || []).map(subgroup => ({ name: subgroup.name, description: subgroup.description || '', pivot_view: Number(subgroup.pivot_view || 0), default_points: subgroup.default_points, columns: (subgroup.columns || []).map(column) }))
+      name: group.name, description: group.description || '', pivot_view: Number(group.pivot_view || 0), default_points: group.default_points, execution_conditions:group.execution_conditions, columns: (group.columns || []).map(column),
+      subgroups: (group.subgroups || []).map(subgroup => ({ name: subgroup.name, description: subgroup.description || '', pivot_view: Number(subgroup.pivot_view || 0), default_points: subgroup.default_points, execution_conditions:subgroup.execution_conditions, columns: (subgroup.columns || []).map(column) }))
     }))
   };
 }
@@ -6306,7 +6324,7 @@ async function exportStatusLayout(format = 'json') {
     const selected = groups.map(group => ({ ...full.groups.find(item => item.id === group.id), subgroups: (full.groups.find(item => item.id === group.id)?.subgroups || []).filter(subgroup => group.subgroups.some(item => item.id === subgroup.id)) }));
     downloadBlob(new Blob([JSON.stringify(statusLayoutPayload(selected, full.state_sets), null, 2)], { type: 'application/json' }), `${code}-uklad-statusu.json`);
   }
-  toast(`Wyeksportowano wybrany układ · ${groups.length} grup${format === 'txt' ? '. TXT zawiera sam układ. Zestawy stanów, widok Pivot i wiersze domyślne przenosi JSON.' : ''}`);
+  toast(`Wyeksportowano wybrany układ · ${groups.length} grup${format === 'txt' ? '. TXT zawiera sam układ. Zestawy stanów, widok Pivot, wiersze domyślne i warunki wykonania przenosi JSON.' : ''}`);
 }
 
 async function importStatusLayoutFile(event) {
@@ -7240,8 +7258,8 @@ const formDefinitions = {
   status: { endpoint: '/api/status', title: 'punkt statusu', fields: [
     ['board_id', 'Tablica statusu', 'status-board'], ['hierarchy_target', 'Zakres w hierarchii projektu', 'hierarchy-target'], ['status_group_id', 'Grupa tabeli statusowej', 'status-group'], ['status_subgroup_id', 'Podgrupa tabeli statusowej', 'status-subgroup'],
     ['matrix_values', 'Dane punktu statusowego', 'status-matrix'], ['function_group_id', 'Grupa funkcyjna', 'function-group'], ['function_group_subcategory_id', 'Podkategoria grupy funkcyjnej', 'function-subcategory'], ['function_group_element_id', 'Obiekt / element grupy', 'function-element'],
-    ['criticality', 'Krytyczność', 'select', PRIORITY_DEFINITIONS], ['links', 'Powiązane elementy', 'multi-links', ['task', 'point', 'note', 'goal']], ['dependency_refs', 'Zależności — elementy wymagane wcześniej', 'dependencies'],
-    ['requirement_ids', 'Zapotrzebowanie', 'requirements'], ['current_note', 'Aktualna notatka', 'textarea'], ['evidence_link', 'Dodatkowe informacje / link']
+    ['criticality', 'Krytyczność', 'select', PRIORITY_DEFINITIONS], ['links', 'Powiązane elementy', 'multi-links', ['task', 'point', 'note', 'goal']], ['execution_conditions', 'Warunki wykonania', 'execution-conditions'],
+    ['current_note', 'Aktualna notatka', 'textarea'], ['evidence_link', 'Dodatkowe informacje / link']
   ] },
   tasks: { endpoint: '/api/tasks', title: 'zadanie', fields: [
     ['hierarchy_target', 'Zakres w hierarchii projektu', 'hierarchy-target'], ['title', 'Tytuł', 'wide-text'], ['description', 'Opis', 'textarea'], ['images', 'Zdjęcia', 'task-images'], ['info_link', 'Dodatkowe informacje / link', 'wide-text'],
@@ -7330,6 +7348,7 @@ function captureRecordDialog() {
     buttons: Object.fromEntries(['#remove', '#skip-recurrence', '#duplicate', '#watch-record', '#mute-record', '#lock-record', '#cancel', '#edit-record', '#record-save'].map(id => [id, recordButtonState(id)])),
     fieldsClass: fields.className,
     dirty: $('#modal').dataset.dirty || '',
+    workspace:recordWorkspace.capture(),
     scrollTop: $('#modal').scrollTop
   };
 }
@@ -7367,6 +7386,7 @@ function restoreRecordDialog() {
   applyRecordControlState($('#fields'), saved.controls);
   $('#modal').dataset.dirty = saved.dirty;
   $('#modal').scrollTop = saved.scrollTop;
+  recordWorkspace.reset(saved.workspace);
   updateRecordBackButton();
 }
 
@@ -7432,6 +7452,7 @@ async function openRecord(type, record = null, prefill = null, duplicateSource =
   $('#comment-content').value = '';
   $('#comment-mention-suggestions').classList.add('hidden');
   if (commentable) renderEntityComments(record.comments || []);
+  recordWorkspace.reset();
   resetSimilarHistory();
   const visibleFields = type === 'status' && record
     ? definition.fields.filter(field => !['hierarchy_target', 'status_group_id', 'status_subgroup_id'].includes(field[0]))
@@ -7592,6 +7613,7 @@ function highlightedComment(content, mentions = []) {
 }
 
 function renderEntityComments(comments = []) {
+  $('[data-record-comments-count]').textContent=String(comments.length);
   $('#comments-count').textContent = `${comments.length} ${comments.length === 1 ? 'komentarz' : 'komentarzy'}`;
   $('#comments-list').innerHTML = comments.map(item => `<article class="entity-comment"><header><b>${escapeHtml(item.user_name || 'Użytkownik')}</b><time>${displayDateTime(item.created_at)}</time></header><p>${highlightedComment(item.content, item.mentions || [])}</p></article>`).join('') || '<div class="empty compact-empty">Brak komentarzy. Możesz dodać pierwszą aktualizację.</div>';
 }
@@ -7736,12 +7758,19 @@ function statusMatrixEditorField(record, groupId = record?.status_group_id, subg
   return `<section class="field full status-item-matrix-editor" id="status-item-matrix-editor"><header><span><b>Dane punktu statusowego</b><small>${scopeName ? `${escapeHtml(scopeName)} · ` : ''}Kolumny podstawowe opisują element, a każdy podpunkt przechowuje własną wartość.</small></span></header>${columns.length ? `${basic.length ? `<div class="status-basic-fields"><h4>Kolumny podstawowe</h4><div>${basicHtml}</div></div>` : ''}${subpoints.length ? `<div class="status-subpoint-fields"><div class="status-subpoint-heading"><h4>Podpunkty statusowe</h4>${workflowSubpoints.length ? statusSymbolLegend(true) : ''}</div><div>${subpointsHtml}</div></div>` : ''}` : '<div class="empty compact-empty">Ta grupa nie ma jeszcze zdefiniowanych kolumn podstawowych ani podpunktów statusowych.</div>'}</section>`;
 }
 
+function statusExecutionSummary(record){
+  const data=record?.execution_conditions,rules=data?.rules||{};
+  const columns=Object.entries(rules.column_dependencies||{}).map(([field,required])=>`${field} wymaga: ${required.join(', ')}`);
+  return [data?.source||'Warunki domyślne z konfiguracji grupy / podgrupy',`Zależności: ${(rules.dependency_refs||[]).length}`,`Zapotrzebowanie: ${(rules.requirement_ids||[]).length}`,...columns].join(' · ');
+}
+
 function fieldHtml([name, label, type = 'text', extra], record, formType = '') {
   const value = name === 'recurrence_enabled' && record ? (Number(record.recurrence_interval || 0) > 0 ? 1 : 0) : record?.[name] ?? defaultValue(name);
   const required = requiredRecordField(formType, name, record);
   if (type === 'multi-links') return multiLinksField(extra);
   if (type === 'mentions') return mentionsField(record);
   if (type === 'requirements') return requirementsField(record, name, label);
+  if(type==='execution-conditions')return `<section class="field full status-execution-summary"><h3>Warunki wykonania</h3><span data-execution-summary>${escapeHtml(statusExecutionSummary(record))}</span>${record?.id?`<button type="button" class="secondary" data-execution-conditions="point" data-execution-id="${record.id}">Dostosuj warunki / wyjątek</button>`:'<small>Zapisz punkt, aby ustawić indywidualny wyjątek.</small>'}</section>`;
   if (type === 'dependencies') return dependenciesField(record, typeToEntity(formType));
   if (type === 'status-matrix') return statusMatrixEditorField(record);
   if (type === 'hierarchy-target') {
@@ -8590,6 +8619,7 @@ async function saveRecord(event) {
     }).filter(item => ['status', 'task', 'point'].includes(item.entity_type) && item.entity_id);
     if(type !== 'status') input.responsible_user_ids = formData.getAll('responsible_user_ids').map(Number);
     input.requirement_ids = formData.getAll('requirement_ids').map(Number);
+    if(type==='status'){delete input.dependency_refs;delete input.requirement_ids;}
     input.scope_group_ids = formData.getAll('scope_group_ids').map(Number);
     input.recipient_user_ids = formData.getAll('recipient_user_ids').map(Number);
     input.label_ids = formData.getAll('label_ids').map(Number);

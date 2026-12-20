@@ -82,7 +82,8 @@ export function createStatusBoardUI({ state, $, $$, escapeHtml: esc, api, uiForm
   }
   async function importJSON(layout) {
     const bundle = layout.format === 'plc-status-boards' ? layout : { format: 'plc-status-boards', version: 1, boards: [{ name: layout.board?.name || 'Importowana tablica', description: layout.board?.description || '', groups: layout.groups, state_sets: layout.state_sets }] };
-    const result = await uiForm({ title: 'Miejsce importu tablic statusu', description: `Tablic w pliku: ${bundle.boards?.length || 0}. Import przenosi konfigurację. Punkty i wartości pracowników pozostają bez zmian. Przy powtarzających się nazwach nowych tablic dodamy dopisek „import”.`, fields: [
+    const omittedDependencies=bundle.boards?.some(board=>board.groups?.some(group=>group.execution_conditions?.project_dependencies_omitted||group.subgroups?.some(subgroup=>subgroup.execution_conditions?.project_dependencies_omitted)));
+    const result = await uiForm({ title: 'Miejsce importu tablic statusu', description: `Tablic w pliku: ${bundle.boards?.length || 0}. Import przenosi konfigurację. Punkty i wartości pracowników pozostają bez zmian. Przy powtarzających się nazwach nowych tablic dodamy dopisek „import”.${omittedDependencies?' Zależności do konkretnych rekordów nie są przenoszone. Po imporcie wskaż je ponownie; reguły podpunktów i zapotrzebowanie zostaną przeniesione.':''}`, fields: [
       { name: 'mode', label: 'Sposób importu', type: 'select', options: [{ value: 'existing', label: `Aktualizuj tablicę: ${current().name}`, disabled: bundle.boards?.length !== 1 }, { value: 'new', label: 'Utwórz niezależne tablice z pliku' }], value: bundle.boards?.length === 1 && current().active ? 'existing' : 'new' }
     ] });
     if (!result) return;

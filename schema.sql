@@ -1311,3 +1311,14 @@ CREATE INDEX IF NOT EXISTS idx_note_sections_note ON daily_note_sections(note_id
 CREATE INDEX IF NOT EXISTS idx_meetings_project ON project_meetings(project_id,meeting_date DESC);
 CREATE INDEX IF NOT EXISTS idx_external_dependencies_entity ON external_dependencies(project_id,entity_type,entity_id,dependency_status);
 CREATE INDEX IF NOT EXISTS idx_entity_edit_locks_project ON entity_edit_locks(project_id,entity_type,entity_id);
+
+CREATE TABLE IF NOT EXISTS status_execution_rules (
+ project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+ scope_type TEXT NOT NULL CHECK(scope_type IN ('group','subgroup','point')),
+ scope_id INTEGER NOT NULL,
+ rules_json TEXT NOT NULL DEFAULT '{}',updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+ PRIMARY KEY(project_id,scope_type,scope_id)
+) STRICT;
+CREATE TRIGGER IF NOT EXISTS cleanup_execution_rules_point AFTER DELETE ON status_items BEGIN DELETE FROM status_execution_rules WHERE scope_type='point' AND scope_id=OLD.id; END;
+CREATE TRIGGER IF NOT EXISTS cleanup_execution_rules_group AFTER DELETE ON status_groups BEGIN DELETE FROM status_execution_rules WHERE scope_type='group' AND scope_id=OLD.id; END;
+CREATE TRIGGER IF NOT EXISTS cleanup_execution_rules_subgroup AFTER DELETE ON status_subgroups BEGIN DELETE FROM status_execution_rules WHERE scope_type='subgroup' AND scope_id=OLD.id; END;

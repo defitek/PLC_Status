@@ -25,6 +25,16 @@ async function setWorkDuration(row, hours) {
   await row.locator('[data-plan-end]').fill(`${String(Math.floor(end/60)).padStart(2,'0')}:${String(end%60).padStart(2,'0')}`);
 }
 
+async function openRecordHistory(page){
+  await expect(page.locator('#modal')).toBeVisible();
+  if(page.viewportSize().width>860)await page.locator('#audit-toggle').click();
+  else await page.locator('button[data-record-tab="history"]').click();
+}
+async function openRecordComments(page){
+  await expect(page.locator('#modal')).toBeVisible();
+  if(page.viewportSize().width<=860)await page.locator('button[data-record-tab="comments"]').click();
+}
+
 async function openView(page, view) {
   await expect(page.locator('#content > :not(.loading)')).not.toHaveCount(0);
   await page.locator(`[data-view="${view}"]`).evaluate(button => button.click());
@@ -291,14 +301,14 @@ test('przegląd: opóźniona oś czasu nie nadpisuje kolejnego rekordu', async (
   });
   const response = page.waitForResponse(response => response.url().endsWith(`/api/timeline/task/${records.source.id}`));
   try {
-    await page.locator('#audit-toggle').click();
+    await openRecordHistory(page);
     await expect.poll(() => started).toBe(true);
     await page.locator('#close').click();
     await page.locator(`.task-card[data-task-id="${records.dependent.id}"]`).click();
-    await page.locator('#comment-content').fill('Niezapisany komentarz do kolejnego rekordu');
+    await openRecordComments(page);await page.locator('#comment-content').fill('Niezapisany komentarz do kolejnego rekordu');
   } finally { release(); }
   await response;
-  await page.locator('#audit-toggle').click();
+  await openRecordHistory(page);
   await expect(page.locator('#audit-section')).toBeVisible();
   await expect(page.locator('#audit-list')).not.toContainText('Historia poprzedniego rekordu');
   await expect(page.locator('#comment-content')).toHaveValue('Niezapisany komentarz do kolejnego rekordu');
@@ -1633,7 +1643,7 @@ test('globalne wyszukiwanie otwiera rekord z obserwowaniem, wzmiankami i osią c
   await page.locator('#watch-record').click();
   await expect(page.locator('#watch-record')).toContainText('Obserwujesz');
 
-  await page.locator('#comment-content').fill('@');
+  await openRecordComments(page);await page.locator('#comment-content').fill('@');
   await expect(page.locator('#comment-mention-suggestions')).toBeVisible();
   await expect(page.locator('#comment-mention-suggestions button').first()).toBeVisible();
   await page.locator('#comment-mention-suggestions button').first().click();
@@ -1641,7 +1651,7 @@ test('globalne wyszukiwanie otwiera rekord z obserwowaniem, wzmiankami i osią c
   await page.locator('#comment-add').click();
   await expect(page.locator('.entity-comment').last()).toContainText('sprawdź proszę');
 
-  await page.locator('#audit-toggle').click();
+  await openRecordHistory(page);
   await expect(page.locator('#audit-section')).toBeVisible();
   await expect(page.locator('.timeline-entry.comment').first()).toBeVisible();
   await expectViewportContained(page);
@@ -3499,15 +3509,60 @@ test('Status nie przypisuje odpowiedzialnych, pokazuje powiązania nad zależno�
   await page.reload();await openView(page,'status');await page.locator(`[data-status-board="${setup.board.id}"]`).click();
   await page.locator(`[data-status-open="${setup.points[0].id}"]`).first().click();
   await expect(page.locator('#audit-toggle')).toHaveText('Historia');
-  await page.locator('#audit-toggle').click();await expect(page.locator('#audit-section h3')).toHaveText('Historia');
+  await openRecordHistory(page);await expect(page.locator('#audit-section h3')).toHaveText('Historia');
   await expect(page.locator('#audit-toggle')).toHaveText('Ukryj historię');
+  if(await page.locator('button[data-record-tab="data"]').isVisible())await page.locator('button[data-record-tab="data"]').click();
   await page.locator('#edit-record').click();
   await expect(page.locator('#fields [name="responsible_user_ids"],#fields [name="responsible_user_id"]')).toHaveCount(0);
   await expect(page.locator('#fields')).not.toContainText('Każda pozycja pokazuje źródło');
-  const order=await page.locator('#fields').evaluate(root=>Boolean(root.querySelector('#multi-links').closest('.field').compareDocumentPosition(root.querySelector('.task-dependency-field'))&Node.DOCUMENT_POSITION_FOLLOWING));
+  const order=await page.locator('#fields').evaluate(root=>Boolean(root.querySelector('#multi-links').closest('.field').compareDocumentPosition(root.querySelector('.status-execution-summary'))&Node.DOCUMENT_POSITION_FOLLOWING));
   expect(order).toBeTruthy();
   await page.locator('#fields [name="current_note"]').fill('Edycja bez przypisywania osób');
   await page.locator('#record-save').click();await expect(page.locator('#modal')).not.toBeVisible();
   const point=await page.evaluate(id=>fetch(`/api/status/${id}`).then(r=>r.json()),setup.points[0].id);
   expect(point.responsible_user_ids).toEqual([]);
+});
+
+test('Warunki wykonania dziedziczą się z konfiguratora, a wyjątek punktu nie zmienia pozostałych rekordów',async({page},testInfo)=>{
+  const setup=await createPivotExample(page,`Conditions-${testInfo.project.name}-${Date.now()}`);
+  await page.reload();await openView(page,'status');await page.locator(`[data-status-board="${setup.board.id}"]`).click();
+  await openView(page,'settings');await page.locator('[data-config-panel="status_matrix"]').click();
+  await selectStatusConfigScope(page,setup.group.id);
+  await page.locator('[data-sc-column-form] [data-execution-conditions]').click();
+  const editor=page.locator('#status-conditions-dialog');await expect(editor).toBeVisible();
+  await editor.locator('[name="mode"]').selectOption('custom');
+  const checked=editor.locator('[data-condition-column="Checked"]');await checked.locator('summary').click();await checked.locator('input[value="Delivered"]').check();
+  await editor.getByRole('button',{name:'Zapisz warunki',exact:true}).click();await expect(editor).not.toBeVisible();
+  await page.locator('#config-full-close').click();await openView(page,'status');await page.locator(`[data-status-board="${setup.board.id}"]`).click();
+  expect((await page.locator('.status-board-tabs').boundingBox()).height).toBeLessThan(65);
+  const point=setup.points[1];const cell=page.locator(`[data-status-cell][data-id="${point.id}"][data-column="${setup.checked.id}"]`);
+  await cell.click();await page.locator('[data-matrix-status-value="Done"]').click();await expect(page.locator('#toast')).toContainText('Najpierw ukończ podpunkty');
+  await page.keyboard.press('Escape');
+  await page.locator(`[data-status-open="${point.id}"]`).first().click();await expect(page.locator('#modal')).toBeVisible();await page.locator('#edit-record').click();
+  await page.locator('#fields [data-execution-conditions="point"]').click();await expect(editor.locator('[name="mode"]')).toHaveValue('inherit');
+  await editor.locator('[name="mode"]').selectOption('custom');await checked.locator('summary').click();await checked.locator('input[value="Delivered"]').uncheck();
+  await editor.getByRole('button',{name:'Zapisz warunki',exact:true}).click();await expect(editor).not.toBeVisible();await expect(page.locator('#modal')).toBeVisible();
+  await page.locator('#close').click();await cell.click();await page.locator('[data-matrix-status-value="Done"]').click();
+  await expect(page.locator('.matrix-status-popover')).not.toBeVisible();
+  const conditions=await page.evaluate(async({group,point})=>({group:await fetch(`/api/status-conditions/group/${group}`).then(r=>r.json()),point:await fetch(`/api/status-conditions/point/${point}`).then(r=>r.json())}),{group:setup.group.id,point:point.id});
+  expect(conditions.group.rules.column_dependencies.Checked).toEqual(['Delivered']);expect(conditions.point.mode).toBe('custom');expect(conditions.point.rules.column_dependencies).toEqual({});
+});
+
+test('Komentarze są obok danych, a mobilne zakładki zachowują szkic i pokazują historię',async({page},testInfo)=>{
+  const setup=await createPivotExample(page,`Comments-${testInfo.project.name}-${Date.now()}`);
+  await page.reload();await openView(page,'status');await page.locator(`[data-status-board="${setup.board.id}"]`).click();await page.locator(`[data-status-open="${setup.points[0].id}"]`).first().click();
+  await expect(page.locator('#modal')).toBeVisible();
+  if(testInfo.project.name==='mobile'){
+    await expect(page.locator('.record-tabs')).toBeVisible();await openRecordComments(page);
+  }else{
+    const positions=await page.evaluate(()=>({main:document.querySelector('#record-main-column').getBoundingClientRect().right,comments:document.querySelector('#comments-section').getBoundingClientRect().left}));
+    expect(positions.comments).toBeGreaterThanOrEqual(positions.main-1);await expect(page.locator('.record-tabs')).toBeHidden();
+  }
+  await page.locator('#comment-content').fill('Szkic komentarza pozostaje po zmianie widoku');
+  if(testInfo.project.name==='mobile'){
+    await page.locator('button[data-record-tab="data"]').click();await openRecordHistory(page);await expect(page.locator('#audit-section')).toBeVisible();await openRecordComments(page);
+    await expect(page.locator('#comment-content')).toHaveValue('Szkic komentarza pozostaje po zmianie widoku');
+  }
+  await page.locator('#comment-add').click();await expect(page.locator('#comments-list')).toContainText('Szkic komentarza pozostaje po zmianie widoku');
+  await expect(page.locator('[data-record-comments-count]')).toHaveText('1');await expectViewportContained(page);
 });

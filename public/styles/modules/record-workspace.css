@@ -1,0 +1,42 @@
+/* Conversation panels share one mounted form; switching tabs never discards edits. */
+.record-tabs { display:none; }
+#modal[data-conversation="true"] { width:min(1220px,calc(100vw - 24px)); height:min(850px,calc(100dvh - 24px)); max-height:calc(100dvh - 24px); overflow:hidden; }
+#modal[data-conversation="true"]>form { display:flex; flex-direction:column; height:100%; min-height:0; max-height:100%; }
+#modal[data-conversation="true"] :is(.dialog-head,.dialog-actions,#record-meta,.record-tabs) { flex-shrink:0; }
+#modal[data-conversation="true"] #record-workspace { display:grid; grid-template-columns:minmax(0,1fr) 320px; flex:1; min-height:0; overflow:hidden; border-top:1px solid var(--line); }
+#modal[data-conversation="true"] #record-main-column { min-width:0; min-height:0; overflow:auto; overscroll-behavior:contain; }
+#modal[data-conversation="true"] #fields { max-height:none; overflow:visible; }
+#modal[data-conversation="true"] #comments-section { display:flex; flex-direction:column; gap:9px; min-height:0; min-width:0; margin:0; padding:12px; border:0; border-left:1px solid var(--line); border-radius:0; background:var(--panel-alt); }
+#modal[data-conversation="true"] #comments-section>header { flex:0 0 auto; align-items:center; gap:6px; }
+#modal[data-conversation="true"] #comments-list { flex:1; min-height:0; overflow:auto; overscroll-behavior:contain; overflow-wrap:anywhere; }
+#modal[data-conversation="true"] .comment-compose { flex:0 0 auto; display:flex; flex-direction:column; gap:7px; }
+#modal[data-conversation="true"] .comment-compose textarea { width:100%; min-height:70px; max-height:180px; }
+#modal[data-conversation="true"] .dialog-actions { flex-wrap:wrap; position:static; background:var(--surface); }
+#modal[data-conversation="true"] .mention-suggestions { max-height:170px; overflow:auto; }
+#status-conditions-dialog { width:min(800px,calc(100vw - 24px)); max-height:calc(100dvh - 24px); }
+.status-condition-editor { padding:14px; }
+.status-condition-editor fieldset { min-width:0; border:1px solid var(--line); border-radius:7px; padding:12px; margin:12px 0; }
+.status-condition-editor .multi-user-select { display:block; margin:8px 0; }
+.condition-choices { max-height:240px; overflow:auto; }
+.condition-choices label { display:flex; align-items:flex-start; gap:7px; padding:5px; font-size:11px; }
+.condition-choices input { flex:0 0 15px; width:15px; height:15px; padding:0; margin:0; }
+.condition-choices small { display:block; color:var(--muted); }
+.condition-column-rules>div { display:grid; grid-template-columns:minmax(100px,1fr) minmax(150px,2fr); align-items:center; gap:10px; border-bottom:1px solid var(--line); }
+.status-execution-summary { padding:10px; border:1px solid var(--line); border-radius:7px; overflow-wrap:anywhere; }
+.status-execution-summary h3 { margin:0; font-size:12px; }
+@media(max-width:860px) {
+  #modal[data-conversation="true"] { width:calc(100vw - 10px); height:calc(100dvh - 10px); max-height:calc(100dvh - 10px); }
+  #modal[data-conversation="true"] .record-tabs { display:flex; gap:4px; padding:5px 8px; background:var(--panel-alt); border-top:1px solid var(--line); }
+  .record-tabs button { display:flex; align-items:center; justify-content:center; gap:3px; white-space:nowrap; flex:1; min-width:0; font-size:11px; padding:8px 4px; color:var(--text); background:var(--surface); border:1px solid var(--line); border-radius:6px; }
+  .record-tabs button[aria-selected="true"] { color:var(--on-accent); background:var(--blue); border-color:var(--blue); }
+  #modal[data-conversation="true"] #record-workspace { display:flex; }
+  #modal[data-conversation="true"] :is(#record-main-column,#comments-section) { flex:1; width:100%; }
+  #modal[data-record-tab="data"] :is(#comments-section,#record-history-pane),
+  #modal[data-record-tab="comments"] #record-main-column,
+  #modal[data-record-tab="history"] #comments-section,
+  #modal[data-record-tab="history"] #record-data-pane { display:none!important; }
+  #modal[data-conversation="true"] #audit-toggle { display:none; }
+  #modal[data-conversation="true"] #record-meta { max-height:110px; overflow:auto; }
+  #modal[data-conversation="true"] #comments-section { border-left:0; }
+  .condition-column-rules>div { grid-template-columns:1fr; gap:0; }
+}

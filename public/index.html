@@ -13,11 +13,12 @@
   <link rel="stylesheet" href="/styles/modules/communication.css?v=2.1.0">
   <link rel="stylesheet" href="/styles/modules/planner-snapshots.css?v=1.0.0">
   <link rel="stylesheet" href="/styles/modules/planner-responsive.css?v=1.0.0">
-  <link rel="stylesheet" href="/styles/modules/status.css?v=2.10.0">
+  <link rel="stylesheet" href="/styles/modules/status.css?v=2.10.1">
   <link rel="stylesheet" href="/styles/modules/my-work.css?v=1.0.0">
   <link rel="stylesheet" href="/styles/modules/responsive-layout.css?v=1.1.0">
+  <link rel="stylesheet" href="/styles/modules/record-workspace.css?v=1.0.0">
   <link rel="stylesheet" href="/styles/modules/planner-time.css?v=1.0.0">
-  <script type="module" src="/app.js?v=3.10.2"></script>
+  <script type="module" src="/app.js?v=3.11.0"></script>
 </head>
 <body class="sidebar-collapsed">
   <header class="topbar">
@@ -60,6 +61,8 @@
     </main>
   </div>
 
+  <dialog id="status-conditions-dialog" class="choice-dialog"><form><header class="dialog-head"><h2>Warunki wykonania</h2><button type="button" class="x" data-condition-close aria-label="Zamknij">×</button></header><div class="status-condition-editor"><label class="field"><span>Źródło warunków</span><select name="mode"><option value="inherit">Dziedzicz</option><option value="custom">Własne warunki</option></select></label><div data-condition-body></div></div><footer class="dialog-actions"><button type="submit" class="primary">Zapisz warunki</button></footer></form></dialog>
+
   <dialog id="modal" class="record-dialog">
     <form id="form">
       <header class="dialog-head">
@@ -68,11 +71,12 @@
         <button type="button" class="x" id="close">×</button>
       </header>
       <div id="record-meta" class="record-meta"></div>
+      <nav class="record-tabs" role="tablist" aria-label="Widok rekordu"><button type="button" role="tab" data-record-tab="data" aria-controls="record-data-pane" aria-selected="true">Dane</button><button type="button" role="tab" data-record-tab="comments" aria-controls="comments-section" aria-selected="false">Komentarze (<span data-record-comments-count>0</span>)</button><button type="button" role="tab" data-record-tab="history" aria-controls="record-history-pane" aria-selected="false">Historia</button></nav>
+      <div id="record-workspace"><div id="record-main-column"><section id="record-data-pane" role="tabpanel">
       <div id="fields" class="formgrid"></div>
       <section id="similar-history-section" class="similar-history-section hidden"><header><h3>Podobne zakończone elementy</h3><span id="similar-history-count"></span></header><p>Podpowiedzi z wcześniejszych zadań i otwartych punktów są dopasowywane do wpisywanej treści.</p><div id="similar-history-list"></div></section>
-      <section id="comments-section" class="comments-section hidden"><header><h3>Komentarze i @wzmianki</h3><span id="comments-count"></span></header><div id="comments-list"></div><div class="comment-compose"><textarea id="comment-content" rows="2" maxlength="5000" placeholder="Dodaj komentarz; wpisz @, aby oznaczyć osobę…"></textarea><div id="comment-mention-suggestions" class="mention-suggestions hidden"></div><button type="button" id="comment-add" class="secondary">Dodaj komentarz</button></div></section>
-      <button type="button" id="audit-toggle" class="secondary audit-toggle" hidden>Historia</button>
-      <section id="audit-section" class="audit-section hidden"><h3>Historia</h3><div id="audit-list"></div></section>
+      <button type="button" id="audit-toggle" class="secondary audit-toggle" hidden>Historia</button></section><section id="record-history-pane" role="tabpanel">
+      <section id="audit-section" class="audit-section hidden"><h3>Historia</h3><div id="audit-list"></div></section></section></div>      <section id="comments-section" class="comments-section hidden"><header><h3>Komentarze i @wzmianki</h3><span id="comments-count"></span></header><div id="comments-list"></div><div class="comment-compose"><textarea id="comment-content" rows="2" maxlength="5000" placeholder="Dodaj komentarz; wpisz @, aby oznaczyć osobę…"></textarea><div id="comment-mention-suggestions" class="mention-suggestions hidden"></div><button type="button" id="comment-add" class="secondary">Dodaj komentarz</button></div></section></div>
       <footer class="dialog-actions"><button type="button" id="remove" class="danger">Usuń</button><button type="button" id="skip-recurrence" class="secondary" hidden>Pomiń wystąpienie</button><button type="button" id="duplicate" class="secondary">Duplikuj</button><button type="button" id="watch-record" class="secondary" hidden>Obserwuj</button><button type="button" id="mute-record" class="secondary" hidden>Wycisz</button><button type="button" id="lock-record" class="secondary" hidden>Zablokuj edycję</button><span></span><button type="button" id="cancel" class="secondary">Anuluj</button><button type="button" id="edit-record" class="secondary" hidden>Edytuj</button><button id="record-save" class="primary">Zapisz</button></footer>
     </form>
   </dialog>

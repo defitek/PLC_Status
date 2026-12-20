@@ -397,3 +397,24 @@ test('task image API validates, serves and deletes compressed images', async t =
   assert.equal(replacementContent.status, 200);
   assert.deepEqual(Buffer.from(await replacementContent.arrayBuffer()), replacementBytes);
 });
+
+test('status execution defaults require manager access; point exceptions respect project access',async t=>{
+  const {baseUrl}=await startApplication(t);
+  const admin=await login(baseUrl,'security-admin','security-test-password');
+  const projectId=admin.data.projects[0].id;await selectProject(baseUrl,admin.cookie,projectId);
+  const create=async(path,body)=>{const response=await request(baseUrl,path,{cookie:admin.cookie,method:'POST',body});assert.equal(response.status,201);return response.json();};
+  const controller=await create('/api/controllers',{leaf_code:'CONDITION-PLC'});
+  const group=await create('/api/status-groups',{name:'Execution defaults'});
+  const column=await create(`/api/status-groups/${group.id}/columns`,{name:'Done check',field_type:'status',column_role:'subpoint',include_in_progress:1});
+  const point=await create('/api/status',{controller:controller.code,status_group_id:group.id,matrix_values:{[column.id]:'Never checked'}});
+  await create('/api/users',{username:'conditions-api-worker',display_name:'Worker',password:'worker-test-password',project_role:'user'});
+  const worker=await login(baseUrl,'conditions-api-worker','worker-test-password');await selectProject(baseUrl,worker.cookie,projectId);
+  const definition=`/api/status-conditions/group/${group.id}`;
+  assert.equal((await request(baseUrl,definition,{cookie:worker.cookie})).status,200);
+  assert.equal((await request(baseUrl,definition,{cookie:worker.cookie,method:'PUT',body:{mode:'custom',rules:{}}})).status,403);
+  assert.equal((await request(baseUrl,definition,{cookie:admin.cookie,method:'PUT',body:{mode:'custom',rules:{}}})).status,200);
+  assert.equal((await request(baseUrl,`/api/status-conditions/point/${point.id}`,{cookie:worker.cookie,method:'PUT',body:{mode:'custom',rules:{}}})).status,200);
+  const other=await create('/api/projects',{code:'COND2',name:'Isolated conditions'});
+  await selectProject(baseUrl,admin.cookie,other.id);
+  assert.equal((await request(baseUrl,definition,{cookie:admin.cookie})).status,404);
+});
