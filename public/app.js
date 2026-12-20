@@ -1926,6 +1926,7 @@ async function runTriageBatch(action) {
   if (!items.length) return toast('Zaznacz pozycje do zmiany', true);
   let result; let patch;
   if (action === 'owner') {
+    if(items.some(item=>item.entity_type==='status')) return toast('Punkty statusu nie obsługują przypisywania odpowiedzialnych. Wybierz zadania lub otwarte punkty.',true);
     result = await uiForm({ title: 'Zbiorcze przypisanie', description: `Wybrano ${items.length} pozycji. Kamienie milowe zostaną pominięte, ponieważ nie mają pola odpowiedzialnego.`, submitLabel: 'Przypisz', fields: [{ name: 'owner_user_id', label: 'Osoba odpowiedzialna', type: 'select', options: [{ value: '', label: 'Usuń przypisanie' }, ...assignableUsers().map(user => ({ value: user.id, label: user.display_name }))] }] });
     if (!result) return; patch = { owner_user_id: Number(result.owner_user_id) || null };
   } else if (action === 'priority') {
@@ -4865,7 +4866,7 @@ const inlineEditDefinitions = {
   status: { endpoint: '/api/status', fields: {
     status: { label: 'Status', kind: 'select', values: () => statusWorkflowOptions('', null, true) },
     criticality: { label: 'Krytyczność', kind: 'select', values: PRIORITY_VALUES },
-    responsible_user_ids: { label: 'Odpowiedzialni', kind: 'users' }, requirement_ids: { label: 'Zapotrzebowanie', kind: 'requirements' }
+    requirement_ids: { label: 'Zapotrzebowanie', kind: 'requirements' }
   } }
 };
 
@@ -7239,8 +7240,8 @@ const formDefinitions = {
   status: { endpoint: '/api/status', title: 'punkt statusu', fields: [
     ['board_id', 'Tablica statusu', 'status-board'], ['hierarchy_target', 'Zakres w hierarchii projektu', 'hierarchy-target'], ['status_group_id', 'Grupa tabeli statusowej', 'status-group'], ['status_subgroup_id', 'Podgrupa tabeli statusowej', 'status-subgroup'],
     ['matrix_values', 'Dane punktu statusowego', 'status-matrix'], ['function_group_id', 'Grupa funkcyjna', 'function-group'], ['function_group_subcategory_id', 'Podkategoria grupy funkcyjnej', 'function-subcategory'], ['function_group_element_id', 'Obiekt / element grupy', 'function-element'],
-    ['criticality', 'Krytyczność', 'select', PRIORITY_DEFINITIONS], ['responsible_user_ids', 'Osoby odpowiedzialne', 'users'], ['dependency_refs', 'Zależności — elementy wymagane wcześniej', 'dependencies'],
-    ['requirement_ids', 'Zapotrzebowanie', 'requirements'], ['current_note', 'Aktualna notatka', 'textarea'], ['evidence_link', 'Dodatkowe informacje / link'], ['links', 'Powiązane elementy', 'multi-links', ['task', 'point', 'note', 'goal']]
+    ['criticality', 'Krytyczność', 'select', PRIORITY_DEFINITIONS], ['links', 'Powiązane elementy', 'multi-links', ['task', 'point', 'note', 'goal']], ['dependency_refs', 'Zależności — elementy wymagane wcześniej', 'dependencies'],
+    ['requirement_ids', 'Zapotrzebowanie', 'requirements'], ['current_note', 'Aktualna notatka', 'textarea'], ['evidence_link', 'Dodatkowe informacje / link']
   ] },
   tasks: { endpoint: '/api/tasks', title: 'zadanie', fields: [
     ['hierarchy_target', 'Zakres w hierarchii projektu', 'hierarchy-target'], ['title', 'Tytuł', 'wide-text'], ['description', 'Opis', 'textarea'], ['images', 'Zdjęcia', 'task-images'], ['info_link', 'Dodatkowe informacje / link', 'wide-text'],
@@ -7423,7 +7424,7 @@ async function openRecord(type, record = null, prefill = null, duplicateSource =
   $('#duplicate').hidden = !(record && ['status', 'tasks', 'points', 'goals'].includes(type));
   $('#skip-recurrence').hidden = !(type === 'tasks' && record?.can_delete && Number(record.recurrence_interval || 0) > 0 && record.status !== 'Done');
   $('#audit-toggle').hidden = !(record && ['status', 'tasks', 'points', 'goals'].includes(type));
-  $('#audit-toggle').textContent = 'Pokaż wspólną oś czasu';
+  $('#audit-toggle').textContent = 'Historia';
   $('#audit-section').classList.add('hidden');
   $('#audit-list').innerHTML = '';
   const commentable = Boolean(record && ['status', 'tasks', 'points', 'goals'].includes(type));
@@ -7653,13 +7654,13 @@ async function toggleAudit() {
   const section = $('#audit-section');
   if (!section.classList.contains('hidden')) {
     section.classList.add('hidden');
-    $('#audit-toggle').textContent = 'Pokaż wspólną oś czasu';
+    $('#audit-toggle').textContent = 'Historia';
     return;
   }
   section.classList.remove('hidden');
-  $('#audit-toggle').textContent = 'Ukryj wspólną oś czasu';
+  $('#audit-toggle').textContent = 'Ukryj historię';
   if (!dialog.auditLoaded) {
-    $('#audit-list').innerHTML = '<div class="loading">Ładowanie osi czasu…</div>';
+    $('#audit-list').innerHTML = '<div class="loading">Ładowanie historii…</div>';
     try { await loadTimeline(typeToEntity(dialog.type), dialog.record.id); dialog.auditLoaded = true; }
     catch (error) { if (state.dialog === dialog) $('#audit-list').innerHTML = `<div class="empty">${escapeHtml(error.message)}</div>`; }
   }
@@ -7838,7 +7839,7 @@ function dependenciesField(record, currentType) {
     }).join('')}`;
   }).join('');
   const selectedCards = selectedRows.length ? `<div class="selected-dependency-cards">${selectedRows.map(({ entityType, item }) => dependencyCardHtml(entityType, item)).join('')}</div>` : '<div class="form-hint dependency-empty">Brak wybranych zależności.</div>';
-  return `<div class="field full task-dependency-field"><label>Zależności — elementy wymagane wcześniej</label>${selectedCards}<details class="multi-user-select dependency-picker" data-empty-label="Brak zależności"><summary>${selectedNames.length ? `Zmień wybór · ${selectedNames.length}` : 'Wybierz zależności'}</summary><div class="dependency-picks">${groups || '<span class="form-hint">Brak innych elementów w projekcie.</span>'}</div></details><small class="form-hint">Każda pozycja pokazuje źródło, tytuł, status, wykonawcę lub osobę przypisaną oraz deadline. Cykle są blokowane automatycznie.</small></div>`;
+  return `<div class="field full task-dependency-field"><label>Zależności — elementy wymagane wcześniej</label>${selectedCards}<details class="multi-user-select dependency-picker" data-empty-label="Brak zależności"><summary>${selectedNames.length ? `Zmień wybór · ${selectedNames.length}` : 'Wybierz zależności'}</summary><div class="dependency-picks">${groups || '<span class="form-hint">Brak innych elementów w projekcie.</span>'}</div></details></div>`;
 }
 
 function multiLinksField(allowedTypes) {
@@ -8237,6 +8238,7 @@ function selectionCollections() {
 }
 
 async function openEntitySelection(context) {
+  if(context.mode === 'planner') context={...context,allowed:context.allowed.filter(type=>type!=='status'),initial:(context.initial||[]).filter(item=>item.entity_type!=='status')};
   const labels = { status: 'Status', task: 'Zadania', point: 'Otwarte punkty', goal: 'Kamienie milowe', note: 'Przekazanie statusu' };
   state.selectionContext = context;
   state.selectionDraft = [...new Map((context.initial || []).map(item => [`${item.entity_type}:${Number(item.entity_id)}`, { entity_type: item.entity_type, entity_id: Number(item.entity_id) }])).values()];
@@ -8586,7 +8588,7 @@ async function saveRecord(event) {
       const [entity_type, entityId] = value.split(':');
       return { entity_type, entity_id: Number(entityId) };
     }).filter(item => ['status', 'task', 'point'].includes(item.entity_type) && item.entity_id);
-    input.responsible_user_ids = formData.getAll('responsible_user_ids').map(Number);
+    if(type !== 'status') input.responsible_user_ids = formData.getAll('responsible_user_ids').map(Number);
     input.requirement_ids = formData.getAll('requirement_ids').map(Number);
     input.scope_group_ids = formData.getAll('scope_group_ids').map(Number);
     input.recipient_user_ids = formData.getAll('recipient_user_ids').map(Number);

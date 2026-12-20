@@ -3493,3 +3493,21 @@ test('Zwijanie menu zachowuje pionowe pozycje i zmienia wylogowanie na ikonę',a
   await page.locator('#sidebar-pin').click();
   const again=await geometry();for(let i=0;i<before.length;i++)expect(Math.abs(again[i].top-before[i].top),before[i].key).toBeLessThanOrEqual(1);
 });
+
+test('Status nie przypisuje odpowiedzialnych, pokazuje powiązania nad zależnościami i przycisk Historia',async({page},testInfo)=>{
+  const setup=await createPivotExample(page,`Simple-${testInfo.project.name}-${Date.now()}`);
+  await page.reload();await openView(page,'status');await page.locator(`[data-status-board="${setup.board.id}"]`).click();
+  await page.locator(`[data-status-open="${setup.points[0].id}"]`).first().click();
+  await expect(page.locator('#audit-toggle')).toHaveText('Historia');
+  await page.locator('#audit-toggle').click();await expect(page.locator('#audit-section h3')).toHaveText('Historia');
+  await expect(page.locator('#audit-toggle')).toHaveText('Ukryj historię');
+  await page.locator('#edit-record').click();
+  await expect(page.locator('#fields [name="responsible_user_ids"],#fields [name="responsible_user_id"]')).toHaveCount(0);
+  await expect(page.locator('#fields')).not.toContainText('Każda pozycja pokazuje źródło');
+  const order=await page.locator('#fields').evaluate(root=>Boolean(root.querySelector('#multi-links').closest('.field').compareDocumentPosition(root.querySelector('.task-dependency-field'))&Node.DOCUMENT_POSITION_FOLLOWING));
+  expect(order).toBeTruthy();
+  await page.locator('#fields [name="current_note"]').fill('Edycja bez przypisywania osób');
+  await page.locator('#record-save').click();await expect(page.locator('#modal')).not.toBeVisible();
+  const point=await page.evaluate(id=>fetch(`/api/status/${id}`).then(r=>r.json()),setup.points[0].id);
+  expect(point.responsible_user_ids).toEqual([]);
+});

@@ -110,14 +110,13 @@ function createRepository(db, defaultProjectId) {
       const { id, created_at, updated_at, ...values } = point;
       const copyId = insertRecord('status_items', { ...values, board_id: boardId, status_group_id: targetGroup?.id || null, status_subgroup_id: targetSubgroup?.id || null,
         test_id: nextProjectIdentifier('status', 'ST', 'status_items', 'test_id'), function_group_check_id: null, dependency_override: 0,
-        progress_updated_at: null, progress_updated_by: null, created_by: user.id });
+        progress_updated_at: null, progress_updated_by: null, responsible_user_id: null, responsible: '', created_by: user.id });
       const oldColumns = applicableStatusColumns(point.status_group_id, point.status_subgroup_id);
       const oldValues = statusCellValues(point.id);
       for (const column of applicableStatusColumns(targetGroup?.id, targetSubgroup?.id)) {
         const source = oldColumns.find(item => item.name === column.name);
         db.prepare('INSERT INTO status_cell_values(status_item_id,column_id,value,updated_by) VALUES(?,?,?,?)').run(copyId, column.id, oldValues[source?.id] || '', user.id);
       }
-      db.prepare('INSERT INTO status_assignees(project_id,status_id,user_id) SELECT project_id,?,user_id FROM status_assignees WHERE status_id=?').run(copyId, point.id);
       pointDefaults.copyOrigin(point.id, copyId, targetGroup?.id, targetSubgroup?.id, point.controller_id);
       writeAudit('status', copyId, 'create', user, null, baseSnapshot('status', copyId));
     }
@@ -3627,8 +3626,7 @@ function createRepository(db, defaultProjectId) {
             ON CONFLICT(task_id,user_id) DO UPDATE SET assigned_directly=1`).run(activeProjectId(), item.entity_id, userId);
           db.prepare(`UPDATE tasks SET owner_user_id=COALESCE(owner_user_id,?),owner=CASE WHEN owner_user_id IS NULL THEN ? ELSE owner END,start_date=COALESCE(start_date,?),updated_at=CURRENT_TIMESTAMP WHERE id=? AND project_id=?`).run(userId, userName(userId), planDate, item.entity_id, activeProjectId());
         } else if (item.entity_type === 'status') {
-          db.prepare('INSERT OR IGNORE INTO status_assignees(project_id,status_id,user_id) VALUES(?,?,?)').run(activeProjectId(), item.entity_id, userId);
-          db.prepare(`UPDATE status_items SET responsible_user_id=COALESCE(responsible_user_id,?),responsible=CASE WHEN responsible_user_id IS NULL THEN ? ELSE responsible END,updated_at=CURRENT_TIMESTAMP WHERE id=? AND project_id=?`).run(userId, userName(userId), item.entity_id, activeProjectId());
+          throw appError('Przypisywanie odpowiedzialnych do punktów statusu jest wyłączone');
         } else {
           db.prepare('UPDATE open_points SET owner_user_id=?,owner=?,start_date=COALESCE(start_date,?),updated_at=CURRENT_TIMESTAMP WHERE id=? AND project_id=?').run(userId, userName(userId), planDate, item.entity_id, activeProjectId());
         }
@@ -5081,9 +5079,7 @@ function createRepository(db, defaultProjectId) {
             db.prepare("UPDATE tasks SET owner_user_id=?,owner=?,updated_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE id=? AND project_id=?").run(primary, userName(primary), item.entity_id, activeProjectId());
             if (ownerId) createNotification(ownerId, 'assignment', 'task', item.entity_id, `Przypisano Ci zadanie: ${row.title}`, `Zmiana zbiorcza wykonana przez ${currentUser.display_name}.`);
           } else if (item.entity_type === 'status') {
-            const assignees = saveStatusAssignees(item.entity_id, ownerId ? [ownerId] : []); const primary = assignees[0] || null;
-            db.prepare("UPDATE status_items SET responsible_user_id=?,responsible=?,updated_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE id=? AND project_id=?").run(primary, userName(primary), item.entity_id, activeProjectId());
-            if (ownerId) createNotification(ownerId, 'assignment', 'status', item.entity_id, `Przypisano Ci punkt statusu: ${row.function_detail}`, `Zmiana zbiorcza wykonana przez ${currentUser.display_name}.`);
+            throw appError('Przypisywanie odpowiedzialnych do punktów statusu jest wyłączone');
           } else if (item.entity_type === 'point') {
             db.prepare("UPDATE open_points SET owner_user_id=?,owner=?,updated_at=strftime('%Y-%m-%d %H:%M:%f','now') WHERE id=? AND project_id=?").run(ownerId || null, userName(ownerId), item.entity_id, activeProjectId());
             if (ownerId) createNotification(ownerId, 'assignment', 'point', item.entity_id, `Przypisano Ci otwarty punkt: ${row.title}`, `Zmiana zbiorcza wykonana przez ${currentUser.display_name}.`);
@@ -6506,6 +6502,7 @@ function createRepository(db, defaultProjectId) {
         const requestedOwners = Array.isArray(input.responsible_user_ids) ? input.responsible_user_ids
           : asId(input.responsible_user_id) ? [asId(input.responsible_user_id)] : before?.responsible_user_ids || [];
         const ownerIds = [...new Set(requestedOwners.map(asId).filter(Boolean))];
+        if(ownerInputProvided && JSON.stringify([...ownerIds].sort())!==JSON.stringify([...(before?.responsible_user_ids||[])].sort())) throw appError('Przypisywanie odpowiedzialnych do punktów statusu jest wyłączone');
         const ownerId = ownerIds[0] || null;
         const hierarchyScope = resolveHierarchyTarget(input, before);
         const scopeGroup = hierarchyScope.controller_group_id ? hierarchyData().groupMap.get(Number(hierarchyScope.controller_group_id)) : null;

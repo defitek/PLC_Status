@@ -326,7 +326,7 @@ test('record timelines do not reveal a linked draft announcement', () => {
 test('failed status and handover saves leave no partial data', () => {
   const f = fixture();
   try {
-    assert.throws(() => f.repo.saveStatus(null, { controller: f.plc.code, function_detail: 'Invalid owner review', responsible_user_ids: [f.outsider.id] }, f.admin), /aktywn/);
+    assert.throws(() => f.repo.saveStatus(null, { controller: f.plc.code, function_detail: 'Invalid owner review', responsible_user_ids: [f.outsider.id] }, f.admin), /wyłączone/);
     assert.equal(f.repo.status('all', f.admin).length, 0);
     assert.throws(() => f.repo.saveNote(null, { title: 'Invalid handover', sections: [{ content: 'Invalid scope', scopes: [{ scope_type: 'controller', scope_id: 999999 }] }] }, f.admin), /projektu/);
     assert.equal(f.repo.notes('all', null, null, f.admin).length, 0);

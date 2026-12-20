@@ -1171,7 +1171,7 @@ test('V5 data remains compatible with planner, calendar, weighted teamwork, cano
   }
 });
 
-test('V6 supports four-level display paths, safe manpower modes, calendar placement, multi-owner status and protected project deletion', () => {
+test('V6 supports four-level display paths, safe manpower modes, calendar placement, unassigned status and protected project deletion', () => {
   const temporary = temporaryDatabase();
   const repository = openDatabase(temporary.path);
   try {
@@ -1193,10 +1193,9 @@ test('V6 supports four-level display paths, safe manpower modes, calendar placem
 
       const status = repository.saveStatus(null, {
         controller: firstController.code, category: 'Hardware', subcategory: '+24V Connection', status: 'In progress',
-        criticality: 'Critical', function_detail: 'V6 multi-owner status', responsible_user_ids: [workerA.id, workerBRecord.id, workerA.id]
+        criticality: 'Critical', function_detail: 'V6 status without direct owners'
       }, admin);
-      assert.deepEqual(status.responsible_user_ids.sort((a, b) => a - b), [workerA.id, workerBRecord.id].sort((a, b) => a - b));
-      assert.match(status.responsible_name, /V6 Worker/);
+      assert.deepEqual(status.responsible_user_ids, []);
 
       assert.throws(() => repository.savePlannerDay({ user_id: workerA.id, plan_date: today, entries: [
         { controller_group_id: roots[0].id, work_mode: 'online', shift: 'Dzień' },
@@ -1224,11 +1223,11 @@ test('V6 supports four-level display paths, safe manpower modes, calendar placem
       const note = repository.saveNote(null, { controller: firstController.code, note_date: today, shift: 'Dzień', type: 'General', content: 'V6 calendar note' }, admin);
       const goal = repository.saveGoal(null, { controller: firstController.code, title: 'V6 calendar goal', priority: 'Low', due_date: tomorrow }, admin);
       const assigned = repository.assignPlannerWork({ user_id: workerA.id, plan_date: today, items: [
-        { entity_type: 'task', entity_id: task.id }, { entity_type: 'status', entity_id: status.id }, { entity_type: 'point', entity_id: point.id }, { entity_type: 'task', entity_id: task.id }
+        { entity_type: 'task', entity_id: task.id }, { entity_type: 'point', entity_id: point.id }, { entity_type: 'task', entity_id: task.id }
       ] }, admin);
-      assert.equal(assigned.assigned, 3);
+      assert.equal(assigned.assigned, 2);
       assert.ok(repository.tasks('all', workerA).find(item => item.id === task.id).assignee_user_ids.includes(workerA.id));
-      assert.ok(repository.status('all', workerA).find(item => item.id === status.id).responsible_user_ids.includes(workerA.id));
+      assert.deepEqual(repository.status('all', workerA).find(item => item.id === status.id).responsible_user_ids, []);
       assert.equal(repository.points('all', workerA).find(item => item.id === point.id).owner_user_id, workerA.id);
 
       const placement = repository.saveCalendarItems({ calendar_date: today, items: [
@@ -1240,7 +1239,7 @@ test('V6 supports four-level display paths, safe manpower modes, calendar placem
       const calendar = repository.calendar({ from: today, to: tomorrow, types: ['task', 'status', 'point', 'goal', 'note'], only_mine: false }, admin);
       assert.ok(['task', 'status', 'point', 'goal', 'note'].every(type => calendar.events.some(item => item.entity_type === type)));
       const critical = repository.calendar({ from: today, to: today, types: ['status'], priorities: ['Critical'], only_mine: true }, workerA);
-      assert.ok(critical.events.some(item => item.entity_id === status.id));
+      assert.equal(critical.events.some(item => item.entity_id === status.id),false,'unassigned status is not personal work');
 
       const mine = repository.mySummary(workerA);
       assert.equal(mine.area_source, 'planner');
@@ -2727,4 +2726,24 @@ test('focus preference is per account, survives reopening and does not change th
     repository.setPreference(account.id, { status_focus: false });
     assert.equal(repository.me(account.id).status_focus, 0);
   } finally { repository.close(); rmSync(temporary.directory, { recursive: true, force: true }); }
+});
+
+
+test('status responsibility cannot be assigned through forms, triage, or Planner; legacy attribution survives edits',()=>{
+  const temporary=temporaryDatabase(),repository=openDatabase(temporary.path),sql=new DatabaseSync(temporary.path);
+  try {
+    const admin=repository.me(repository.authenticate('admin').id);
+    const plc=repository.controllers()[0];
+    const worker=repository.saveUser(null,{username:'status-owner-retired',display_name:'Worker',password:'test-password',project_role:'user',planner_enabled:1});
+    const point=repository.saveStatus(null,{controller:plc.code,function_detail:'Unassigned status'},admin);
+    assert.throws(()=>repository.saveStatus(point.id,{...point,responsible_user_ids:[worker.id]},admin),/wyłączone/);
+    assert.throws(()=>repository.saveStatus(null,{controller:plc.code,function_detail:'New assigned',responsible_user_id:worker.id},admin),/wyłączone/);
+    assert.throws(()=>repository.triageBatch({items:[{entity_type:'status',entity_id:point.id}],patch:{owner_user_id:worker.id}},admin),/wyłączone/);
+    assert.throws(()=>repository.assignPlannerWork({user_id:worker.id,plan_date:'2034-01-09',items:[{entity_type:'status',entity_id:point.id}]},admin),/wyłączone/);
+    assert.deepEqual(repository.statusRecord(point.id,admin).responsible_user_ids,[]);
+    sql.prepare('INSERT INTO status_assignees(project_id,status_id,user_id) VALUES(?,?,?)').run(admin.current_project.id,point.id,worker.id);
+    sql.prepare('UPDATE status_items SET responsible_user_id=? WHERE id=?').run(worker.id,point.id);
+    repository.saveStatus(point.id,{controller:plc.code,function_detail:'Edited legacy',current_note:'Kept historical attribution'},admin);
+    assert.deepEqual(repository.statusRecord(point.id,admin).responsible_user_ids,[worker.id]);
+  }finally{sql.close();repository.close();rmSync(temporary.directory,{recursive:true,force:true});}
 });
