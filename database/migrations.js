@@ -185,6 +185,24 @@ CREATE TRIGGER IF NOT EXISTS cleanup_execution_rules_subgroup AFTER DELETE ON st
       SELECT s.project_id,'point',s.id,json_object('dependency_refs',json(COALESCE((SELECT json_group_array(json_object('entity_type',prerequisite_type,'entity_id',prerequisite_id)) FROM entity_dependencies WHERE project_id=s.project_id AND dependent_type='status' AND dependent_id=s.id),'[]')),'requirement_ids',json(COALESCE((SELECT json_group_array(requirement_id) FROM entity_requirements WHERE project_id=s.project_id AND entity_type='status' AND entity_id=s.id),'[]')),'column_dependencies',json('{}')) FROM status_items s
       WHERE EXISTS(SELECT 1 FROM entity_dependencies WHERE project_id=s.project_id AND dependent_type='status' AND dependent_id=s.id) OR EXISTS(SELECT 1 FROM entity_requirements WHERE project_id=s.project_id AND entity_type='status' AND entity_id=s.id)`);
   });
+  runMigration(db, '078-status-column-requirements', () => {
+    if (!columnNames(db,'entity_requirements').has('status_column_id')) db.exec(`
+      ALTER TABLE entity_requirements RENAME TO entity_requirements_legacy;
+      CREATE TABLE entity_requirements (
+        project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        entity_type TEXT NOT NULL CHECK(entity_type IN ('status','task','point')),
+        entity_id INTEGER NOT NULL,
+        requirement_id INTEGER NOT NULL REFERENCES completion_requirements(id) ON DELETE CASCADE,
+        status_column_id INTEGER NOT NULL DEFAULT 0 CHECK(status_column_id>=0 AND (status_column_id=0 OR entity_type='status')),
+        PRIMARY KEY(entity_type,entity_id,status_column_id,requirement_id)
+      ) STRICT, WITHOUT ROWID;
+      INSERT INTO entity_requirements(project_id,entity_type,entity_id,requirement_id)
+        SELECT project_id,entity_type,entity_id,requirement_id FROM entity_requirements_legacy;
+      DROP TABLE entity_requirements_legacy;
+    `);
+    db.exec(`CREATE TRIGGER IF NOT EXISTS cleanup_status_column_requirements AFTER DELETE ON status_columns
+      BEGIN DELETE FROM entity_requirements WHERE status_column_id=OLD.id; END;`);
+  });
   return defaultProjectId;
 }
 

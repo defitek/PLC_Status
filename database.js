@@ -94,7 +94,7 @@ function createRepository(db, defaultProjectId) {
     const name = `work_record_${++workSavepointSequence}`;
     db.exec(`SAVEPOINT ${name}`);
     try { const result = operation(); db.exec(`RELEASE SAVEPOINT ${name}`); return result; }
-    catch (error) { db.exec(`ROLLBACK TO SAVEPOINT ${name}`); db.exec(`RELEASE SAVEPOINT ${name}`); throw error; }
+    catch (error) { db.exec(`ROLLBACK TO SAVEPOINT ${name}`); db.exec(`RELEASE SAVEPOINT ${name}`); if(error.statusConditionFailure)logStatusConditions('operation_rejected',error.statusConditionActor,error.statusConditionFailure);throw error; }
   }
 
   const stateSets = createStatusStateSets({ db, projectId: activeProjectId, error: appError });
@@ -119,7 +119,7 @@ function createRepository(db, defaultProjectId) {
         db.prepare('INSERT INTO status_cell_values(status_item_id,column_id,value,updated_by) VALUES(?,?,?,?)').run(copyId, column.id, oldValues[source?.id] || '', user.id);
       }
       pointDefaults.copyOrigin(point.id, copyId, targetGroup?.id, targetSubgroup?.id, point.controller_id);
-      executionConditions.apply(one('SELECT * FROM status_items WHERE id=?',copyId),user);
+      executionConditions.apply(one('SELECT * FROM status_items WHERE id=?',copyId),user,{initialize:true});
       writeAudit('status', copyId, 'create', user, null, baseSnapshot('status', copyId));
     }
   });
@@ -175,7 +175,16 @@ function createRepository(db, defaultProjectId) {
   }
 
   const executionConditions = createStatusConditions({db,projectId:activeProjectId,error:appError,columnsFor:applicableStatusColumns,
-    setDependencies:setEntityDependencies,syncDependencies:syncStatusDependencyState,setRequirements:setEntityRequirements,snapshot:baseSnapshot,audit:writeAudit,assertEditable:assertEntityEditable});
+    setDependencies:setEntityDependencies,syncDependencies:syncStatusDependencyState,setRequirements:setEntityRequirements,snapshot:baseSnapshot,audit:writeAudit,assertEditable:assertEntityEditable,isComplete:value=>dependencyComplete('status',value),log:logStatusConditions});
+
+  function logStatusConditions(event,user,details){
+    const title=event==='configuration_saved'?'Zmiana konfiguracji zależności i zapotrzebowań':'Odrzucona operacja Statusu';
+    db.prepare('INSERT INTO audit_log(project_id,entity_type,entity_id,action,user_id,changes_json,snapshot_json) VALUES(?,?,?,?,?,?,?)')
+      .run(activeProjectId(),'status_config',Number(details.id)||0,'update',user?.id||null,JSON.stringify({status_conditions_event:{from:null,to:{event,...details}}}),JSON.stringify({title}));
+  }
+  function statusWrite(operation,user){
+    return workRecordWrite(()=>{try{return operation();}catch(cause){cause.statusConditionActor=user;throw cause;}});
+  }
 
   function statusStructureRows(includeDefaults = false) {
     const setNames = includeDefaults ? new Map(stateSets.list().map(set => [set.is_default ? null : set.id, set.name])) : null;
@@ -582,9 +591,10 @@ function createRepository(db, defaultProjectId) {
       row.responsible_user_ids = all('SELECT user_id FROM status_assignees WHERE project_id=? AND status_id=? ORDER BY user_id', activeProjectId(), id).map(item => item.user_id);
       row.matrix_values = statusCellValues(id);
       row.execution_conditions = executionConditions.view(row);
+      row.column_requirements=executionConditions.columnRequirements(row);
     }
     if (['status', 'task', 'point'].includes(type)) {
-      row.requirement_ids = all('SELECT requirement_id FROM entity_requirements WHERE project_id=? AND entity_type=? AND entity_id=? ORDER BY requirement_id', activeProjectId(), type, id).map(item => item.requirement_id);
+      row.requirement_ids = all('SELECT requirement_id FROM entity_requirements WHERE project_id=? AND entity_type=? AND entity_id=? AND status_column_id=0 ORDER BY requirement_id', activeProjectId(), type, id).map(item => item.requirement_id);
       row.dependency_refs = all(`SELECT prerequisite_type entity_type,prerequisite_id entity_id FROM entity_dependencies
         WHERE project_id=? AND dependent_type=? AND dependent_id=? ORDER BY prerequisite_type,prerequisite_id`, activeProjectId(), type, id);
     }
@@ -648,8 +658,8 @@ function createRepository(db, defaultProjectId) {
   }
 
   function requirementRows(type, id) {
-    return all(`SELECT cr.id,cr.name,cr.description FROM entity_requirements er
-      JOIN completion_requirements cr ON cr.id=er.requirement_id
+    return all(`SELECT cr.id,cr.name,cr.description,er.status_column_id,sc.name status_column_name FROM entity_requirements er
+      JOIN completion_requirements cr ON cr.id=er.requirement_id LEFT JOIN status_columns sc ON sc.id=er.status_column_id
       WHERE er.project_id=? AND er.entity_type=? AND er.entity_id=? AND cr.active=1
       ORDER BY cr.sort_order,cr.name`, activeProjectId(), type, id);
   }
@@ -658,7 +668,7 @@ function createRepository(db, defaultProjectId) {
     if (!['status', 'task', 'point'].includes(type)) return [];
     const ids = [...new Set((Array.isArray(requested) ? requested : []).map(asId).filter(Boolean))];
     for (const requirementId of ids) if (!one('SELECT 1 FROM completion_requirements WHERE id=? AND project_id=? AND active=1', requirementId, activeProjectId())) throw appError('Wybrane zapotrzebowanie nie należy do projektu');
-    db.prepare('DELETE FROM entity_requirements WHERE project_id=? AND entity_type=? AND entity_id=?').run(activeProjectId(), type, id);
+    db.prepare('DELETE FROM entity_requirements WHERE project_id=? AND entity_type=? AND entity_id=? AND status_column_id=0').run(activeProjectId(), type, id);
     const insert = db.prepare('INSERT INTO entity_requirements(project_id,entity_type,entity_id,requirement_id) VALUES(?,?,?,?)');
     ids.forEach(requirementId => insert.run(activeProjectId(), type, id, requirementId));
     return ids;
@@ -1034,14 +1044,14 @@ function createRepository(db, defaultProjectId) {
       if (affectsProgress) { progressUpdate = { at: audit.changed_at, by_name: audit.user_name || '' }; break; }
     }
     return {
-      ...row, execution_conditions:executionConditions.view(row), links, related_work_total: actionable.length, related_work_done: completed,
+      ...row, execution_conditions:executionConditions.view(row), column_requirements:executionConditions.columnRequirements(row), links, related_work_total: actionable.length, related_work_done: completed,
       related_work_progress: actionable.length ? Math.round(completed * 100 / actionable.length) : 100,
       matrix_values: statusCellValues(row.id),
       assignees,
       responsible_user_ids: assignees.map(item => item.user_id),
       responsible_name: assignees.map(item => item.display_name).join(', ') || row.responsible_name || '',
       mentioned_user_ids: [], comments: commentRows('status', row.id), requirements,
-      requirement_ids: requirements.map(item => item.id), requirement_names: requirements.map(item => item.name).join(', '),
+      requirement_ids: requirements.filter(item=>!item.status_column_id).map(item => item.id), requirement_names: [...new Set(requirements.map(item => item.name))].join(', '),
       progress_updated_at: progressUpdate?.at || null,
       progress_updated_by_name: progressUpdate?.by_name || '',
       can_delete: ['system_admin', 'project_admin', 'moderator'].includes(currentUser.role),
@@ -4177,7 +4187,7 @@ function createRepository(db, defaultProjectId) {
   }
 
   function historyData(input = {}, currentUser = null) {
-    const allowed = new Set(['status', 'task', 'point', 'note']);
+    const allowed = new Set(['status', 'task', 'point', 'note', 'status_config']);
     const types = Array.isArray(input.types) && input.types.length ? input.types.filter(type => allowed.has(type)) : [...allowed];
     if (!types.length) return [];
     const limit = Math.max(10, Math.min(500, Number(input.limit) || 150));
@@ -4189,7 +4199,7 @@ function createRepository(db, defaultProjectId) {
         try { snapshot = JSON.parse(row.snapshot_json || '{}'); } catch {}
         changes = visibleAuditChanges(changes, row.entity_type, row.entity_id, currentUser);
         const label = snapshot.function_detail || snapshot.title || snapshot.content?.slice(0, 80) || ({ status: 'Punkt statusu', task: 'Zadanie', point: 'Otwarty punkt', note: 'Przekazanie statusu' })[row.entity_type] || 'Element';
-        const exists = Boolean(one(`SELECT 1 FROM ${TABLES[row.entity_type]} WHERE id=? AND project_id=?`, row.entity_id, activeProjectId()));
+        const exists = TABLES[row.entity_type]?Boolean(one(`SELECT 1 FROM ${TABLES[row.entity_type]} WHERE id=? AND project_id=?`, row.entity_id, activeProjectId())):false;
         const hierarchy = hierarchyData();
         const controllerItem = hierarchy.controllers.find(item => item.id === Number(snapshot.controller_id));
         const groupItem = snapshot.controller_group_id ? hierarchy.groupMap.get(Number(snapshot.controller_group_id)) : null;
@@ -6444,9 +6454,11 @@ function createRepository(db, defaultProjectId) {
     importStatusBoards(input, user) { return boards.importBoards(input, user); },
     saveStatusBoard(id, input, user) { return boards.save(id, input, user); },
     status(code, currentUser, boardId = null) { const selected = boardId == null ? null : boards.get(boardId).id; return statusRows(code, currentUser, selected != null).filter(row => selected == null || row.board_id === selected); },
-    statusConditions(kind,id) { return executionConditions.get(kind,id); },
+    statusConditions(kind,id) { return executionConditions.get(kind,id,true); },
+    logStatusConditionRejection(details,user) { logStatusConditions('operation_rejected',user,details); },
     saveStatusConditions(kind,id,input,user) { return executionConditions.save(kind,id,input,user); },
     saveStatusCell(statusId, columnId, input, currentUser) {
+      return statusWrite(()=>{
       const before = baseSnapshot('status', asId(statusId));
       if (!before) throw appError('Nie znaleziono punktu statusu', 404);
       assertEntityEditable('status', statusId, currentUser);
@@ -6509,9 +6521,10 @@ function createRepository(db, defaultProjectId) {
       }
       if (column.field_type === 'status') refreshDependentStatusItems('status', statusId, currentUser);
       return statusRows('all', currentUser, true, Number(statusId))[0];
+      },currentUser);
     },
     saveStatus(id, input, currentUser) {
-      return workRecordWrite(() => {
+      return statusWrite(() => {
         const before = id ? baseSnapshot('status', id) : null;
         if (id && !before) throw appError('Nie znaleziono punktu statusu', 404);
         assertEntityEditable('status', id, currentUser);
@@ -6627,9 +6640,9 @@ function createRepository(db, defaultProjectId) {
         setMentions('status', recordId, []);
         const conditionsRow=one('SELECT * FROM status_items WHERE id=? AND project_id=?',recordId,activeProjectId());
         executionConditions.captureExplicit(conditionsRow,input);
-        executionConditions.apply(conditionsRow,currentUser);
+        executionConditions.apply(conditionsRow,currentUser,{initialize:!id});
         const conditionValues=statusCellValues(recordId);
-        for(const field of applicableStatusColumns(conditionsRow.status_group_id,conditionsRow.status_subgroup_id)) if(!before||conditionValues[field.id]!==before.matrix_values?.[field.id])executionConditions.assertCell(conditionsRow,field,conditionValues[field.id],conditionValues,v=>dependencyComplete('status',v));
+        for(const field of applicableStatusColumns(conditionsRow.status_group_id,conditionsRow.status_subgroup_id)) if(!before||conditionValues[field.id]!==before.matrix_values?.[field.id])executionConditions.assertCell(conditionsRow,field,conditionValues[field.id],conditionValues,v=>dependencyComplete('status',v),before?.matrix_values||{});
         if (Array.isArray(input.links)) setEntityLinks('status', recordId, input.links, currentUser);
         const after = baseSnapshot('status', recordId);
         writeAudit('status', recordId, id ? 'update' : 'create', currentUser, before, after);
@@ -6641,7 +6654,7 @@ function createRepository(db, defaultProjectId) {
         }
         refreshDependentStatusItems('status', recordId, currentUser);
         return statusRows('all', currentUser, true, recordId)[0];
-      });
+      },currentUser);
     },
     batchUpdateStatus(input, currentUser) {
       const items = Array.isArray(input.items) ? input.items : [];
@@ -6658,6 +6671,7 @@ function createRepository(db, defaultProjectId) {
         return saved;
       } catch (error) {
         db.exec('ROLLBACK');
+        if(error.statusConditionFailure)logStatusConditions('operation_rejected',currentUser,error.statusConditionFailure);
         throw error;
       }
     },
@@ -6674,7 +6688,7 @@ function createRepository(db, defaultProjectId) {
         const saved = items.map(item => this.saveStatus(null, { ...common, ...item }, currentUser));
         db.exec('COMMIT');
         return { created: saved.length, items: saved };
-      } catch (error) { db.exec('ROLLBACK'); throw error; }
+      } catch (error) { db.exec('ROLLBACK');if(error.statusConditionFailure)logStatusConditions('operation_rejected',currentUser,error.statusConditionFailure);throw error; }
     },
     deleteStatus(id, currentUser) {
       if (!['system_admin', 'project_admin', 'moderator'].includes(currentUser.role)) throw appError('Nie możesz usunąć tego punktu statusu', 403);

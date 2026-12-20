@@ -914,7 +914,8 @@ CREATE TABLE IF NOT EXISTS entity_requirements (
   entity_type TEXT NOT NULL CHECK(entity_type IN ('status','task','point')),
   entity_id INTEGER NOT NULL,
   requirement_id INTEGER NOT NULL REFERENCES completion_requirements(id) ON DELETE CASCADE,
-  PRIMARY KEY(entity_type,entity_id,requirement_id)
+  status_column_id INTEGER NOT NULL DEFAULT 0 CHECK(status_column_id>=0 AND (status_column_id=0 OR entity_type='status')),
+  PRIMARY KEY(entity_type,entity_id,status_column_id,requirement_id)
 ) STRICT, WITHOUT ROWID;
 
 CREATE TABLE IF NOT EXISTS planner_holidays (

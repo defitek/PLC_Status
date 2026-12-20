@@ -127,3 +127,100 @@ test('deleting a shared prerequisite or requirement removes stale references fro
   }
  }finally{f.close();}
 });
+
+test('all predecessors are required in each row; reverse transitions are blocked until dependent points are undone',()=>{
+ const f=fixture();try{
+  const approved=f.repo.saveStatusColumn(f.group.id,null,null,{name:'Approved',column_role:'subpoint',field_type:'status',include_in_progress:1});
+  f.save('group',f.group.id,{column_dependencies:{Checked:['Delivered'],Approved:['Delivered','Checked']}});
+  const a=f.point(),b=f.point();
+  f.repo.saveStatusCell(a.id,f.delivered.id,{value:'Done'},f.user);
+  assert.throws(()=>f.repo.saveStatusCell(b.id,f.checked.id,{value:'Done'},f.user),/Delivered/);
+  assert.throws(()=>f.repo.saveStatusCell(a.id,approved.id,{value:'Done'},f.user),/Checked/);
+  f.repo.saveStatusCell(a.id,f.checked.id,{value:'Done'},f.user);
+  f.repo.saveStatusCell(a.id,approved.id,{value:'Done'},f.user);
+  assert.throws(()=>f.repo.saveStatusCell(a.id,f.delivered.id,{value:'Ready to test'},f.user),/cofnij.*Checked.*Approved/);
+  assert.equal(f.repo.statusRecord(a.id,f.user).matrix_values[f.delivered.id],'Done');
+  f.repo.saveStatusCell(a.id,approved.id,{value:'Ready to test'},f.user);
+  f.repo.saveStatusCell(a.id,f.checked.id,{value:'Ready to test'},f.user);
+  f.repo.saveStatusCell(a.id,f.delivered.id,{value:'Ready to test'},f.user);
+  assert.throws(()=>f.save('group',f.group.id,{column_dependencies:{Checked:['Checked']}}),/Cykl|samego/);
+  const logs=f.repo.history({types:['status_config']},f.user);
+  assert.ok(logs.some(log=>log.changes.status_conditions_event?.to?.event==='configuration_saved'));
+  assert.ok(logs.some(log=>log.changes.status_conditions_event?.to?.reason?.includes('cofnij')));
+ }finally{f.close();}
+});
+test('configuration reports existing inconsistent completions without changing any status',()=>{
+ const f=fixture();try{
+  const point=f.point();f.repo.saveStatusCell(point.id,f.checked.id,{value:'Done'},f.user);
+  const before=f.repo.statusRecord(point.id,f.user);
+  const result=f.save('group',f.group.id,{column_dependencies:{Checked:['Delivered']}});
+  assert.equal(result.inconsistencies[0].point_id,point.id);assert.match(result.inconsistencies[0].message,/Delivered/);
+  const after=f.repo.statusRecord(point.id,f.user);
+  assert.equal(after.status,before.status);assert.deepEqual(after.matrix_values,before.matrix_values);
+  const task=f.repo.saveTask(null,{controller:f.plc.code,title:'Not yet finished'},f.user);
+  f.save('group',f.group.id,{dependency_refs:[{entity_type:'task',entity_id:task.id}],column_dependencies:{Checked:['Delivered']}});
+  assert.equal(f.repo.statusRecord(point.id,f.user).status,before.status);
+ }finally{f.close();}
+});
+test('subpoint requirements are copied once, individually editable, and portable by names',()=>{
+ const f=fixture();try{
+  const req=f.repo.saveCompletionRequirement(null,{name:'Document available',description:'Source material'});
+  const other=f.repo.saveCompletionRequirement(null,{name:'Reviewer available'});
+  const old=f.point();
+  f.save('group',f.group.id,{column_requirement_ids:{Checked:[req.id]}});
+  const a=f.point(),b=f.point();
+  assert.deepEqual(f.repo.statusRecord(old.id,f.user).column_requirements,{});
+  assert.deepEqual(f.repo.statusRecord(a.id,f.user).column_requirements,{Checked:[req.id]});
+  const before=f.repo.statusConditions('point',a.id);
+  f.repo.saveStatusConditions('point',a.id,{mode:'inherit',column_requirements:{Delivered:[other.id]},record_updated_at:before.record_updated_at},f.user);
+  assert.deepEqual(f.repo.statusRecord(a.id,f.user).column_requirements,{Delivered:[other.id]});
+  assert.deepEqual(f.repo.statusRecord(b.id,f.user).column_requirements,{Checked:[req.id]});
+  f.save('group',f.group.id,{column_requirement_ids:{Checked:[other.id]}});
+  f.repo.saveStatus(a.id,{controller:f.plc.code,current_note:'An unrelated edit'},f.user);
+  assert.deepEqual(f.repo.statusRecord(a.id,f.user).column_requirements,{Delivered:[other.id]});
+  assert.deepEqual(f.repo.statusRecord(b.id,f.user).column_requirements,{Checked:[req.id]});
+  assert.deepEqual(f.repo.statusRecord(f.point().id,f.user).column_requirements,{Checked:[other.id]});
+  const layout=f.repo.exportStatusLayout(f.group.board_id),exported=layout.groups.find(group=>group.id===f.group.id);
+  assert.deepEqual(exported.execution_conditions.column_requirement_names,{Checked:['Reviewer available']});
+  const board=f.repo.saveStatusBoard(null,{name:'Requirements import'},f.user);
+  f.repo.importStatusLayout({...layout,board_id:board.id});
+  const target=f.repo.config().status_groups.find(group=>group.board_id===board.id&&group.name===f.group.name);
+  assert.deepEqual(f.repo.statusConditions('group',target.id).rules.column_requirement_ids,{Checked:[other.id]});
+  const backup=f.repo.projectBackup();f.repo.restoreProjectBackup(backup);
+  assert.deepEqual(f.repo.statusRecord(a.id,f.user).column_requirements,{Delivered:[other.id]});
+  f.repo.deleteCompletionRequirement(req.id);
+  assert.deepEqual(f.repo.statusRecord(b.id,f.user).column_requirements,{});
+ }finally{f.close();}
+});
+
+test('legacy requirement assignments survive migration 078 and remain shared requirements',()=>{
+ const f=fixture();try{
+  const req=f.repo.saveCompletionRequirement(null,{name:'Legacy supply'}),point=f.point({requirement_ids:[req.id]});
+  const sql=new DatabaseSync(f.path);
+  try{sql.exec(`DROP TRIGGER cleanup_status_column_requirements;
+    ALTER TABLE entity_requirements RENAME TO scoped_requirements;
+    CREATE TABLE entity_requirements(project_id INTEGER NOT NULL,entity_type TEXT NOT NULL,entity_id INTEGER NOT NULL,
+      requirement_id INTEGER NOT NULL,PRIMARY KEY(entity_type,entity_id,requirement_id)) STRICT,WITHOUT ROWID;
+    INSERT INTO entity_requirements SELECT project_id,entity_type,entity_id,requirement_id FROM scoped_requirements;
+    DROP TABLE scoped_requirements;
+    DELETE FROM schema_migrations WHERE id='078-status-column-requirements';`);}finally{sql.close();}
+  const reopened=openDatabase(f.path);
+  try{const actual=reopened.statusRecord(point.id,f.user);assert.deepEqual(actual.requirement_ids,[req.id]);assert.deepEqual(actual.column_requirements,{});}
+  finally{reopened.close();}
+ }finally{f.close();}
+});
+test('group defaults do not prevent creating rows in subgroups with a different layout; custom completion states are respected',()=>{
+ const f=fixture();try{
+  const req=f.repo.saveCompletionRequirement(null,{name:'Source documentation'});
+  f.save('group',f.group.id,{column_requirement_ids:{Checked:[req.id]}});
+  const subgroup=f.repo.saveStatusSubgroup(f.group.id,null,{name:'Different checks'});
+  const other=f.repo.saveStatusColumn(f.group.id,subgroup.id,null,{name:'Special check',field_type:'status',column_role:'subpoint',include_in_progress:1});
+  const sub=f.point({status_subgroup_id:subgroup.id,matrix_values:{[other.id]:'Never checked'}});
+  assert.deepEqual(sub.column_requirements,{});
+  const state=f.repo.saveStatusWorkflowState(null,{label:'Verified and accepted',icon:'✓',included:1,counts_as_done:1});
+  const point=f.point();f.save('group',f.group.id,{column_dependencies:{Checked:['Delivered']}});
+  f.repo.saveStatusCell(point.id,f.delivered.id,{value:state.value},f.user);
+  f.repo.saveStatusCell(point.id,f.checked.id,{value:state.value},f.user);
+  assert.throws(()=>f.repo.saveStatusCell(point.id,f.delivered.id,{value:'Never checked'},f.user),/cofnij/);
+ }finally{f.close();}
+});

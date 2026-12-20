@@ -3532,7 +3532,8 @@ test('Warunki wykonania dziedziczą się z konfiguratora, a wyjątek punktu nie 
   const editor=page.locator('#status-conditions-dialog');await expect(editor).toBeVisible();
   await editor.locator('[name="mode"]').selectOption('custom');
   const checked=editor.locator('[data-condition-column="Checked"]');await checked.locator('summary').click();await checked.locator('input[value="Delivered"]').check();
-  await editor.getByRole('button',{name:'Zapisz warunki',exact:true}).click();await expect(editor).not.toBeVisible();
+  await editor.getByRole('button',{name:'Zapisz warunki',exact:true}).click();await expect(editor.locator('.condition-issues')).toContainText('Checked');
+  await editor.locator('[data-condition-close]').click();await expect(editor).not.toBeVisible();
   await page.locator('#config-full-close').click();await openView(page,'status');await page.locator(`[data-status-board="${setup.board.id}"]`).click();
   expect((await page.locator('.status-board-tabs').boundingBox()).height).toBeLessThan(65);
   const point=setup.points[1];const cell=page.locator(`[data-status-cell][data-id="${point.id}"][data-column="${setup.checked.id}"]`);
@@ -3565,4 +3566,53 @@ test('Komentarze są obok danych, a mobilne zakładki zachowują szkic i pokazuj
   }
   await page.locator('#comment-add').click();await expect(page.locator('#comments-list')).toContainText('Szkic komentarza pozostaje po zmianie widoku');
   await expect(page.locator('[data-record-comments-count]')).toHaveText('1');await expectViewportContained(page);
+});
+
+test('Zależności i zapotrzebowania mają wspólny obszar; domyślne wymagania podpunktów dają indywidualne kopie',async({page},testInfo)=>{
+  const setup=await createPivotExample(page,`Requirements-${testInfo.project.name}-${Date.now()}`);
+  const requirement=await page.evaluate(async()=>{
+    const response=await fetch('/api/completion-requirements',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({name:`Przegląd dokumentacji ${Date.now()}`})});
+    if(!response.ok)throw new Error(await response.text());return response.json();
+  });
+  await page.reload();await openView(page,'settings');await page.locator('[data-config-panel="status_matrix"]').click();
+  // Select the fixture board before navigating to its group.
+  await page.locator('[data-status-board-select]').selectOption(String(setup.board.id));
+  await selectStatusConfigScope(page,setup.group.id);
+  await page.locator('[data-sc-column-form] [data-execution-conditions]').click();
+  const editor=page.locator('#status-conditions-dialog');await expect(editor).toBeVisible();
+  await editor.locator('[name="mode"]').selectOption('custom');
+  const requirements=editor.locator('[data-requirement-column="Checked"]');await requirements.locator('summary').click();await requirements.locator(`input[value="${requirement.id}"]`).check();
+  await editor.getByRole('button',{name:'Zapisz warunki',exact:true}).click();await expect(editor).not.toBeVisible();
+  const point=await page.evaluate(async setup=>{
+    const response=await fetch('/api/status',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({controller:setup.plcs[0].code,board_id:setup.board.id,status_group_id:setup.group.id,matrix_values:{[setup.basic.id]:'New document'}})});
+    if(!response.ok)throw new Error(await response.text());return response.json();
+  },setup);
+  expect(point.column_requirements.Checked).toEqual([requirement.id]);
+  await page.locator('#config-full-close').click();await openView(page,'status');await page.locator(`[data-status-board="${setup.board.id}"]`).click();
+  await page.locator(`[data-status-open="${point.id}"]`).first().click();await expect(page.locator('#modal')).toBeVisible();
+  const area=page.locator('#fields .record-relations');await expect(area.locator('h3')).toHaveText('Zależności i zapotrzebowania');await expect(area).toContainText(requirement.name);
+  await page.locator('#edit-record').click();await area.locator('[data-execution-conditions="point"]').click();
+  await expect(editor.locator('[name="mode"]')).toHaveValue('inherit');
+  const individual=editor.locator('.point-condition-requirements [data-requirement-column="Checked"]');await individual.locator('summary').click();await individual.locator(`input[value="${requirement.id}"]`).uncheck();
+  await editor.getByRole('button',{name:'Zapisz warunki',exact:true}).click();await expect(editor).not.toBeVisible();await expect(area).not.toContainText(requirement.name);
+  const actual=await page.evaluate(async setup=>({definition:await fetch(`/api/status-conditions/group/${setup.group.id}`).then(r=>r.json()),old:await fetch(`/api/status/${setup.points[0].id}`).then(r=>r.json())}),setup);
+  expect(actual.definition.rules.column_requirement_ids.Checked).toEqual([requirement.id]);expect(actual.old.column_requirements).toEqual({});
+  await expectViewportContained(page);
+});
+
+test('formularz statusu zapisuje kilka podpunktów w kolejności reguł także przy cofaniu ukończenia',async({page},testInfo)=>{
+  const setup=await createPivotExample(page,`Reverse-${testInfo.project.name}-${Date.now()}`),point=setup.points[1];
+  await page.evaluate(async setup=>{
+    const response=await fetch(`/api/status-conditions/group/${setup.group.id}`,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({mode:'custom',rules:{column_dependencies:{Checked:['Delivered']}}})});
+    if(!response.ok)throw new Error(await response.text());
+  },setup);
+  await page.reload();await openView(page,'status');await page.locator(`[data-status-board="${setup.board.id}"]`).click();
+  const editValues=async value=>{
+    await page.locator(`[data-status-open="${point.id}"]`).first().click();await expect(page.locator('#modal')).toBeVisible();await page.locator('#edit-record').click();
+    for(const column of [setup.delivered,setup.checked])await page.locator(`#fields [data-matrix-value][data-column="${column.id}"]`).selectOption(value);
+    await page.locator('#record-save').click();await expect(page.locator('#modal')).not.toBeVisible();
+  };
+  await editValues('Done');await editValues('Ready to test');
+  const actual=await page.evaluate(id=>fetch(`/api/status/${id}`).then(r=>r.json()),point.id);
+  expect(actual.matrix_values[setup.delivered.id]).toBe('Ready to test');expect(actual.matrix_values[setup.checked.id]).toBe('Ready to test');
 });

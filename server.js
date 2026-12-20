@@ -517,7 +517,10 @@ async function handleProjectApi(request, response, url, user) {
   if(executionRuleMatch){
     const kind=executionRuleMatch[1],id=Number(executionRuleMatch[2]);
     if(method==='GET')return json(response,200,repository.statusConditions(kind,id));
-    if(method==='PUT'){if(kind!=='point')requireRole(user,'moderator');return json(response,200,repository.saveStatusConditions(kind,id,await readJson(request),user));}
+    if(method==='PUT'){
+      if(kind!=='point')try{requireRole(user,'moderator');}catch(error){repository.logStatusConditionRejection({kind,id,reason:error.message},user);throw error;}
+      return json(response,200,repository.saveStatusConditions(kind,id,await readJson(request),user));
+    }
   }
   if (path === '/api/status-layout/export' && method === 'GET') return json(response, 200, repository.exportStatusLayout(Number(url.searchParams.get('board_id'))));
   if (method === 'POST' && path === '/api/status-layout/import') { requireRole(user, 'moderator'); return json(response, 200, repository.importStatusLayout(await readJson(request, 2_000_000))); }

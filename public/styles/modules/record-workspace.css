@@ -24,6 +24,20 @@
 .condition-column-rules>div { display:grid; grid-template-columns:minmax(100px,1fr) minmax(150px,2fr); align-items:center; gap:10px; border-bottom:1px solid var(--line); }
 .status-execution-summary { padding:10px; border:1px solid var(--line); border-radius:7px; overflow-wrap:anywhere; }
 .status-execution-summary h3 { margin:0; font-size:12px; }
+.record-relations { min-width:0; border:1px solid var(--line); border-radius:8px; overflow:clip; }
+.record-relations>header { padding:10px 12px; background:var(--panel-alt); border-bottom:1px solid var(--line); }
+.record-relations h3 { margin:0; font-size:13px; }
+.record-relations-content { display:grid; gap:12px; padding:12px; }
+.record-relations-content>.field { min-width:0; margin:0; padding:0; border:0; }
+.record-relations-content>.field+ .field { padding-top:12px; border-top:1px solid var(--line); }
+.record-relations h4 { margin:0 0 7px; font-size:12px; }
+.relation-summary { display:grid; grid-template-columns:minmax(100px,1fr) minmax(0,2fr); gap:6px 12px; margin:8px 0; font-size:11px; }
+.relation-summary dt { color:var(--muted); }.relation-summary dd { margin:0; overflow-wrap:anywhere; }
+.relation-summary ul { margin:0; padding-left:16px; }
+.condition-column-rules.with-requirements>div { grid-template-columns:minmax(85px,1fr) minmax(130px,1fr) minmax(130px,1fr); }
+.condition-issues { border:1px solid var(--warning,var(--line)); background:var(--panel-alt); padding:10px; border-radius:7px; overflow-wrap:anywhere; }
+.condition-issues ul { max-height:180px; overflow:auto; padding-left:16px; }
+.history-entry .audit-change { margin-top:8px; }.history-entry pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:200px; overflow:auto; }
 @media(max-width:860px) {
   #modal[data-conversation="true"] { width:calc(100vw - 10px); height:calc(100dvh - 10px); max-height:calc(100dvh - 10px); }
   #modal[data-conversation="true"] .record-tabs { display:flex; gap:4px; padding:5px 8px; background:var(--panel-alt); border-top:1px solid var(--line); }
@@ -39,4 +53,6 @@
   #modal[data-conversation="true"] #record-meta { max-height:110px; overflow:auto; }
   #modal[data-conversation="true"] #comments-section { border-left:0; }
   .condition-column-rules>div { grid-template-columns:1fr; gap:0; }
+  .condition-column-rules.with-requirements>div { grid-template-columns:1fr; }
+  .relation-summary { grid-template-columns:1fr; gap:3px; }.relation-summary dd { margin-bottom:5px; }
 }

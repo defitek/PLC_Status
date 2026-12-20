@@ -418,3 +418,22 @@ test('status execution defaults require manager access; point exceptions respect
   await selectProject(baseUrl,admin.cookie,other.id);
   assert.equal((await request(baseUrl,definition,{cookie:admin.cookie})).status,404);
 });
+
+test('status API enforces same-row completion and reversal rules and retains rejection logs',async t=>{
+  const {baseUrl}=await startApplication(t),admin=await login(baseUrl,'security-admin','security-test-password');
+  await selectProject(baseUrl,admin.cookie,admin.data.projects[0].id);
+  const call=async(path,body,method='POST',status=201)=>{
+    const response=await request(baseUrl,path,{cookie:admin.cookie,method,body});assert.equal(response.status,status,await response.clone().text());return response.json();
+  };
+  const plc=await call('/api/controllers',{leaf_code:'ROW-RULE'}),group=await call('/api/status-groups',{name:'Preparation'});
+  const delivered=await call(`/api/status-groups/${group.id}/columns`,{name:'Delivered',field_type:'status'});
+  const checked=await call(`/api/status-groups/${group.id}/columns`,{name:'Checked & OK',field_type:'status'});
+  await call(`/api/status-conditions/group/${group.id}`,{mode:'custom',rules:{column_dependencies:{'Checked & OK':['Delivered']}}},'PUT',200);
+  const a=await call('/api/status',{controller:plc.code,status_group_id:group.id}),b=await call('/api/status',{controller:plc.code,status_group_id:group.id});
+  await call(`/api/status/${a.id}/cells/${delivered.id}`,{value:'Done'},'PATCH',200);
+  const denied=await call(`/api/status/${b.id}/cells/${checked.id}`,{value:'Done'},'PATCH',400);assert.match(denied.error,/Delivered/);
+  await call(`/api/status/${a.id}/cells/${checked.id}`,{value:'Done'},'PATCH',200);
+  const reverse=await call(`/api/status/${a.id}/cells/${delivered.id}`,{value:'Ready to test'},'PATCH',400);assert.match(reverse.error,/cofnij.*Checked/);
+  const logs=await call('/api/history?type=status_config',undefined,'GET',200);
+  assert.ok(logs.some(log=>log.changes.status_conditions_event?.to?.event==='operation_rejected'));
+});

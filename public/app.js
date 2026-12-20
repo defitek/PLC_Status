@@ -1,5 +1,5 @@
 import { createRecordWorkspace } from './modules/record-workspace.js?v=1.0.0';
-import { createStatusConditionsUI } from './modules/status-conditions.js?v=1.0.0';
+import { createStatusConditionsUI, orderStatusColumnEdits } from './modules/status-conditions.js?v=1.1.0';
 import { buildPlannerHoursWeeklyData } from './modules/planner-hours-data.js?v=1.1.0';
 import { parseWorkPeriod, periodHours, periodForLegacy, shiftDefaults, nightRules, calculatePeriodOvertime, clockMinutes } from './modules/planner-time.js?v=1.0.0';
 import { shiftSettingsHtml, nightSettingsHtml, bindTimeSettings, hasUnsavedTimeSettings } from './modules/planner-time-settings.js?v=1.2.0';
@@ -7,7 +7,7 @@ import { cachedProjectRequest } from './modules/project-data-cache.js?v=1.0.0';
 import { matchesStatusStates, fitStatusPivotTable, statusPivotTableHtml } from './modules/status-pivot.js?v=2.6.0';
 import { createStatusStateSetUI } from './modules/status-state-sets.js?v=1.0.0';
 import { createStatusColumnUI } from './modules/status-columns.js?v=1.1.0';
-import { createStatusConfiguratorUI } from './modules/status-configurator.js?v=1.4.0';
+import { createStatusConfiguratorUI } from './modules/status-configurator.js?v=1.5.0';
 import { createStatusDefaultUI } from './modules/status-defaults.js?v=2.2.0';
 import { createStatusBoardUI } from './modules/status-boards.js?v=1.4.2';
 import { parseStatusLayoutText, serializeStatusLayoutText } from './modules/status-layout-text.js?v=1.0.0';
@@ -476,9 +476,9 @@ const recordWorkspace=createRecordWorkspace({toggleHistory:toggleAudit});
 const executionConditionsUI=createStatusConditionsUI({api,state,escapeHtml,toast,onSaved:async context=>{
   invalidateDataCache('config');
   if(context.kind==='point'&&state.dialog?.type==='status'&&state.dialog.record?.id===context.id){
-    const fresh=await api(`/api/status/${context.id}`);Object.assign(state.dialog.record,{updated_at:fresh.updated_at,execution_conditions:fresh.execution_conditions,dependency_refs:fresh.dependency_refs,requirement_ids:fresh.requirement_ids});
+    const fresh=await api(`/api/status/${context.id}`);Object.assign(state.dialog.record,{updated_at:fresh.updated_at,execution_conditions:fresh.execution_conditions,dependency_refs:fresh.dependency_refs,requirement_ids:fresh.requirement_ids,column_requirements:fresh.column_requirements,requirements:fresh.requirements});
     state.dialog.auditLoaded=false;
-    const summary=$('#fields [data-execution-summary]');if(summary)summary.textContent=statusExecutionSummary(fresh);
+    const summary=$('#fields [data-execution-summary]');if(summary)summary.innerHTML=statusExecutionSummary(fresh);
   }
   await loadData(true);
 }});
@@ -4772,7 +4772,7 @@ function showCalendarAnnotationContext(event, record) {
 
 function renderHistory() {
   queueMicrotask(decorateUnifiedWorkspace);
-  const types = [['status', 'Status'], ['task', 'Zadania'], ['point', 'Otwarte punkty'], ['note', 'Przekazanie statusu']];
+  const types = [['status', 'Status'], ['task', 'Zadania'], ['point', 'Otwarte punkty'], ['note', 'Przekazanie statusu'], ['status_config','Konfiguracja i odrzucone operacje Statusu']];
   $('#content').innerHTML = `<section class="history-shell"><div class="history-tools"><strong>Rejestr zmian projektu</strong><div>${types.map(([type, label]) => `<label class="mention"><input type="checkbox" data-history-type value="${type}" checked>${label}</label>`).join('')}</div><label>Grupuj <select id="history-group"><option value="hierarchy">Hierarchia projektu</option><option value="controller">Sterownik</option><option value="none">Bez grupowania</option></select></label><input id="history-search" type="search" placeholder="Szukaj osoby, elementu lub zmienionego pola…"><button type="button" class="secondary" id="history-summary-open">Podsumuj zakres</button></div><div id="history-feed" class="history-feed"></div></section>`;
   $('#history-group').value = state.grouping.history || 'hierarchy';
   $$('[data-history-type]').forEach(input => input.addEventListener('change', drawHistory)); $('#history-search').addEventListener('input', drawHistory); $('#history-group').addEventListener('change', event => { state.grouping.history = event.target.value; drawHistory(); }); drawHistory();
@@ -4790,7 +4790,7 @@ function drawHistory() {
   }
   const ordered = [...groups.entries()].sort((a, b) => { const left = controllerHierarchyOrder(a[1][0]); const right = controllerHierarchyOrder(b[1][0]); return left - right || a[0].localeCompare(b[0], 'pl', { numeric: true }); });
   const hiddenAuditFields = new Set(['updated_at', 'id', 'project_id', 'test_id', 'issue_id', 'linked_test_id', 'created_at', 'milestone']);
-  $('#history-feed').innerHTML = ordered.map(([group, items]) => `${group ? `<div class="history-group-head"><b>${escapeHtml(group)}</b><span>${items.length} zmian</span></div>` : ''}${items.map(item => { const changed = Object.keys(item.changes || {}).filter(key => !hiddenAuditFields.has(key)); return `<article class="history-entry ${item.action} ${item.exists ? 'clickable' : ''}" ${item.exists ? `data-jump="${item.entity_type}" data-id="${item.entity_id}" tabindex="0"` : ''}><span class="history-icon ${item.entity_type}">${({ status: '▦', task: '✓', point: '!', note: '▤' })[item.entity_type]}</span><div><header><b>${escapeHtml(item.label)}</b><span>${escapeHtml(item.user_name || 'System')} · ${displayDateTime(item.changed_at)}</span></header><p>${escapeHtml(auditAction(item.action))}${changed.length ? ` · ${changed.map(fieldLabel).join(', ')}` : ''}</p></div>${item.exists ? '<span class="history-go">→</span>' : '<span class="badge gray">usunięty</span>'}</article>`; }).join('')}`).join('') || '<div class="empty">Brak zmian odpowiadających filtrom.</div>';
+  $('#history-feed').innerHTML = ordered.map(([group, items]) => `${group ? `<div class="history-group-head"><b>${escapeHtml(group)}</b><span>${items.length} zmian</span></div>` : ''}${items.map(item => { const changed = Object.keys(item.changes || {}).filter(key => !hiddenAuditFields.has(key)); return `<article class="history-entry ${item.action} ${item.exists ? 'clickable' : ''}" ${item.exists ? `data-jump="${item.entity_type}" data-id="${item.entity_id}" tabindex="0"` : ''}><span class="history-icon ${item.entity_type}">${({ status: '▦', task: '✓', point: '!', note: '▤',status_config:'⚙' })[item.entity_type]}</span><div><header><b>${escapeHtml(item.label)}</b><span>${escapeHtml(item.user_name || 'System')} · ${displayDateTime(item.changed_at)}</span></header><p>${escapeHtml(auditAction(item.action))}${changed.length ? ` · ${changed.map(fieldLabel).join(', ')}` : ''}</p>${item.entity_type==='status_config'?auditChangesHtml(item.changes):''}</div>${item.exists ? '<span class="history-go">→</span>' : `<span class="badge gray">${item.entity_type==='status_config'?'zapis w logach':'usunięty'}</span>`}</article>`; }).join('')}`).join('') || '<div class="empty">Brak zmian odpowiadających filtrom.</div>';
   bindJumpItems();
 }
 
@@ -7457,7 +7457,7 @@ async function openRecord(type, record = null, prefill = null, duplicateSource =
   const visibleFields = type === 'status' && record
     ? definition.fields.filter(field => !['hierarchy_target', 'status_group_id', 'status_subgroup_id'].includes(field[0]))
     : definition.fields;
-  $('#fields').innerHTML = visibleFields.map(field => fieldHtml(field, source, type)).join('');
+  $('#fields').innerHTML = recordFieldsHtml(visibleFields,source,type);
   bindDynamicFields(type);
   if (!$('#modal').open) $('#modal').showModal();
   setRecordDialogMode(state.dialog.editing);
@@ -7758,10 +7758,25 @@ function statusMatrixEditorField(record, groupId = record?.status_group_id, subg
   return `<section class="field full status-item-matrix-editor" id="status-item-matrix-editor"><header><span><b>Dane punktu statusowego</b><small>${scopeName ? `${escapeHtml(scopeName)} · ` : ''}Kolumny podstawowe opisują element, a każdy podpunkt przechowuje własną wartość.</small></span></header>${columns.length ? `${basic.length ? `<div class="status-basic-fields"><h4>Kolumny podstawowe</h4><div>${basicHtml}</div></div>` : ''}${subpoints.length ? `<div class="status-subpoint-fields"><div class="status-subpoint-heading"><h4>Podpunkty statusowe</h4>${workflowSubpoints.length ? statusSymbolLegend(true) : ''}</div><div>${subpointsHtml}</div></div>` : ''}` : '<div class="empty compact-empty">Ta grupa nie ma jeszcze zdefiniowanych kolumn podstawowych ani podpunktów statusowych.</div>'}</section>`;
 }
 
+function recordFieldsHtml(fields,record,type){
+  const relationTypes=new Set(['multi-links','dependencies','requirements','execution-conditions']);
+  const relations=fields.filter(field=>relationTypes.has(field[2]));
+  const normal=fields.filter(field=>!relationTypes.has(field[2]));
+  const relationshipOrder=['multi-links','dependencies','execution-conditions','requirements'];
+  relations.sort((a,b)=>relationshipOrder.indexOf(a[2])-relationshipOrder.indexOf(b[2]));
+  const area=relations.length?`<section class="field full record-relations"><header><h3>Zależności i zapotrzebowania</h3></header><div class="record-relations-content">${relations.map(field=>fieldHtml(field,record,type)).join('')}</div></section>`:'';
+  return normal.map(field=>fieldHtml(field,record,type)).join('')+area;
+}
 function statusExecutionSummary(record){
   const data=record?.execution_conditions,rules=data?.rules||{};
-  const columns=Object.entries(rules.column_dependencies||{}).map(([field,required])=>`${field} wymaga: ${required.join(', ')}`);
-  return [data?.source||'Warunki domyślne z konfiguracji grupy / podgrupy',`Zależności: ${(rules.dependency_refs||[]).length}`,`Zapotrzebowanie: ${(rules.requirement_ids||[]).length}`,...columns].join(' · ');
+  const dependencies=(rules.dependency_refs||[]).map(ref=>{
+    const item=(state.dependencyOptions?.[ref.entity_type]||[]).find(item=>item.id===ref.entity_id);
+    return escapeHtml(item?entityLabel(ref.entity_type,item):`Element ${ref.entity_id}`);
+  });
+  const names=ids=>(ids||[]).map(id=>escapeHtml((state.config.requirements||[]).find(item=>item.id===id)?.name||`Pozycja ${id}`)).join(', ');
+  const conditions=Object.entries(rules.column_dependencies||{}).map(([field,required])=>`<li><b>${escapeHtml(field)}</b> wymaga: ${escapeHtml(required.join(', '))}</li>`);
+  const requirements=Object.entries(record?.column_requirements||{}).map(([name,ids])=>`<li><b>${escapeHtml(name)}</b>: ${names(ids)}</li>`);
+  return `<small>${escapeHtml(data?.source||'Warunki domyślne z konfiguracji grupy / podgrupy')}</small><dl class="relation-summary"><dt>Wymagane elementy</dt><dd>${dependencies.join(', ')||'Brak'}</dd><dt>Kolejność podpunktów</dt><dd>${conditions.length?`<ul>${conditions.join('')}</ul>`:'Brak reguł'}</dd><dt>Zapotrzebowania całego wpisu</dt><dd>${names(rules.requirement_ids)||'Brak'}</dd><dt>Zapotrzebowania podpunktów</dt><dd>${requirements.length?`<ul>${requirements.join('')}</ul>`:'Brak'}</dd></dl>`;
 }
 
 function fieldHtml([name, label, type = 'text', extra], record, formType = '') {
@@ -7770,7 +7785,7 @@ function fieldHtml([name, label, type = 'text', extra], record, formType = '') {
   if (type === 'multi-links') return multiLinksField(extra);
   if (type === 'mentions') return mentionsField(record);
   if (type === 'requirements') return requirementsField(record, name, label);
-  if(type==='execution-conditions')return `<section class="field full status-execution-summary"><h3>Warunki wykonania</h3><span data-execution-summary>${escapeHtml(statusExecutionSummary(record))}</span>${record?.id?`<button type="button" class="secondary" data-execution-conditions="point" data-execution-id="${record.id}">Dostosuj warunki / wyjątek</button>`:'<small>Zapisz punkt, aby ustawić indywidualny wyjątek.</small>'}</section>`;
+  if(type==='execution-conditions')return `<section class="field full status-execution-summary"><h4>Warunki ukończenia i zapotrzebowania</h4><div data-execution-summary>${statusExecutionSummary(record)}</div>${record?.id?`<button type="button" class="secondary" data-execution-conditions="point" data-execution-id="${record.id}">Edytuj warunki i zapotrzebowania</button>`:'<small>Zapisz punkt, aby ustawić indywidualny wyjątek.</small>'}</section>`;
   if (type === 'dependencies') return dependenciesField(record, typeToEntity(formType));
   if (type === 'status-matrix') return statusMatrixEditorField(record);
   if (type === 'hierarchy-target') {
@@ -8462,7 +8477,7 @@ async function loadTimeline(type, id) {
 
 function auditAction(action) { return ({ create: 'utworzenie', update: 'edycja', delete: 'usunięcie', migrate: 'migracja danych' })[action] || action; }
 function fieldLabel(field) { return ({
-  created: 'Utworzenie elementu', migrated: 'Migracja danych', controller_id: 'Sterownik', controller_group_id: 'Zakres hierarchii',
+  execution_conditions:'Warunki wykonania',column_requirements:'Zapotrzebowania podpunktów',status_conditions_event:'Zależności i zapotrzebowania',created: 'Utworzenie elementu', migrated: 'Migracja danych', controller_id: 'Sterownik', controller_group_id: 'Zakres hierarchii',
   title: 'Tytuł', description: 'Opis', status: 'Status', priority: 'Priorytet', category: 'Kategoria', subcategory: 'Podkategoria',
   station: 'Stacja / obiekt', function_detail: 'Dane identyfikujące', function_group_id: 'Grupa funkcyjna', function_group_element_id: 'Element grupy', function_group_subcategory_id: 'Podkategoria grupy funkcyjnej', status_group_id: 'Grupa tabeli statusowej', status_subgroup_id: 'Podgrupa tabeli statusowej', matrix_values: 'Wartości tabeli statusowej',
   other_object: 'Inny obiekt', owner: 'Odpowiedzialny (opis)', owner_user_id: 'Odpowiedzialny', responsible: 'Odpowiedzialny (opis)', responsible_user_id: 'Odpowiedzialny', responsible_user_ids: 'Osoby odpowiedzialne', direct_assignee_user_ids: 'Odpowiedzialni', mentioned_user_ids: 'Wspomniane osoby',
@@ -8575,7 +8590,38 @@ function auditChangesHtml(changes) { return Object.entries(changes || {}).map(([
 
 function auditChangeHtml(field, change) {
   if (['id', 'project_id', 'test_id', 'issue_id', 'linked_test_id', 'created_at'].includes(field)) return '';
+  if(['execution_conditions','column_requirements'].includes(field)){
+    const flatten=data=>{
+      if(field==='column_requirements')return Object.fromEntries(Object.entries(data||{}).map(([name,ids])=>[name,formatAuditValue('requirement_ids',ids)]));
+      const rules=data?.rules||{};
+      return {
+        'Źródło':data?.source||'Brak',
+        'Wymagane elementy':formatAuditValue('dependency_refs',rules.dependency_refs||[]),
+        'Zapotrzebowania całego wpisu':formatAuditValue('requirement_ids',rules.requirement_ids||[]),
+        ...Object.fromEntries(Object.entries(rules.column_dependencies||{}).map(([name,refs])=>[`${name} wymaga`,refs.join(', ')])),
+        ...Object.fromEntries(Object.entries(rules.column_requirement_ids||{}).map(([name,ids])=>[`Domyślne zapotrzebowania · ${name}`,formatAuditValue('requirement_ids',ids)]))
+      };
+    };
+    const before=flatten(change.from),after=flatten(change.to);
+    const names=[...new Set([...Object.keys(before),...Object.keys(after)])].filter(name=>before[name]!==after[name]);
+    return names.length?`<div class="audit-change complex"><span>${escapeHtml(fieldLabel(field))}</span><ul>${names.map(name=>`<li><b>${escapeHtml(name)}</b>: ${escapeHtml(before[name]||'—')} → ${escapeHtml(after[name]||'—')}</li>`).join('')}</ul></div>`:'';
+  }
   if (['checklist', 'scope_checklist'].includes(field)) return checklistAuditHtml(field, change);
+  if(field==='status_conditions_event'){
+    const event=change.to||{},rules=event.to||{};
+    const requirements=ids=>formatAuditValue('requirement_ids',ids);
+    const lines=event.event==='operation_rejected'?[event.reason]:[
+      `Zakres: ${event.scope_label||({group:'Grupa',subgroup:'Podgrupa',point:'Wpis'})[event.kind]||'Status'} (#${event.id})`,
+      event.to?'Własne warunki':'Przywrócono dziedziczenie',
+      `Wymagane elementy: ${formatAuditValue('dependency_refs',rules.dependency_refs||[])}`,
+      `Zapotrzebowania całego wpisu: ${requirements(rules.requirement_ids||[])}`,
+      ...Object.entries(rules.column_dependencies||{}).map(([name,refs])=>`${name} wymaga: ${refs.join(', ')}`),
+      ...Object.entries(rules.column_requirement_ids||{}).map(([name,ids])=>`Domyślne zapotrzebowania · ${name}: ${requirements(ids)}`),
+      ...Object.entries(event.column_requirements||{}).map(([name,ids])=>`Zapotrzebowania wpisu · ${name}: ${requirements(ids)}`),
+      ...(event.inconsistencies?.length?[`Niespójności do sprawdzenia: ${event.inconsistencies.length}`]:[])
+    ];
+    return `<details class="audit-change complex"><summary>${event.event==='operation_rejected'?'Odrzucono operację':'Zapisano konfigurację'}</summary><ul>${lines.filter(Boolean).map(line=>`<li>${escapeHtml(line)}</li>`).join('')}</ul></details>`;
+  }
   if (field === 'matrix_values') return matrixValuesAuditHtml(change);
   if (['meeting_assignment', 'recurrence_skipped'].includes(field)) return semanticAuditHtml(field, change);
   if (field === 'sections') return statusTransferSectionsAuditHtml(change);
@@ -8652,7 +8698,8 @@ async function saveRecord(event) {
         }
       }
       if (type === 'status' && saved?.id) {
-        const columns = statusEditorColumns(saved.status_group_id, saved.status_subgroup_id);
+        const complete=value=>(state.config.status_workflow_states||[]).some(status=>status.value===value&&Number(status.counts_as_done));
+        const columns = orderStatusColumnEdits(statusEditorColumns(saved.status_group_id, saved.status_subgroup_id),saved.execution_conditions?.rules,desiredMatrixValues,complete);
         for (const column of columns) {
           const desired = desiredMatrixValues[String(column.id)];
           const current = saved.matrix_values?.[column.id] ?? (column.field_type === 'status' ? saved.status : '');
