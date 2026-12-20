@@ -6,7 +6,7 @@ import { shiftSettingsHtml, nightSettingsHtml, bindTimeSettings, hasUnsavedTimeS
 import { cachedProjectRequest } from './modules/project-data-cache.js?v=1.0.0';
 import { matchesStatusStates, fitStatusPivotTable, statusPivotTableHtml } from './modules/status-pivot.js?v=2.6.0';
 import { createStatusStateSetUI } from './modules/status-state-sets.js?v=1.0.0';
-import { createStatusColumnUI } from './modules/status-columns.js?v=1.2.0';
+import { createStatusColumnUI } from './modules/status-columns.js?v=1.3.0';
 import { createStatusConfiguratorUI } from './modules/status-configurator.js?v=1.6.0';
 import { createStatusDefaultUI } from './modules/status-defaults.js?v=2.2.0';
 import { createStatusBoardUI } from './modules/status-boards.js?v=1.4.2';

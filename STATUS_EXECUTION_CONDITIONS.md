@@ -1,9 +1,11 @@
 # Zależności i zapotrzebowania Statusu
 
 W konfiguratorze tabeli każdy podpunkt statusowy ma pole „Wymaga” pomiędzy
-zestawem stanów a opisem dla pracownika. Multiwybór zawiera tylko pozostałe
-podpunkty statusowe tego samego układu grupy lub podgrupy. Nie zawiera zadań,
-otwartych punktów ani pozycji słownika zapotrzebowania. Nie ma osobnego przycisku
+zestawem stanów a opisem dla pracownika. Wspólny multiwybór ma dwie części:
+„Wymagane podpunkty” (pozostałe podpunkty tego samego układu grupy lub podgrupy)
+oraz „Domyślne zapotrzebowania” ze słownika projektu. Nie zawiera zadań ani
+otwartych punktów. W zamkniętym polu wyświetlane są wybrane nazwy, a nazwy
+zapotrzebowań mają czytelne oznaczenie. Nie ma osobnego przycisku
 „Zależności i zapotrzebowania” ani takiej pozycji w opcjach grupy.
 
 Wybór jest szkicem zapisywanym razem z kolumnami przez „Zapisz zmiany”.
@@ -15,7 +17,8 @@ Po zmianie nazw podpunktów reguły nadal odnoszą się do właściwych kolumn.
 Model zachowuje zgodność z wcześniej zapisanymi powiązaniami i zapotrzebowaniami.
 Poniższy opis danych historycznych i importu pozostaje istotny dla istniejących
 projektów oraz indywidualnej edycji wpisu; konfigurator nie udostępnia już
-osobnego edytora tych wartości domyślnych.
+osobnego okna do tych ustawień. Domyślne zapotrzebowania podpunktu wybiera się
+bezpośrednio w polu „Wymaga” i zapisuje wspólnym przyciskiem „Zapisz zmiany”.
 
 Warunki zawierają:
 - wspólne zależności do rekordów Statusu, Zadań i Otwartych punktów;

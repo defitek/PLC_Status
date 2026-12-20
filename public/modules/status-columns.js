@@ -3,7 +3,7 @@ export function createStatusColumnUI({ state, $, escapeHtml: esc, api, toast, lo
   let saving = false;
   const project = () => state.me.current_project?.id;
   const keyFor = (groupId, subgroupId) => `${project()}:${groupId}:${subgroupId || 0}`;
-  const values = column => ({ id: column.id, name: column.name, description: column.description || '', column_role: column.column_role, field_type: column.field_type, include_in_progress: Number(column.include_in_progress), state_set_id: column.state_set_id || null, predecessor_ids:[...(column.predecessor_ids||[])].sort((a,b)=>a-b) });
+  const values = column => ({ id: column.id, name: column.name, description: column.description || '', column_role: column.column_role, field_type: column.field_type, include_in_progress: Number(column.include_in_progress), state_set_id: column.state_set_id || null, predecessor_ids:[...(column.predecessor_ids||[])].sort((a,b)=>a-b),default_requirement_ids:[...(column.default_requirement_ids||[])].sort((a,b)=>a-b) });
   const signature = columns => JSON.stringify(columns.map(values));
   const hasDirty = () => [...drafts].some(([key, draft]) => key.startsWith(`${project()}:`) && draft.dirty);
   function forget(groupId, subgroupId) {
@@ -22,10 +22,24 @@ export function createStatusColumnUI({ state, $, escapeHtml: esc, api, toast, lo
     entry.dirty = signature(entry.rows) !== signature(entry.baseline);
     onDirty();
   }
+  function selectionText(item,rows){
+    const predecessors=item.predecessor_ids.map(id=>rows.find(column=>column.id===id)?.name||`Podpunkt ${id}`);
+    const requirements=item.default_requirement_ids.map(id=>(state.config.requirements||[]).find(requirement=>requirement.id===id)?.name||`Zapotrzebowanie ${id}`);
+    return [...predecessors,...(requirements.length?[`Zapotrzebowania: ${requirements.join(', ')}`]:[])].join(' · ')||'Brak wymagań';
+  }
+  function pickerContent(item,rows,editable){
+    return `<h5>Wymagane podpunkty</h5>${rows.filter(other=>other.id!==item.id&&other.field_type==='status').map(other=>`<label><input type="checkbox" data-sc-predecessor="${other.id}" ${item.predecessor_ids.includes(other.id)?'checked':''} ${editable?'':'disabled'}><span>${esc(other.name)}</span></label>`).join('')||'<small>Brak innych podpunktów statusowych.</small>'}
+      <h5>Domyślne zapotrzebowania</h5><small>Przypisywane tylko do nowych wpisów.</small>${(state.config.requirements||[]).map(requirement=>`<label title="${esc(requirement.description||'')}"><input type="checkbox" data-sc-default-requirement="${requirement.id}" ${item.default_requirement_ids.includes(requirement.id)?'checked':''} ${editable?'':'disabled'}><span>${esc(requirement.name)}</span></label>`).join('')||'<small>Lista zapotrzebowań jest pusta. Dodaj pozycje w konfiguratorze Zapotrzebowanie.</small>'}`;
+  }
+  function updateSummary(menu,item,rows){
+    const text=selectionText(item,rows),summary=menu.querySelector('summary');
+    summary.textContent=text;summary.title=text;summary.setAttribute('aria-label',`Wymaga · ${item.name}: ${text}`);
+  }
   function prepare(group, subgroup, columns, editable, rulesEditable = editable) {
     const scope=subgroup||group;
     const rules=scope.execution_conditions?.rules?.column_dependencies||{};
-    columns=columns.map(column=>({...column,predecessor_ids:(Object.hasOwn(rules,column.name)?rules[column.name]:[]).map(name=>columns.find(other=>other.name===name&&other.field_type==='status')?.id).filter(Boolean)}));
+    const requirements=scope.execution_conditions?.rules?.column_requirement_ids||{};
+    columns=columns.map(column=>({...column,default_requirement_ids:Object.hasOwn(requirements,column.name)?requirements[column.name]:[],predecessor_ids:(Object.hasOwn(rules,column.name)?rules[column.name]:[]).map(name=>columns.find(other=>other.name===name&&other.field_type==='status')?.id).filter(Boolean)}));
     const key = keyFor(group.id, subgroup?.id);
     let entry = drafts.get(key);
     if (rulesEditable && !entry?.dirty) {
@@ -34,7 +48,8 @@ export function createStatusColumnUI({ state, $, escapeHtml: esc, api, toast, lo
     }
     const row = column => {
       const item = rulesEditable ? entry.rows.find(item => item.id === column.id) || values(column) : values(column);
-      const requirementPicker=`<td class="sc-predecessor-cell"><details class="multi-user-select sc-predecessor-picker" data-sc-predecessors="${column.id}" ${item.field_type!=='status'?'hidden':''}><summary>Wymaga · ${item.predecessor_ids.length}</summary><div>${(rulesEditable?entry.rows:columns).filter(other=>other.id!==item.id&&other.field_type==='status').map(other=>`<label><input type="checkbox" data-sc-predecessor="${other.id}" ${item.predecessor_ids.includes(other.id)?'checked':''} ${rulesEditable?'':'disabled'}><span>${esc(other.name)}</span></label>`).join('')||'<small>Brak innych podpunktów statusowych.</small>'}</div></details></td>`;
+      const rows=rulesEditable?entry.rows:columns,text=selectionText(item,rows);
+      const requirementPicker=`<td class="sc-predecessor-cell"><details class="multi-user-select sc-predecessor-picker" data-sc-predecessors="${column.id}" ${item.field_type!=='status'?'hidden':''}><summary title="${esc(text)}" aria-label="${esc(`Wymaga · ${item.name}: ${text}`)}">${esc(text)}</summary><div>${pickerContent(item,rows,rulesEditable)}</div></details></td>`;
       const field = (name, label) => `data-sc-column-field="${name}" aria-label="${esc(label)} · ${esc(column.name)}"`;
       return `<tr data-status-config-column="${column.id}">
         <td>${editable ? `<input ${field('name', 'Nazwa')} value="${esc(item.name)}" maxlength="160" required>` : `<span class="sc-column-name">${esc(item.name)}</span>`}</td>
@@ -62,11 +77,12 @@ export function createStatusColumnUI({ state, $, escapeHtml: esc, api, toast, lo
     const change = event => {
       event.stopPropagation();
       const field = event.target.dataset.scColumnField;
-      if(event.target.matches('[data-sc-predecessor]')){
+      if(event.target.matches('[data-sc-predecessor],[data-sc-default-requirement]')){
         const row=event.target.closest('[data-status-config-column]');const item=entry.rows.find(column=>column.id===Number(row.dataset.statusConfigColumn));
         const menu=event.target.closest('[data-sc-predecessors]');
-        item.predecessor_ids=[...menu.querySelectorAll('input:checked')].map(input=>Number(input.dataset.scPredecessor));
-        menu.querySelector('summary').textContent=`Wymaga · ${item.predecessor_ids.length}`;
+        item.predecessor_ids=[...menu.querySelectorAll('[data-sc-predecessor]:checked')].map(input=>Number(input.dataset.scPredecessor));
+        item.default_requirement_ids=[...menu.querySelectorAll('[data-sc-default-requirement]:checked')].map(input=>Number(input.dataset.scDefaultRequirement));
+        updateSummary(menu,item,entry.rows);
         entry.error='';feedback.textContent='';feedback.classList.remove('invalid');updateDirty();return;
       }
       if (!field) return;
@@ -77,7 +93,7 @@ export function createStatusColumnUI({ state, $, escapeHtml: esc, api, toast, lo
         form.querySelectorAll('[data-sc-predecessors]').forEach(menu=>{
           const owner=entry.rows.find(column=>column.id===Number(menu.dataset.scPredecessors));
           menu.hidden=owner.field_type!=='status';
-          menu.querySelector('div').innerHTML=entry.rows.filter(other=>other.id!==owner.id&&other.field_type==='status').map(other=>`<label><input type="checkbox" data-sc-predecessor="${other.id}" ${owner.predecessor_ids.includes(other.id)?'checked':''}><span>${esc(other.name)}</span></label>`).join('')||'<small>Brak innych podpunktów statusowych.</small>';
+          menu.querySelector('div').innerHTML=pickerContent(owner,entry.rows,true);updateSummary(menu,owner,entry.rows);
         });
       }
       if (field === 'field_type') {
@@ -97,9 +113,10 @@ export function createStatusColumnUI({ state, $, escapeHtml: esc, api, toast, lo
     form.onsubmit = async event => {
       event.preventDefault(); if (!entry.dirty || saving || !form.reportValidity()) return;
       const changes = entry.rows.filter(row => signature([row]) !== signature([entry.baseline.find(item => item.id === row.id)]));
-      const body = JSON.stringify({ expected_columns: entry.baseline, expected_column_dependencies:entry.conditions?.rules?.column_dependencies||{},
-        columns:changes.filter(row=>{const before=entry.baseline.find(item=>item.id===row.id);return signature([{...row,predecessor_ids:[]}])!==signature([{...before,predecessor_ids:[]}]);}),
-        column_dependencies_by_id:Object.fromEntries(entry.rows.filter(row=>row.field_type==='status').map(row=>[row.id,row.predecessor_ids])) });
+      const body = JSON.stringify({ expected_columns: entry.baseline, expected_column_dependencies:entry.conditions?.rules?.column_dependencies||{},expected_column_requirements:entry.conditions?.rules?.column_requirement_ids||{},
+        columns:changes.filter(row=>{const before=entry.baseline.find(item=>item.id===row.id);return signature([{...row,predecessor_ids:[],default_requirement_ids:[]}])!==signature([{...before,predecessor_ids:[],default_requirement_ids:[]}]);}),
+        column_dependencies_by_id:Object.fromEntries(entry.rows.filter(row=>row.field_type==='status').map(row=>[row.id,row.predecessor_ids])),
+        column_requirements_by_id:Object.fromEntries(entry.rows.filter(row=>row.field_type==='status').map(row=>[row.id,row.default_requirement_ids])) });
       saving = true; entry.error = '';
       form.querySelector('fieldset').disabled = true; form.querySelectorAll('footer button').forEach(button => { button.disabled = true; });
       try {

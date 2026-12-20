@@ -3566,8 +3566,9 @@ test('Komentarze są obok danych, a mobilne zakładki zachowują szkic i pokazuj
   await expect(page.locator('[data-record-comments-count]')).toHaveText('1');await expectViewportContained(page);
 });
 
-test('Konfigurator ma wymagania podpunktów bez wyboru zadań i zapotrzebowań, z zapisem i anulowaniem',async({page},testInfo)=>{
+test('Konfigurator łączy wymagane podpunkty i domyślne zapotrzebowania, pokazuje nazwy i pozwala anulować zmiany',async({page},testInfo)=>{
   const setup=await createPivotExample(page,`Inline-${testInfo.project.name}-${Date.now()}`);
+  const response=await page.request.post('/api/completion-requirements',{data:{name:`Wsparcie dokumentacji ${testInfo.project.name} ${Date.now()}`}});expect(response.ok()).toBeTruthy();const requirement=await response.json();
   await page.reload();await openView(page,'settings');await page.locator('[data-config-panel="status_matrix"]').click();
   await page.locator('[data-status-board-select]').selectOption(String(setup.board.id));await selectStatusConfigScope(page,setup.group.id);
   await expect(page.locator('.sc-configurator [data-execution-conditions]')).toHaveCount(0);
@@ -3575,15 +3576,20 @@ test('Konfigurator ma wymagania podpunktów bez wyboru zadań i zapotrzebowań, 
   const headers=await row.locator('xpath=../../thead/tr/th').allTextContents();
   expect(headers.indexOf('Wymaga')).toBe(headers.indexOf('Zestaw stanów')+1);expect(headers.indexOf('Opis dla pracownika')).toBe(headers.indexOf('Wymaga')+1);
   await picker.locator('summary').click();await expect(picker.locator('[data-sc-predecessor]')).toHaveCount(1);
-  await picker.locator(`[data-sc-predecessor="${setup.delivered.id}"]`).check();await expect(picker).toHaveAttribute('open','');
+  await picker.locator(`[data-sc-predecessor="${setup.delivered.id}"]`).check();await picker.locator(`[data-sc-default-requirement="${requirement.id}"]`).check();await expect(picker).toHaveAttribute('open','');
+  await expect(picker.locator('summary')).toContainText('Delivered');await expect(picker.locator('summary')).toContainText(requirement.name);
+  const sizing=await row.evaluate(row=>({set:row.querySelector('[data-sc-column-field=state_set_id]').getBoundingClientRect().width,progress:row.querySelector('.sc-progress-cell').getBoundingClientRect().width}));expect(sizing.set).toBeLessThanOrEqual(114);expect(sizing.progress).toBeLessThanOrEqual(80);
   await expect(page.locator('[data-sc-column-save]')).toBeEnabled();await page.locator('[data-sc-column-cancel]').click();
-  await expect(page.locator(`[data-sc-predecessors="${setup.checked.id}"] summary`)).toHaveText('Wymaga · 0');
-  const choose=async()=>{const menu=page.locator(`[data-sc-predecessors="${setup.checked.id}"]`);await menu.locator('summary').click();await menu.locator(`[data-sc-predecessor="${setup.delivered.id}"]`).check();};
+  await expect(page.locator(`[data-sc-predecessors="${setup.checked.id}"] summary`)).toHaveText('Brak wymagań');
+  const choose=async()=>{const menu=page.locator(`[data-sc-predecessors="${setup.checked.id}"]`);await menu.locator('summary').click();await menu.locator(`[data-sc-predecessor="${setup.delivered.id}"]`).check();await menu.locator(`[data-sc-default-requirement="${requirement.id}"]`).check();};
   await choose();await page.locator('[data-sc-column-save]').click();await expect(page.locator('[data-sc-column-feedback]')).toContainText('Statusy pozostały bez zmian');
-  const actual=await page.evaluate(id=>fetch(`/api/status-conditions/group/${id}`).then(r=>r.json()),setup.group.id);expect(actual.rules.column_dependencies.Checked).toEqual(['Delivered']);
+  const actual=await page.evaluate(id=>fetch(`/api/status-conditions/group/${id}`).then(r=>r.json()),setup.group.id);expect(actual.rules.column_dependencies.Checked).toEqual(['Delivered']);expect(actual.rules.column_requirement_ids.Checked).toEqual([requirement.id]);
+  const savedPicker=page.locator(`[data-sc-predecessors="${setup.checked.id}"]`);await expect(savedPicker.locator('summary')).toContainText('Delivered');await expect(savedPicker.locator('summary')).toContainText(requirement.name);
   const reverse=page.locator(`[data-sc-predecessors="${setup.delivered.id}"]`);await reverse.locator('summary').click();await reverse.locator(`[data-sc-predecessor="${setup.checked.id}"]`).check();
   await page.locator('[data-sc-column-save]').click();await expect(page.locator('[data-sc-column-feedback]')).toContainText('Cykl');
   await expect(page.locator('[data-sc-column-save]')).toBeEnabled();await expectViewportContained(page);
+  const old=await page.request.get(`/api/status/${setup.points[1].id}`);expect((await old.json()).column_requirements).toEqual({});
+  const created=await page.request.post('/api/status',{data:{controller:setup.plcs[0].code,board_id:setup.board.id,status_group_id:setup.group.id,matrix_values:{[setup.basic.id]:'Nowy dokument'}}});expect(created.ok()).toBeTruthy();expect((await created.json()).column_requirements.Checked).toEqual([requirement.id]);
 });
 
 test('formularz statusu zapisuje kilka podpunktów w kolejności reguł także przy cofaniu ukończenia',async({page},testInfo)=>{

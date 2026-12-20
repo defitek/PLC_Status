@@ -267,3 +267,42 @@ test('batch column renaming and prerequisite edits keep names connected to the c
   assert.deepEqual(f.repo.statusConditions('group',f.group.id).rules.column_dependencies,{Checked:['Received']});
  }finally{f.close();}
 });
+
+test('inline editor saves prerequisites and per-subpoint default requirements together without overwriting existing instances',()=>{
+ const f=fixture();try{
+  const first=f.repo.saveCompletionRequirement(null,{name:'Documentation available'});
+  const second=f.repo.saveCompletionRequirement(null,{name:'Reviewer available'});
+  const old=f.point();
+  const save=(required,changes=[])=>{
+   const config=f.repo.config().status_groups.find(group=>group.id===f.group.id);
+   return f.repo.saveStatusColumns(f.group.id,null,{expected_columns:config.own_columns,columns:changes,
+    expected_column_dependencies:config.execution_conditions.rules.column_dependencies,
+    expected_column_requirements:config.execution_conditions.rules.column_requirement_ids||{},
+    column_dependencies_by_id:{[f.checked.id]:[f.delivered.id]},column_requirements_by_id:{[f.checked.id]:required}},f.user);
+  };
+  save([first.id]);
+  const a=f.point();assert.deepEqual(a.column_requirements,{Checked:[first.id]});
+  assert.deepEqual(f.repo.statusRecord(old.id,f.user).column_requirements,{});
+  assert.throws(()=>f.repo.saveStatusCell(a.id,f.checked.id,{value:'Done'},f.user),/Delivered/);
+  save([second.id]);
+  assert.deepEqual(f.repo.statusRecord(a.id,f.user).column_requirements,{Checked:[first.id]});
+  assert.deepEqual(f.point().column_requirements,{Checked:[second.id]});
+  const column=f.repo.config().status_groups.find(group=>group.id===f.group.id).own_columns.find(c=>c.id===f.checked.id);
+  assert.throws(()=>save([999999],[{...column,description:'Must not leak'}]),/projektu/);
+  const config=f.repo.config().status_groups.find(group=>group.id===f.group.id);
+  assert.notEqual(config.own_columns.find(c=>c.id===f.checked.id).description,'Must not leak');
+  assert.deepEqual(config.execution_conditions.rules.column_requirement_ids,{Checked:[second.id]});
+  assert.throws(()=>f.repo.saveStatusColumns(f.group.id,null,{expected_columns:config.own_columns,columns:[],
+   expected_column_requirements:{Checked:[first.id]},column_requirements_by_id:{[f.checked.id]:[first.id]}},f.user),/zmienione/);
+ }finally{f.close();}
+});
+test('default requirements can be edited in inherited layouts without changing the source or requiring a dependency edit',()=>{
+ const f=fixture();try{
+  const req=f.repo.saveCompletionRequirement(null,{name:'PLC available'});
+  const subgroup=f.repo.saveStatusSubgroup(f.group.id,null,{name:'Inherited requirements'});
+  const config=f.repo.config().status_groups.find(group=>group.id===f.group.id).subgroups.find(s=>s.id===subgroup.id);
+  f.repo.saveStatusColumns(f.group.id,subgroup.id,{expected_columns:config.columns,columns:[],expected_column_requirements:{},column_requirements_by_id:{[f.checked.id]:[req.id]}},f.user);
+  assert.deepEqual(f.repo.statusConditions('group',f.group.id).rules.column_requirement_ids,{});
+  assert.deepEqual(f.point({status_subgroup_id:subgroup.id}).column_requirements,{Checked:[req.id]});
+ }finally{f.close();}
+});
