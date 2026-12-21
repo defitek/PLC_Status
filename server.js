@@ -891,11 +891,11 @@ async function handleApi(request, response, url) {
   return repository.withProject(active.session.projectId, () => handleProjectApi(request, response, url, user));
 }
 
-function serveStatic(response, pathname) {
+function serveStatic(response, pathname, statusCode = 200) {
   const requested = pathname === '/' ? '/index.html' : pathname;
   const filePath = resolve(publicDir, `.${requested}`);
   if (!(filePath === publicDir || filePath.startsWith(`${publicDir}${sep}`)) || !existsSync(filePath) || !statSync(filePath).isFile()) return json(response, 404, { error: 'Nie znaleziono pliku' });
-  response.writeHead(200, { ...securityHeaders, 'Content-Type': mimeTypes[extname(filePath)] || 'application/octet-stream', 'Cache-Control': ['.html', '.js', '.css'].includes(extname(filePath)) ? 'no-cache, no-store, must-revalidate' : 'public,max-age=3600', 'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'" });
+  response.writeHead(statusCode, { ...securityHeaders, 'Content-Type': mimeTypes[extname(filePath)] || 'application/octet-stream', 'Cache-Control': ['.html', '.js', '.css'].includes(extname(filePath)) ? 'no-cache, no-store, must-revalidate' : 'public,max-age=3600', 'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'" });
   createReadStream(filePath).pipe(response);
 }
 
@@ -906,7 +906,14 @@ export const server = createServer(async (request, response) => {
     if (url.pathname.startsWith('/api/')) return await handleApi(request, response, url);
     const publicLoginFiles = ['/login.html', '/login.js', '/styles.css'];
     const publicLoginAsset = url.pathname.startsWith('/assets/');
-    if (!await currentUser(request) && !publicLoginAsset && !publicLoginFiles.includes(url.pathname)) return serveStatic(response, '/login.html');
+    const user = await currentUser(request);
+    if (!user && !publicLoginAsset && !publicLoginFiles.includes(url.pathname)) return serveStatic(response, '/login.html');
+    const directId = /^\/id=([a-f0-9]{32})$/.exec(url.pathname)?.[1]
+      || (['/', '/index.html'].includes(url.pathname) && /^[a-f0-9]{32}$/.test(url.searchParams.get('id') || '') ? url.searchParams.get('id') : null);
+    if (user && directId) {
+      try { repository.recordLinkTarget(directId, user); }
+      catch (error) { if (error.statusCode === 404) return serveStatic(response, '/record-unavailable.html', 404); throw error; }
+    }
     return serveStatic(response, /^\/id=[a-f0-9]{32}$/.test(url.pathname) ? '/' : url.pathname);
   } catch (error) {
     const statusCode = Number(error.statusCode) || (String(error.message).includes('UNIQUE constraint') ? 409 : 500);

@@ -10,11 +10,12 @@ function fixture(t){
  const directory=mkdtempSync(join(tmpdir(),'plc-record-links-'));
  process.env.APP_USER='link-admin';process.env.APP_PASSWORD='link-password';process.env.SEED_DEMO_DATA='false';
  const path=join(directory,'db.sqlite');const repo=openDatabase(path);
- t.after(()=>{repo.close();rmSync(directory,{recursive:true,force:true});});
+ const fixture={repo};
+ t.after(()=>{fixture.repo?.close();rmSync(directory,{recursive:true,force:true});});
  const user=repo.me(repo.authenticate('link-admin').id);
  const plc=repo.saveController(null,{leaf_code:'LINKS'});
  const group=repo.saveStatusGroup(null,{name:'Documents'});
- return {repo,user,plc,group,path};
+ return Object.assign(fixture,{user,plc,group,path});
 }
 
 test('all six record types have stable distinct links, copies new links, and deleted links never follow reused integer ids',t=>{
@@ -107,4 +108,83 @@ test('migration backfills existing records once and remains safe to retry after 
   assert.equal(repo.recordLink('task',task.id,user).public_id,link.public_id);
   assert.equal(sql.prepare("SELECT count(*) n FROM record_links WHERE entity_type='task'").get().n,1);
  }finally{sql.close();}
+});
+
+test('startup migration preserves orphaned legacy records without issuing links or violating project foreign keys',async t=>{
+ const fixtureData=fixture(t),{repo,user,plc,group,path}=fixtureData;
+ const task=repo.saveTask(null,{controller:plc.code,title:'Valid task'},user);
+ const records={
+  status:repo.saveStatus(null,{controller:plc.code,status_group_id:group.id,function_detail:'Valid document'},user),
+  task,
+  point:repo.savePoint(null,{controller:plc.code,title:'Valid open point'},user),
+  goal:repo.saveGoal(null,{controller:plc.code,title:'Valid milestone'},user),
+  note:repo.saveNote(null,{title:'Valid handover',note_date:'2026-12-08',shift:'Dzień',content:'Fictitious content'},user),
+  meeting:repo.saveProjectMeeting(null,{title:'Valid briefing',items:[]},user)
+ };
+ const tables={status:'status_items',task:'tasks',point:'open_points',goal:'goals',note:'daily_notes',meeting:'project_meetings'};
+ const sql=new DatabaseSync(path),orphans=new Map();
+ try{
+  // Simulate records left by an older database with FK enforcement disabled.
+  sql.exec('PRAGMA foreign_keys=OFF');
+  for(const type of Object.keys(tables))sql.exec(`DROP TRIGGER record_link_${type}_insert;DROP TRIGGER record_link_${type}_delete;`);
+  sql.exec("DROP TABLE record_links;DELETE FROM schema_migrations WHERE id='081-record-links'");
+  const guards=sql.prepare("SELECT name,sql FROM sqlite_master WHERE type='trigger' AND tbl_name IN ('status_items','tasks','open_points','goals','daily_notes','project_meetings')").all();
+  for(const guard of guards)sql.exec(`DROP TRIGGER ${guard.name}`);
+  for(const[type,table]of Object.entries(tables)){
+   const source=sql.prepare(`SELECT * FROM ${table} WHERE id=?`).get(records[type].id);
+   for(const name of ['test_id','issue_id'])if(source[name])source[name]+='-orphan';
+   const columns=Object.keys(source).filter(name=>name!=='id');
+   const id=Number(sql.prepare(`INSERT INTO ${table}(${columns.join(',')}) VALUES(${columns.map(()=>'?').join(',')})`).run(...columns.map(name=>name==='project_id'?987654:source[name])).lastInsertRowid);
+   orphans.set(type,{...source,id,project_id:987654});
+  }
+  for(const guard of guards)sql.exec(guard.sql);
+ }finally{sql.close();}
+ repo.close();fixtureData.repo=null;
+ const warnings=[];t.mock.method(console,'warn',(...args)=>warnings.push(args.join(' ')));
+ fixtureData.repo=openDatabase(path);
+ const reopened=fixtureData.repo,read=new DatabaseSync(path);
+ try{
+  read.exec('PRAGMA foreign_keys=ON');
+  for(const[type,table]of Object.entries(tables)){
+   const link=reopened.recordLink(type,records[type].id,user);
+   assert.equal(reopened.resolveRecordLink(link.public_id,user).record.id,records[type].id);
+   assert.deepEqual({...read.prepare(`SELECT * FROM ${table} WHERE id=?`).get(orphans.get(type).id)},orphans.get(type));
+   assert.equal(read.prepare('SELECT count(*) n FROM record_links WHERE entity_type=? AND entity_id=?').get(type,orphans.get(type).id).n,0);
+  }
+  assert.equal(read.prepare('SELECT count(*) n FROM record_links WHERE project_id=987654').get().n,0);
+  assert.equal(read.prepare('PRAGMA foreign_key_check(record_links)').all().length,0);
+  assert.equal(read.prepare("SELECT count(*) n FROM schema_migrations WHERE id='081-record-links'").get().n,1);
+  assert.equal(warnings.length,1);
+  assert.match(warnings[0],/record-links/);
+  assert.doesNotMatch(warnings[0],/Fictitious|Valid document|Valid task/);
+  // Trigger guards remain strict for any future write to an invalid project.
+  read.exec('PRAGMA foreign_keys=ON');
+  assert.throws(()=>read.prepare("INSERT INTO project_meetings(project_id,title,meeting_date) VALUES(987654,'Invalid new briefing','2026-12-08')").run(),/FOREIGN KEY/);
+ }finally{read.close();}
+});
+
+test('link authorization reloads current database permissions instead of trusting cached or supplied roles',t=>{
+ const {repo,user,plc}=fixture(t),projectId=user.current_project.id;
+ const worker=repo.saveUser(null,{username:'revoked-link-user',display_name:'Revoked link user',password:'worker-password',project_role:'moderator'});
+ const manager=repo.me(worker.id,projectId);
+ const task=repo.saveTask(null,{controller:plc.code,title:'Restricted record'},user);
+ const link=repo.recordLink('task',task.id,user);
+ const meeting=repo.saveProjectMeeting(null,{title:'Manager-only draft',items:[]},user);
+ const meetingLink=repo.recordLink('meeting',meeting.id,user);
+ assert.equal(repo.resolveRecordLink(meetingLink.public_id,manager).record.id,meeting.id);
+ repo.saveUser(worker.id,{project_role:'user'});
+ assert.throws(()=>repo.resolveRecordLink(meetingLink.public_id,manager),error=>error.statusCode===404);
+ assert.throws(()=>repo.recordLink('meeting',meeting.id,{...manager,role:'system_admin'}),error=>error.statusCode===404);
+ assert.equal(repo.resolveRecordLink(link.public_id,manager).record.id,task.id,'ordinary members can still read work records');
+ repo.saveUser(worker.id,{project_active:0});
+ for(const actor of [manager,{...manager,role:'system_admin',projects:user.projects}]){
+  assert.throws(()=>repo.recordLink('task',task.id,actor),error=>error.statusCode===404);
+  assert.throws(()=>repo.resolveRecordLink(link.public_id,actor),error=>error.statusCode===404);
+ }
+ repo.saveUser(worker.id,{project_active:1,active:0});
+ assert.throws(()=>repo.resolveRecordLink(link.public_id,manager),error=>error.statusCode===404);
+ assert.throws(()=>repo.resolveRecordLink(link.public_id,null),error=>error.statusCode===404);
+ assert.throws(()=>repo.recordLink('task',task.id,null),error=>error.statusCode===404);
+ repo.saveProject(projectId,{...user.current_project,active:0});
+ assert.throws(()=>repo.resolveRecordLink(link.public_id,user),error=>error.statusCode===404);
 });

@@ -80,7 +80,7 @@ Przed zmianą infrastruktury wykonaj snapshot Railway Volume. Backup projektu z 
 
 ## Odnośniki do elementów projektu
 
-Punkty statusu, zadania, otwarte punkty, kamienie milowe, odprawy i przekazania statusu mają trwałe identyfikatory. Ikona łańcucha w oknie elementu kopiuje pełny adres `/id=<identyfikator>`. Link otwiera rekord i właściwy projekt, także po logowaniu. Obowiązują dotychczasowe uprawnienia; pracownicy widzą wyłącznie opublikowaną wersję odprawy.
+Punkty statusu, zadania, otwarte punkty, kamienie milowe, odprawy i przekazania statusu mają trwałe identyfikatory. Ikona łańcucha w oknie elementu kopiuje pełny adres `/id=<identyfikator>`. Link otwiera rekord i właściwy projekt, także po logowaniu. Odnośnik nie jest publicznym udostępnieniem: strona oraz API wymagają aktywnej sesji i aktualnego dostępu do projektu. Cofnięcie dostępu, dezaktywacja konta lub projektu i zmiana roli są sprawdzane ponownie przy każdym otwarciu; pracownicy widzą wyłącznie opublikowaną wersję odprawy. Niedostępny element daje ogólną odpowiedź 404 bez ujawniania jego danych.
 
 Edycja zachowuje identyfikator. Kopie i importowane nowe wpisy otrzymują nowe identyfikatory. Nowe backupy zachowują odnośniki przy odtwarzaniu projektu; backupy sprzed wprowadzenia tej funkcji nie zawierają identyfikatorów i otrzymują nowe. Usunięty element nie przekierowuje do innego rekordu.
 

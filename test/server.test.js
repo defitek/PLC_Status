@@ -10,13 +10,16 @@ const delay = milliseconds => new Promise(resolve => setTimeout(resolve, millise
 
 async function startApplication(t) {
   const directory = mkdtempSync(join(tmpdir(), 'plc-hub-server-'));
-  const port = 32000 + Math.floor(Math.random() * 20000);
-  const baseUrl = `http://127.0.0.1:${port}`;
-  const child = spawn(process.execPath, ['server.js'], {
+  let baseUrl;
+  // Let the OS reserve a free port, then report it over IPC. Random fixed ports
+  // can collide with another test or an outgoing connection under a full run.
+  const runner = "const {server,startServer}=await import('./server.js');server.once('listening',()=>process.send({port:server.address().port}));await startServer();";
+  const child = spawn(process.execPath, ['--input-type=module', '-e', runner], {
     cwd: new URL('..', import.meta.url),
-    env: { ...process.env, PORT: String(port), DB_PATH: join(directory, 'test.db'), APP_USER: 'security-admin', APP_PASSWORD: 'security-test-password', MFA_ENCRYPTION_KEY: '11'.repeat(32), SEED_DEMO_DATA: 'false', NODE_ENV: 'test' },
-    stdio: ['ignore', 'pipe', 'pipe']
+    env: { ...process.env, PORT: '0', DB_PATH: join(directory, 'test.db'), APP_USER: 'security-admin', APP_PASSWORD: 'security-test-password', MFA_ENCRYPTION_KEY: '11'.repeat(32), SEED_DEMO_DATA: 'false', NODE_ENV: 'test' },
+    stdio: ['ignore', 'pipe', 'pipe', 'ipc']
   });
+  child.on('message', message => { if (Number.isInteger(message?.port)) baseUrl = `http://127.0.0.1:${message.port}`; });
   let output = '';
   child.stdout.on('data', chunk => { output += chunk; });
   child.stderr.on('data', chunk => { output += chunk; });
@@ -29,8 +32,8 @@ async function startApplication(t) {
   for (let attempt = 0; attempt < 100; attempt += 1) {
     if (child.exitCode !== null) throw new Error(`Serwer zakończył pracę podczas startu:\n${output}`);
     try {
-      const response = await fetch(`${baseUrl}/api/health`);
-      if (response.ok) return { baseUrl, child };
+      const response = baseUrl && await fetch(`${baseUrl}/api/health`);
+      if (response?.ok) return { baseUrl, child };
     } catch {}
     await delay(25);
   }
@@ -466,9 +469,62 @@ test('direct record links require login and authorized project access, including
  const otherTask=await create('/api/tasks',{controller:otherController.code,title:'Private linked task'});
  const otherLink=await (await request(baseUrl,`/api/record-links/task/${otherTask.id}`,{cookie:admin.cookie})).json();
  const denied=await request(baseUrl,`/api/record-links/${otherLink.public_id}`,{cookie:worker.cookie});assert.equal(denied.status,404);assert.ok(!(await denied.text()).includes('Private linked task'));
+ for(const path of [otherLink.path,`/?id=${otherLink.public_id}`]){const html=await request(baseUrl,path,{cookie:worker.cookie});assert.equal(html.status,404);const text=await html.text();assert.match(text,/id="record-unavailable"/);assert.doesNotMatch(text,/Private linked task|id="content"/);}
  const unknown=await request(baseUrl,`/api/record-links/${'0'.repeat(32)}`,{cookie:worker.cookie});assert.equal(unknown.status,404);
  const remove=await request(baseUrl,`/api/tasks/${task.id}`,{cookie:admin.cookie,method:'DELETE'});assert.equal(remove.status,404); // selected project cannot delete another project's record
  await selectProject(baseUrl,admin.cookie,projectId);
  assert.equal((await request(baseUrl,`/api/tasks/${task.id}`,{cookie:admin.cookie,method:'DELETE'})).status,204);
  assert.equal((await request(baseUrl,`/api/record-links/${link.public_id}`,{cookie:worker.cookie})).status,404);
+});
+
+test('all record link routes deny missing sessions, stale permissions and foreign records, including the HTML entry point',async t=>{
+ const {baseUrl}=await startApplication(t),admin=await login(baseUrl,'security-admin','security-test-password');
+ const projectId=admin.data.projects[0].id;await selectProject(baseUrl,admin.cookie,projectId);
+ const write=async(path,body,method='POST')=>{
+  const response=await request(baseUrl,path,{cookie:admin.cookie,method,body});assert.ok(response.ok,await response.clone().text());return response.json();
+ };
+ const workerRow=await write('/api/users',{username:'secure-link-worker',display_name:'Secure link worker',password:'worker-password',project_role:'moderator'});
+ const plc=await write('/api/controllers',{leaf_code:'SECURELINK'}),group=await write('/api/status-groups',{name:'Secure link group'});
+ const secretTask=await write('/api/tasks',{controller:plc.code,title:'Secret work record'});
+ const records={
+  task:secretTask,
+  status:await write('/api/status',{controller:plc.code,status_group_id:group.id,function_detail:'Secret status record'}),
+  point:await write('/api/open-points',{controller:plc.code,title:'Secret open point'}),
+  goal:await write('/api/goals',{controller:plc.code,title:'Secret milestone'}),
+  note:await write('/api/daily-notes',{title:'Secret handover',note_date:'2026-12-08',shift:'Dzień',content:'Secret handover content'}),
+  meeting:await write('/api/project-meetings',{title:'Secret draft briefing',summary:'Secret draft agenda',items:[{entity_type:'task',entity_id:secretTask.id}]})
+ };
+ const links={};
+ for(const[type,row]of Object.entries(records)){
+  links[type]=await(await request(baseUrl,`/api/record-links/${type}/${row.id}`,{cookie:admin.cookie})).json();
+  for(const cookie of ['', 'plc_session=invalid-session']){
+   for(const path of [`/api/record-links/${links[type].public_id}`,`/api/record-links/${type}/${row.id}`]){
+    const response=await request(baseUrl,path,{cookie});assert.equal(response.status,401);assert.match(response.headers.get('cache-control'),/no-store/);assert.doesNotMatch(await response.text(),/Secret/);
+   }
+   const html=await request(baseUrl,links[type].path,{cookie});assert.match(await html.text(),/id="login"/);
+  }
+ }
+ const worker=await login(baseUrl,'secure-link-worker','worker-password');await selectProject(baseUrl,worker.cookie,projectId);
+ const before=(await request(baseUrl,`/api/record-links/${links.meeting.public_id}`,{cookie:worker.cookie}));assert.equal(before.status,200);
+ await write(`/api/users/${workerRow.id}`,{project_role:'user'},'PATCH');
+ const draft=await request(baseUrl,`/api/record-links/${links.meeting.public_id}`,{cookie:worker.cookie});assert.equal(draft.status,404);assert.doesNotMatch(await draft.text(),/Secret/);
+ const draftPage=await request(baseUrl,links.meeting.path,{cookie:worker.cookie});assert.equal(draftPage.status,404);assert.match(await draftPage.text(),/id="record-unavailable"/);
+ const forbiddenWrite=await request(baseUrl,`/api/project-meetings/${records.meeting.id}`,{cookie:worker.cookie,method:'PATCH',body:{title:'Forbidden edit'}});assert.equal(forbiddenWrite.status,403);
+ await write(`/api/project-meetings/${records.meeting.id}/publish`,{});
+ await write(`/api/project-meetings/${records.meeting.id}`,{...records.meeting,title:'Secret unpublished revision',summary:'Secret unpublished agenda'},'PATCH');
+ const published=await request(baseUrl,`/api/record-links/${links.meeting.public_id}`,{cookie:worker.cookie});assert.equal(published.status,200);assert.doesNotMatch(await published.text(),/Secret unpublished/);
+ await write(`/api/users/${workerRow.id}`,{project_active:0},'PATCH');
+ for(const[type,row]of Object.entries(records)){
+  const denied=await request(baseUrl,`/api/record-links/${links[type].public_id}`,{cookie:worker.cookie});assert.equal(denied.status,404);assert.doesNotMatch(await denied.text(),/Secret/);
+  const copy=await request(baseUrl,`/api/record-links/${type}/${row.id}`,{cookie:worker.cookie});assert.equal(copy.status,409);assert.doesNotMatch(await copy.text(),/Secret/);
+  for(const path of [links[type].path,`/?id=${links[type].public_id}`,`/index.html?id=${links[type].public_id}`]){
+   const html=await request(baseUrl,path,{cookie:worker.cookie});assert.equal(html.status,404);assert.match(html.headers.get('cache-control'),/no-store/);
+   const text=await html.text();assert.match(text,/id="record-unavailable"/);assert.doesNotMatch(text,/id="content"|Secret/);
+  }
+ }
+ await write(`/api/users/${workerRow.id}`,{project_active:1},'PATCH');
+ assert.equal((await request(baseUrl,`/api/record-links/${links.task.public_id}`,{cookie:worker.cookie})).status,200);
+ await write(`/api/users/${workerRow.id}`,{active:0},'PATCH');
+ assert.equal((await request(baseUrl,`/api/record-links/${links.task.public_id}`,{cookie:worker.cookie})).status,401);
+ const disabled=await request(baseUrl,links.task.path,{cookie:worker.cookie});assert.match(await disabled.text(),/id="login"/);
 });

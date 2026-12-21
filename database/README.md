@@ -7,3 +7,5 @@
 - `constants.js` przechowuje mapowania współdzielone przez repozytorium i migracje.
 
 Nowa migracja powinna trafić do `migrations.js`. Logika odczytu i zapisu wykonywana po uruchomieniu aplikacji pozostaje w repozytorium.
+
+Migracja `081-record-links` nadaje odnośniki wyłącznie rekordom z istniejącym projektem. Starsze osierocone rekordy pozostają bez zmian i bez odnośników; ich liczby per tabela są zgłaszane w logu startowym `[record-links]`. Migracja nie wyłącza kluczy obcych ani nie przypisuje wpisów do domyślnego projektu.

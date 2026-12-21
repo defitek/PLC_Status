@@ -5286,23 +5286,28 @@ function createRepository(db, defaultProjectId) {
     withProject(projectId, callback) { return projectStorage.run(asId(projectId), callback); },
     recordLink(type, id, user) {
       const table=Object.hasOwn(LINKED_RECORD_TABLES,type)?LINKED_RECORD_TABLES[type]:null;
-      if(!table || !user?.current_project || Number(user.current_project.id)!==activeProjectId()) throw appError('Element jest niedostępny',404);
+      const projectUser=user?.id?this.me(user.id,activeProjectId()):null;
+      if(!table || !projectUser?.current_project) throw appError('Element został usunięty lub nie masz dostępu do jego projektu',404);
       const link=one(`SELECT l.* FROM record_links l JOIN ${table} r ON r.id=l.entity_id AND r.project_id=l.project_id
         WHERE l.project_id=? AND l.entity_type=? AND l.entity_id=?`,activeProjectId(),type,asId(id));
       if(!link) throw appError('Element został usunięty lub jest niedostępny',404);
-      if(type==='meeting' && !['system_admin','project_admin','moderator'].includes(user.role)
+      if(type==='meeting' && !['system_admin','project_admin','moderator'].includes(projectUser.role)
         && !one('SELECT 1 FROM project_meetings WHERE id=? AND project_id=? AND published_at IS NOT NULL',asId(id),activeProjectId())) throw appError('Odprawa nie została udostępniona',404);
       return {...link,path:`/id=${link.public_id}`};
     },
-    resolveRecordLink(publicId, user) {
+    recordLinkTarget(publicId, user) {
       const missing=()=>appError('Element został usunięty lub nie masz dostępu do jego projektu',404);
-      if(!/^[a-f0-9]{32}$/.test(String(publicId))) throw missing();
+      if(!user?.id || !/^[a-f0-9]{32}$/.test(String(publicId))) throw missing();
       const link=one('SELECT * FROM record_links WHERE public_id=?',publicId);
-      if(!link || !user.projects.some(project=>Number(project.id)===link.project_id)) throw missing();
-      const projectUser=this.me(user.id,link.project_id);
-      return this.withProject(link.project_id,()=>{
-        const descriptor=this.recordLink(link.entity_type,link.entity_id,projectUser);
-        const id=link.entity_id;
+      if(!link) throw missing();
+      // recordLink reloads account, membership and role; caller-supplied permissions are never authoritative.
+      return this.withProject(link.project_id,()=>this.recordLink(link.entity_type,link.entity_id,user));
+    },
+    resolveRecordLink(publicId, user) {
+      const descriptor=this.recordLinkTarget(publicId,user);
+      const projectUser=this.me(user.id,descriptor.project_id);
+      return this.withProject(descriptor.project_id,()=>{
+        const link=descriptor,id=link.entity_id;
         let record;
         switch(link.entity_type){
           case 'status': record=this.statusRecord(id,projectUser);break;
@@ -5313,7 +5318,7 @@ function createRepository(db, defaultProjectId) {
           case 'meeting': record=['system_admin','project_admin','moderator'].includes(projectUser.role)
             ? projectMeetingRows(projectUser,[id])[0] : meetingSummaryRows(projectUser,id)[0];break;
         }
-        if(!record) throw missing();
+        if(!record) throw appError('Element został usunięty lub nie masz dostępu do jego projektu',404);
         return {...descriptor,record};
       });
     },
