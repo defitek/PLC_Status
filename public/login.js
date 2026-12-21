@@ -34,7 +34,11 @@ form.addEventListener('submit', async event => {
       return;
     }
     if (!response.ok) throw new Error(data.error || 'Nie udało się zalogować');
-    location.href = '/';
+    const pending = new URLSearchParams(location.search).get('return') || `${location.pathname}${location.search}`;
+    // Only application record links can be resumed; never follow an external return URL.
+    const pathToken = /^\/id=([a-f0-9]{32})$/.exec(pending)?.[1];
+    const queryToken = /^\/\?id=([a-f0-9]{32})$/.exec(pending)?.[1];
+    location.href = pathToken || queryToken ? `/id=${pathToken || queryToken}` : '/';
   } catch (failure) { error.textContent = failure.message; if (challengeToken) resetPasswordStep(); }
   finally { submit.disabled = false; }
 });

@@ -103,11 +103,11 @@ export function createStatusConditions({db,projectId,error,columnsFor,setDepende
     const columns=columnsFor(row.status_group_id,row.status_subgroup_id);
     const done=name=>{const field=columns.find(c=>c.name===name&&c.field_type==='status');return field&&complete(values[field.id]??row.status);};
     let message='';
-    if(complete(value)){
-      const required=Object.hasOwn(map,column.name)?map[column.name]:[];
-      const missing=required.filter(name=>!done(name));
-      if(missing.length)message=`Najpierw ukończ podpunkty w tym wierszu: ${missing.join(', ')}`;
-    }else if(complete(previousValues[column.id]??row.status)){
+    const required=Object.hasOwn(map,column.name)?map[column.name]:[];
+    const missing=required.filter(name=>!done(name));
+    if(missing.length && (complete(value) || (previousValues[column.id]==='Blocked' && value!=='Blocked'))){
+      message=`Najpierw ukończ podpunkty w tym wierszu: ${missing.join(', ')}. Do tego czasu podpunkt pozostaje zablokowany.`;
+    }else if(!complete(value) && complete(previousValues[column.id]??row.status)){
       const dependents=Object.entries(map).filter(([,refs])=>refs.includes(column.name)).map(([name])=>name).filter(done);
       if(dependents.length)message=`Najpierw cofnij ukończenie podpunktów w tym wierszu: ${dependents.join(', ')}`;
     }

@@ -1,3 +1,4 @@
+import { LINKED_RECORD_TABLES, fillMissingRecordLinks } from './database/record-links.js';
 import { createStatusConditions } from './database/status-conditions.js';
 import { parseWorkPeriod, periodHours, periodForLegacy, shiftDefaults, nightRules, calculatePeriodOvertime, SHIFT_SETTING_KEYS, NIGHT_SETTING_KEYS, clockMinutes } from './public/modules/planner-time.js';
 import { createStatusStateSets, ensureStatusStateSets } from './database/status-state-sets.js';
@@ -1363,7 +1364,7 @@ function createRepository(db, defaultProjectId) {
       ORDER BY status_group_order,status_subgroup_order,c.sort_order,function_group_order,category_order,function_check_order,subcategory_order,s.id`, activeProjectId(), Number(includeInactive), recordId, recordId), code).map(row => decorateStatus(attachControllerMeta(row), currentUser));
   }
 
-  function taskRows(code, currentUser) {
+  function taskRows(code, currentUser, recordId = null) {
     return filterRowsByHierarchyScope(all(`SELECT t.*,c.code controller,c.sort_order controller_order,
       creator.display_name created_by_name,owner.display_name owner_name,
       fg.name function_group_name,fge.name function_group_element_name,
@@ -1377,11 +1378,11 @@ function createRepository(db, defaultProjectId) {
       LEFT JOIN function_group_elements fge ON fge.id=t.function_group_element_id
       LEFT JOIN task_categories cat ON cat.project_id=t.project_id AND cat.name=t.category
       LEFT JOIN task_subcategories sub ON sub.category_id=cat.id AND sub.name=t.subcategory
-      WHERE t.project_id=?
-      ORDER BY c.sort_order,t.created_at DESC,t.id DESC`, activeProjectId()), code).map(row => decorateTask(attachControllerMeta(row), currentUser));
+      WHERE t.project_id=? AND (? IS NULL OR t.id=?)
+      ORDER BY c.sort_order,t.created_at DESC,t.id DESC`, activeProjectId(), recordId, recordId), code).map(row => decorateTask(attachControllerMeta(row), currentUser));
   }
 
-  function pointRows(code, currentUser) {
+  function pointRows(code, currentUser, recordId = null) {
     return filterRowsByHierarchyScope(all(`SELECT p.*,c.code controller,c.sort_order controller_order,
       creator.display_name created_by_name,owner.display_name owner_name,
       COALESCE(cat.sort_order,9999) category_order,COALESCE(sub.sort_order,9999) subcategory_order
@@ -1391,13 +1392,14 @@ function createRepository(db, defaultProjectId) {
       LEFT JOIN users owner ON owner.id=p.owner_user_id
       LEFT JOIN categories cat ON cat.project_id=p.project_id AND cat.name=p.category
       LEFT JOIN subcategories sub ON sub.category_id=cat.id AND sub.name=p.subcategory
-      WHERE p.project_id=?
-      ORDER BY c.sort_order,p.created_at DESC,p.id DESC`, activeProjectId()), code).map(row => decoratePoint(attachControllerMeta(row), currentUser));
+      WHERE p.project_id=? AND (? IS NULL OR p.id=?)
+      ORDER BY c.sort_order,p.created_at DESC,p.id DESC`, activeProjectId(), recordId, recordId), code).map(row => decoratePoint(attachControllerMeta(row), currentUser));
   }
 
-  function noteRows(code, from, to, currentUser) {
+  function noteRows(code, from, to, currentUser, recordId = null) {
     const params = [activeProjectId()];
     const conditions = ['n.project_id=?'];
+    if(recordId!==null){conditions.push('n.id=?');params.push(recordId);}
     if (from) { conditions.push('n.note_date>=?'); params.push(from); }
     if (to) { conditions.push('n.note_date<=?'); params.push(to); }
     const where = ` WHERE ${conditions.join(' AND ')}`;
@@ -1428,11 +1430,11 @@ function createRepository(db, defaultProjectId) {
     return decorated.filter(matches);
   }
 
-  function goalRows(code, currentUser) {
+  function goalRows(code, currentUser, recordId = null) {
     const completedStatuses = new Set(statusWorkflowRows().filter(item => Number(item.counts_as_done)).map(item => item.value));
     return filterRowsByHierarchyScope(all(`SELECT g.*,c.code controller,c.sort_order controller_order,creator.display_name created_by_name
       FROM goals g LEFT JOIN controllers c ON c.id=g.controller_id LEFT JOIN users creator ON creator.id=g.created_by
-      WHERE g.project_id=? ORDER BY g.due_date IS NULL,g.due_date,g.id DESC`, activeProjectId()), code).map(goal => {
+      WHERE g.project_id=? AND (? IS NULL OR g.id=?) ORDER BY g.due_date IS NULL,g.due_date,g.id DESC`, activeProjectId(), recordId, recordId), code).map(goal => {
       const links = all('SELECT * FROM goal_links WHERE project_id=? AND goal_id=? ORDER BY entity_type,entity_id', activeProjectId(), goal.id).map(link => ({ ...link, is_complete: link.entity_type === 'status' ? completedStatuses.has(linkedItemStatus(link)) : dependencyComplete(link.entity_type, linkedItemStatus(link)) }));
       const completed = links.filter(link => link.is_complete).length;
       return {
@@ -1621,7 +1623,7 @@ function createRepository(db, defaultProjectId) {
     ['project_meeting_item_assignees', 'meeting_item_id IN (SELECT pmi.id FROM project_meeting_items pmi JOIN project_meetings pm ON pm.id=pmi.meeting_id WHERE pm.project_id=?)'],
     ['project_meeting_item_workers', 'meeting_item_id IN (SELECT pmi.id FROM project_meeting_items pmi JOIN project_meetings pm ON pm.id=pmi.meeting_id WHERE pm.project_id=?)'],
     ['external_dependencies', 'project_id=?'], ['external_dependency_updates', 'project_id=?'],
-    ['audit_log', 'project_id=?'], ['export_templates', 'project_id=?'], ['project_sequences', 'project_id=?']
+    ['audit_log', 'project_id=?'], ['export_templates', 'project_id=?'], ['project_sequences', 'project_id=?'], ['record_links', 'project_id=?']
   ];
 
   const projectRestoreOrder = [
@@ -1632,7 +1634,7 @@ function createRepository(db, defaultProjectId) {
     'export_templates', 'project_sequences', 'planner_entries', 'planner_raw_plans', 'planner_raw_users', 'planner_raw_projects', 'planner_raw_entries', 'planner_raw_absences', 'planner_raw_time_adjustments', 'planner_requirements', 'planner_project_requirements', 'planner_holidays', 'planner_absences', 'planner_overlap_reviews', 'planner_time_adjustments', 'planner_day_history', 'planner_information_queue', 'planner_snapshots',
     'announcements', 'announcement_labels', 'announcement_scopes', 'announcement_users', 'announcement_links', 'announcement_label_links', 'announcement_reads', 'announcement_snoozes', 'calendar_annotations', 'calendar_annotation_scopes', 'calendar_item_dates',
     'shift_handovers', 'shift_handover_items', 'automation_rules', 'automation_rule_hits', 'saved_views',
-    'project_meetings', 'project_meeting_items', 'project_meeting_item_assignees', 'project_meeting_item_workers', 'external_dependencies', 'external_dependency_updates'
+    'project_meetings', 'project_meeting_items', 'project_meeting_item_assignees', 'project_meeting_item_workers', 'external_dependencies', 'external_dependency_updates', 'record_links'
   ];
 
   function projectBackup() {
@@ -1687,6 +1689,10 @@ function createRepository(db, defaultProjectId) {
         row.content_token = clean(row.content_token) || randomBytes(12).toString('hex');
         delete row.image_data_base64;
       }
+      if(table==='record_links'){
+        const sourceTable=Object.hasOwn(LINKED_RECORD_TABLES,row.entity_type)?LINKED_RECORD_TABLES[row.entity_type]:null;
+        if(!sourceTable || !one(`SELECT 1 FROM ${sourceTable} WHERE id=? AND project_id=?`,row.entity_id,projectId)) throw appError('Odnośnik w backupie wskazuje nieistniejący element');
+      }
       const allowedColumns = columnNames(db, table);
       const columns = Object.keys(row).filter(column => allowedColumns.has(column));
       if (!columns.length) continue;
@@ -1710,8 +1716,13 @@ function createRepository(db, defaultProjectId) {
       }
       for (const table of projectRestoreOrder) {
         if (table === 'status_boards' && !payload.tables.status_boards?.length) db.prepare("INSERT INTO status_boards(project_id,name) VALUES(?,'Status projektu')").run(projectId);
-        else insertBackupRows(table, payload.tables[table], projectId);
+        else {
+          // Entity insertion triggers created temporary identities. New backups restore the original links.
+          if(table==='record_links' && Array.isArray(payload.tables.record_links)) db.prepare('DELETE FROM record_links WHERE project_id=?').run(projectId);
+          insertBackupRows(table, payload.tables[table], projectId);
+        }
       }
+      fillMissingRecordLinks(db,projectId);
       for (const membership of Array.isArray(payload.memberships) ? payload.memberships : []) {
         if (!one('SELECT 1 FROM users WHERE id=?', membership.user_id)) continue;
         db.prepare(`INSERT INTO project_memberships(project_id,user_id,role,active,planner_enabled,assignable,can_manage_external_dependencies,created_at) VALUES(?,?,?,?,?,?,?,?)
@@ -4722,11 +4733,11 @@ function createRepository(db, defaultProjectId) {
     return result;
   }
 
-  function meetingSummaryRows(currentUser) {
+  function meetingSummaryRows(currentUser, recordId = null) {
     const hierarchy = hierarchyData();
     const meetings = all(`SELECT pm.*,creator.display_name created_by_name,closer.display_name closed_by_name FROM project_meetings pm
       LEFT JOIN users creator ON creator.id=pm.created_by LEFT JOIN users closer ON closer.id=pm.closed_by
-      WHERE pm.project_id=? AND pm.published_at IS NOT NULL`, activeProjectId());
+      WHERE pm.project_id=? AND pm.published_at IS NOT NULL AND (? IS NULL OR pm.id=?)`, activeProjectId(), recordId, recordId);
     const snapshots = new Map(meetings.map(meeting => [meeting.id, parseJson(meeting.published_snapshot_json, {})]));
     const missingSnapshots = meetings.filter(meeting => !Array.isArray(snapshots.get(meeting.id)?.items)).map(meeting => meeting.id);
     const live = new Map(projectMeetingRows(currentUser, missingSnapshots).map(meeting => [meeting.id, meeting]));
@@ -5273,6 +5284,39 @@ function createRepository(db, defaultProjectId) {
   const repository = {
     close() { db.close(); },
     withProject(projectId, callback) { return projectStorage.run(asId(projectId), callback); },
+    recordLink(type, id, user) {
+      const table=Object.hasOwn(LINKED_RECORD_TABLES,type)?LINKED_RECORD_TABLES[type]:null;
+      if(!table || !user?.current_project || Number(user.current_project.id)!==activeProjectId()) throw appError('Element jest niedostępny',404);
+      const link=one(`SELECT l.* FROM record_links l JOIN ${table} r ON r.id=l.entity_id AND r.project_id=l.project_id
+        WHERE l.project_id=? AND l.entity_type=? AND l.entity_id=?`,activeProjectId(),type,asId(id));
+      if(!link) throw appError('Element został usunięty lub jest niedostępny',404);
+      if(type==='meeting' && !['system_admin','project_admin','moderator'].includes(user.role)
+        && !one('SELECT 1 FROM project_meetings WHERE id=? AND project_id=? AND published_at IS NOT NULL',asId(id),activeProjectId())) throw appError('Odprawa nie została udostępniona',404);
+      return {...link,path:`/id=${link.public_id}`};
+    },
+    resolveRecordLink(publicId, user) {
+      const missing=()=>appError('Element został usunięty lub nie masz dostępu do jego projektu',404);
+      if(!/^[a-f0-9]{32}$/.test(String(publicId))) throw missing();
+      const link=one('SELECT * FROM record_links WHERE public_id=?',publicId);
+      if(!link || !user.projects.some(project=>Number(project.id)===link.project_id)) throw missing();
+      const projectUser=this.me(user.id,link.project_id);
+      return this.withProject(link.project_id,()=>{
+        const descriptor=this.recordLink(link.entity_type,link.entity_id,projectUser);
+        const id=link.entity_id;
+        let record;
+        switch(link.entity_type){
+          case 'status': record=this.statusRecord(id,projectUser);break;
+          case 'task': record=taskRows('all',projectUser,id)[0];break;
+          case 'point': record=pointRows('all',projectUser,id)[0];break;
+          case 'note': record=noteRows('all',null,null,projectUser,id)[0];break;
+          case 'goal': record=goalRows('all',projectUser,id)[0];break;
+          case 'meeting': record=['system_admin','project_admin','moderator'].includes(projectUser.role)
+            ? projectMeetingRows(projectUser,[id])[0] : meetingSummaryRows(projectUser,id)[0];break;
+        }
+        if(!record) throw missing();
+        return {...descriptor,record};
+      });
+    },
     activeProjectIds() { return all('SELECT id FROM projects WHERE active=1 ORDER BY sort_order,id').map(row => row.id); },
     authenticate(username) { return one('SELECT * FROM users WHERE username=? COLLATE NOCASE AND active=1', clean(username)); },
     securityAccount(userId) {

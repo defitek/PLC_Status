@@ -437,3 +437,38 @@ test('status API enforces same-row completion and reversal rules and retains rej
   const logs=await call('/api/history?type=status_config',undefined,'GET',200);
   assert.ok(logs.some(log=>log.changes.status_conditions_event?.to?.event==='operation_rejected'));
 });
+
+test('direct record links require login and authorized project access, including before project selection',async t=>{
+ const {baseUrl}=await startApplication(t);
+ const admin=await login(baseUrl,'security-admin','security-test-password');
+ const projectId=admin.data.projects[0].id;
+ await selectProject(baseUrl,admin.cookie,projectId);
+ const create=async(path,body)=>{
+  const response=await request(baseUrl,path,{cookie:admin.cookie,method:'POST',body});
+  assert.ok(response.ok,await response.clone().text());return response.json();
+ };
+ await create('/api/users',{username:'link-reader',display_name:'Link Reader',password:'worker-password',project_role:'user'});
+ const controller=await create('/api/controllers',{leaf_code:'LINK'});
+ const task=await create('/api/tasks',{controller:controller.code,title:'Linked task'});
+ const response=await request(baseUrl,`/api/record-links/task/${task.id}`,{cookie:admin.cookie});
+ assert.equal(response.status,200);const link=await response.json();
+ const guest=await request(baseUrl,`/api/record-links/${link.public_id}`);assert.equal(guest.status,401);
+ const loginPage=await request(baseUrl,link.path);assert.equal(loginPage.status,200);assert.match(await loginPage.text(),/id="login"/);
+ const worker=await login(baseUrl,'link-reader','worker-password');
+ const beforeSelection=await request(baseUrl,`/api/record-links/${link.public_id}`,{cookie:worker.cookie});
+ assert.equal(beforeSelection.status,200);assert.equal((await beforeSelection.json()).record.title,'Linked task');
+ await selectProject(baseUrl,worker.cookie,projectId);
+ const copyLink=await request(baseUrl,`/api/record-links/task/${task.id}`,{cookie:worker.cookie});assert.equal(copyLink.status,200);
+ const signedInPage=await request(baseUrl,link.path,{cookie:worker.cookie});assert.equal(signedInPage.status,200);assert.match(await signedInPage.text(),/id="content"/);
+ const foreign=await create('/api/projects',{code:'LINK2',name:'Foreign project',active:1});
+ await selectProject(baseUrl,admin.cookie,foreign.id);
+ const otherController=await create('/api/controllers',{leaf_code:'FOREIGN'});
+ const otherTask=await create('/api/tasks',{controller:otherController.code,title:'Private linked task'});
+ const otherLink=await (await request(baseUrl,`/api/record-links/task/${otherTask.id}`,{cookie:admin.cookie})).json();
+ const denied=await request(baseUrl,`/api/record-links/${otherLink.public_id}`,{cookie:worker.cookie});assert.equal(denied.status,404);assert.ok(!(await denied.text()).includes('Private linked task'));
+ const unknown=await request(baseUrl,`/api/record-links/${'0'.repeat(32)}`,{cookie:worker.cookie});assert.equal(unknown.status,404);
+ const remove=await request(baseUrl,`/api/tasks/${task.id}`,{cookie:admin.cookie,method:'DELETE'});assert.equal(remove.status,404); // selected project cannot delete another project's record
+ await selectProject(baseUrl,admin.cookie,projectId);
+ assert.equal((await request(baseUrl,`/api/tasks/${task.id}`,{cookie:admin.cookie,method:'DELETE'})).status,204);
+ assert.equal((await request(baseUrl,`/api/record-links/${link.public_id}`,{cookie:worker.cookie})).status,404);
+});

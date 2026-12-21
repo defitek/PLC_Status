@@ -3626,6 +3626,11 @@ test('ikona podpunktu pokazuje wymagania i przypisane zapotrzebowania, a blokada
   await expect(hint.locator('.is-missing')).toContainText('Delivered');await expect(hint).toContainText(created.requirement.name);await expect(hint).toContainText(created.requirement.description);
   await page.keyboard.press('Escape');await expect(hint).toBeHidden();
   const delivered=page.locator(`[data-status-cell][data-id="${created.point.id}"][data-column="${setup.delivered.id}"]`).first();
+  await delivered.hover();await expect(hint).toBeVisible();await expect(hint.locator('section')).toHaveCount(0);await expect(hint).not.toContainText('Brak przypisanych');
+  await page.keyboard.press('Escape');
+  await checked().click();await page.locator('[data-matrix-status-value="In progress"]').click();
+  await expect(page.locator('#toast')).toContainText('podpunkt pozostaje zablokowany');
+  await expect(checked().locator('.status-symbol')).toHaveAttribute('aria-label','Zablokowany');
   await delivered.click();await page.locator('[data-matrix-status-value="Done"]').click();
   await expect(checked().locator('.status-symbol')).toHaveAttribute('aria-label','Nigdy nie sprawdzone');
   await expect(page.locator(`[data-status-cell][data-id="${created.second.id}"][data-column="${setup.checked.id}"]`).first().locator('.status-symbol')).toHaveAttribute('aria-label','Zablokowany');

@@ -56,3 +56,9 @@
   .condition-column-rules.with-requirements>div { grid-template-columns:1fr; }
   .relation-summary { grid-template-columns:1fr; gap:3px; }.relation-summary dd { margin-bottom:5px; }
 }
+
+/* One shared link action for records, handovers and published/draft briefings. */
+.record-link-copy {display:inline-flex;align-items:center;justify-content:center;flex:0 0 30px;width:30px;height:30px;padding:5px;line-height:1;}
+.record-link-copy svg {display:block;width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;}
+.record-link-tools {display:flex;justify-content:flex-end;margin-bottom:6px;}
+.record-link-copy-fallback {position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;}

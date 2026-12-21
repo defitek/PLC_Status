@@ -301,6 +301,9 @@ async function handleProjectApi(request, response, url, user) {
   const scope = url.searchParams.get('controller') || 'all';
   const project = user.current_project;
 
+  const recordLink = path.match(/^\/api\/record-links\/(status|task|point|note|goal|meeting)\/(\d+)$/);
+  if (method === 'GET' && recordLink) return json(response, 200, repository.recordLink(recordLink[1], Number(recordLink[2]), user));
+
   if (method === 'GET' && path === '/api/controllers') return json(response, 200, repository.controllers());
   if (method === 'GET' && path === '/api/controller-groups') return json(response, 200, repository.controllerGroups());
   if (method === 'GET' && path === '/api/users') {
@@ -810,6 +813,8 @@ async function handleApi(request, response, url) {
   let user = repository.me(active.session.userId, active.session.projectId || null);
   if (!user) { await deleteSession(active.token, active.session.userId); return json(response, 401, { error: 'Konto jest nieaktywne' }); }
   if (method === 'GET' && path === '/api/me') return json(response, 200, user);
+  const directRecord = path.match(/^\/api\/record-links\/([a-f0-9]{32})$/);
+  if (method === 'GET' && directRecord) return json(response, 200, repository.resolveRecordLink(directRecord[1], user));
   if (method === 'GET' && path === '/api/projects/available') return json(response, 200, user.projects);
   if (method === 'GET' && path === '/api/account/security') {
     const account = repository.securityAccount(user.id);
@@ -902,7 +907,7 @@ export const server = createServer(async (request, response) => {
     const publicLoginFiles = ['/login.html', '/login.js', '/styles.css'];
     const publicLoginAsset = url.pathname.startsWith('/assets/');
     if (!await currentUser(request) && !publicLoginAsset && !publicLoginFiles.includes(url.pathname)) return serveStatic(response, '/login.html');
-    return serveStatic(response, url.pathname);
+    return serveStatic(response, /^\/id=[a-f0-9]{32}$/.test(url.pathname) ? '/' : url.pathname);
   } catch (error) {
     const statusCode = Number(error.statusCode) || (String(error.message).includes('UNIQUE constraint') ? 409 : 500);
     const requestId = randomBytes(6).toString('hex');

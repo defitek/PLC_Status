@@ -22,9 +22,9 @@ export function createStatusCellHints({state,escapeHtml:esc,columnsFor}){
     });
     const value=item.matrix_values?.[column.id]??item.status;
     return `<header><b>${esc(column.name)}</b><span>${esc(label(value))}</span></header><small>${esc(item.function_detail||item.test_id||'')}</small>${column.description?`<p>${esc(column.description)}</p>`:''}
-      <section><h4>Wymagane podpunkty</h4>${predecessors.length?`<ul>${predecessors.map(source=>`<li class="${source.done?'is-met':'is-missing'}"><b>${source.done?'✓':'○'} ${esc(source.name)}</b><span>${esc(source.exists?label(source.value):'Brak w układzie')}</span></li>`).join('')}</ul>`:'<small>Brak wymaganych podpunktów.</small>'}</section>
+      ${predecessors.length?`<section><h4>Wymagane podpunkty</h4><ul>${predecessors.map(source=>`<li class="${source.done?'is-met':'is-missing'}"><b>${source.done?'✓':'○'} ${esc(source.name)}</b><span>${esc(source.exists?label(source.value):'Brak w układzie')}</span></li>`).join('')}</ul></section>`:''}
       ${predecessors.some(source=>!source.done)?'<p class="status-cell-missing">Najpierw ukończ wszystkie wymagane podpunkty tego wiersza.</p>':''}
-      <section><h4>Przypisane zapotrzebowania</h4>${resources.length?`<ul>${resources.map(resource=>`<li><b>${esc(resource.name)}${resource.wholeRow?' <small>· cały wpis</small>':''}</b>${resource.description?`<span>${esc(resource.description)}</span>`:''}</li>`).join('')}</ul>`:'<small>Brak przypisanych zapotrzebowań.</small>'}</section>`;
+      ${resources.length?`<section><h4>Przypisane zapotrzebowania</h4><ul>${resources.map(resource=>`<li><b>${esc(resource.name)}${resource.wholeRow?' <small>· cały wpis</small>':''}</b>${resource.description?`<span>${esc(resource.description)}</span>`:''}</li>`).join('')}</ul></section>`:''}`;
   }
   function hide(){if(anchor){anchor.removeAttribute('aria-describedby');anchor=null;}if(tip.matches(':popover-open'))tip.hidePopover();tip.hidden=true;}
   function show(button,event){

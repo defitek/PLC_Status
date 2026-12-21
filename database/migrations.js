@@ -1,3 +1,4 @@
+import { migrateRecordLinks } from './record-links.js';
 import { ensureStatusStateSets } from './status-state-sets.js';
 import { seedDemoData } from '../demo-data.js';
 import { ENTITY_TABLES as TABLES } from './constants.js';
@@ -207,6 +208,7 @@ CREATE TRIGGER IF NOT EXISTS cleanup_execution_rules_subgroup AFTER DELETE ON st
     ensureColumn(db,'status_cell_values','dependency_blocked','INTEGER NOT NULL DEFAULT 0 CHECK(dependency_blocked IN (0,1))');
     ensureColumn(db,'status_cell_values','dependency_previous_value',"TEXT NOT NULL DEFAULT ''");
   });
+  runMigration(db, '081-record-links', () => migrateRecordLinks(db));
   return defaultProjectId;
 }
 

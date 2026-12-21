@@ -78,6 +78,12 @@ zwraca wydanie `1.0.0` oraz aktywny typ magazynu sesji.
 
 Przed zmianą infrastruktury wykonaj snapshot Railway Volume. Backup projektu z interfejsu jest dodatkową kopią logiczną. Pliki `.plcbak` wymagają hasła ustawionego przy eksporcie; aplikacja nadal potrafi odtworzyć wcześniejsze, nieszyfrowane pliki JSON.
 
+## Odnośniki do elementów projektu
+
+Punkty statusu, zadania, otwarte punkty, kamienie milowe, odprawy i przekazania statusu mają trwałe identyfikatory. Ikona łańcucha w oknie elementu kopiuje pełny adres `/id=<identyfikator>`. Link otwiera rekord i właściwy projekt, także po logowaniu. Obowiązują dotychczasowe uprawnienia; pracownicy widzą wyłącznie opublikowaną wersję odprawy.
+
+Edycja zachowuje identyfikator. Kopie i importowane nowe wpisy otrzymują nowe identyfikatory. Nowe backupy zachowują odnośniki przy odtwarzaniu projektu; backupy sprzed wprowadzenia tej funkcji nie zawierają identyfikatorów i otrzymują nowe. Usunięty element nie przekierowuje do innego rekordu.
+
 ## Import i eksport układu statusu
 
 Status obsługuje niezależne tablice w jednym projekcie, np. „Programowanie offline” i „Uruchomienie”. Dotychczasowe dane pozostają w tablicy „Status projektu”. Zasady kopiowania, archiwizacji, importu oraz zgodności backupów opisano w [STATUS_BOARDS.md](STATUS_BOARDS.md).

@@ -1,4 +1,5 @@
-import { createStatusCellHints } from './modules/status-cell-hints.js?v=1.0.0';
+import { bindRecordLinks, recordLinkButton, recordLinkToken } from './modules/record-links.js?v=1.0.0';
+import { createStatusCellHints } from './modules/status-cell-hints.js?v=1.0.1';
 import { createRecordWorkspace } from './modules/record-workspace.js?v=1.0.0';
 import { createStatusConditionsUI, orderStatusColumnEdits } from './modules/status-conditions.js?v=1.1.0';
 import { buildPlannerHoursWeeklyData } from './modules/planner-hours-data.js?v=1.1.0';
@@ -135,7 +136,7 @@ function appendEditLockNote(root, item, selector) {
 
 async function api(path, options = {}) {
   const response = await fetch(path, { ...options, headers: { 'Content-Type': 'application/json', 'X-Client-Id': clientId, ...(options.headers || {}) } });
-  if (response.status === 401) { location.href = '/login.html'; throw new Error('Sesja wygasła'); }
+  if (response.status === 401) { location.href = `/login.html?return=${encodeURIComponent(location.pathname+location.search)}`; throw new Error('Sesja wygasła'); }
   if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || `Błąd serwera (${response.status})`);
   const result = response.status === 204 ? null : await response.json();
   if (!['GET', 'HEAD', 'OPTIONS'].includes(String(options.method || 'GET').toUpperCase())) invalidateCacheForMutation(path);
@@ -501,8 +502,16 @@ async function initialize() {
     state.statusFocus = Boolean(state.me.status_focus);
     applyTheme(state.me.theme || 'industrial-pro');
     bindShell();
+    bindRecordLinks({api,toast});
     updateIdentity();
-    if (!state.me.current_project) openProjectDialog(true);
+    if (recordLinkToken()) {
+      try { await openDirectRecord(); }
+      catch(error) {
+        toast(error.message,true);
+        if(!state.me.current_project)openProjectDialog(true);
+        else {await loadData();startLiveSync();}
+      }
+    } else if (!state.me.current_project) openProjectDialog(true);
     else { await loadData(); startLiveSync(); }
     startNotificationPolling();
   } catch (error) { toast(error.message, true); }
@@ -1517,7 +1526,7 @@ function openMeetingPlanDetails(meeting) {
   $('#insight-title').textContent = `Plan i priorytety · ${meeting.title}`;
   $('#insight-description').textContent = `${displayDate(meeting.period_from)}–${displayDate(meeting.period_to)} · ${meeting.status === 'closed' ? 'odprawa podsumowana' : 'plan aktywny'}`;
   const reviews = (meeting.items || []).map(item => `<article class="meeting-public-review"><header><span class="type-dot ${item.entity_type}"></span><span><b>${escapeHtml(item.entity?.title || 'Element niedostępny')}</b><small>${escapeHtml(item.entity?.scope_label || 'Cały projekt')} · cel: ${escapeHtml(item.objective || 'Kontynuacja')}</small></span>${badge(item.item_status === 'decided' ? 'Closed' : item.item_status === 'deferred' ? 'Waiting' : 'Open')}</header><div><span><small>Stan przy utworzeniu odprawy</small><b>${escapeHtml(badgeText(item.baseline?.status || '—'))}</b></span><span><small>Aktualny stan</small><b>${escapeHtml(badgeText(item.entity?.status || '—'))}</b></span><span><small>Status zmienił / zamknął</small><b>${escapeHtml(item.status_changed_by_name || item.status_events?.[0]?.user_name || 'Nie wykryto')}</b></span><span><small>Faktycznie pracowali</small><b>${escapeHtml((item.worker_names || []).join(', ') || 'Nie wskazano')}</b></span><span><small>Nowe komentarze</small><b>${(item.comments || []).length}</b></span></div>${item.outcome_comment ? `<p>${escapeHtml(item.outcome_comment)}</p>` : ''}</article>`).join('');
-  $('#insight-content').innerHTML = `<article class="announcement-detail meeting-plan-detail"><p>${escapeHtml(meeting.summary || 'Brak opisu planu.').replace(/\n/g, '<br>')}</p><div class="meeting-public-meta"><span>${meeting.published_at ? `Opublikowano ${displayDateTime(meeting.published_at)}` : 'Plan roboczy'}</span><span>Autor: ${escapeHtml(meeting.created_by_name || 'System')}</span></div>${meetingPlanTableHtml(meeting)}${meeting.status === 'closed' ? `<section class="meeting-public-summary"><h3>Podsumowanie realizacji</h3>${reviews || '<div class="empty">Brak elementów do podsumowania.</div>'}</section>` : ''}</article>`;
+  $('#insight-content').innerHTML = `<article class="announcement-detail meeting-plan-detail"><div class="record-link-tools">${recordLinkButton('meeting',meeting.id)}</div><p>${escapeHtml(meeting.summary || 'Brak opisu planu.').replace(/\n/g, '<br>')}</p><div class="meeting-public-meta"><span>${meeting.published_at ? `Opublikowano ${displayDateTime(meeting.published_at)}` : 'Plan roboczy'}</span><span>Autor: ${escapeHtml(meeting.created_by_name || 'System')}</span></div>${meetingPlanTableHtml(meeting)}${meeting.status === 'closed' ? `<section class="meeting-public-summary"><h3>Podsumowanie realizacji</h3>${reviews || '<div class="empty">Brak elementów do podsumowania.</div>'}</section>` : ''}</article>`;
   $$('[data-meeting-plan-jump]').forEach(button => button.addEventListener('click', () => { const [type, id] = button.dataset.meetingPlanJump.split(':'); openEntityOverlay(type, Number(id)); }));
   $('#insight-dialog').classList.add('kpi-expanded'); if (!$('#insight-dialog').open) $('#insight-dialog').showModal();
 }
@@ -2204,7 +2213,7 @@ function openProjectMeeting(meeting, requestedMode = null) {
   const footer = reviewMode
     ? `<footer class="meeting-actions meeting-summary-actions"><span data-review-footer-status>${allConfirmed ? 'Wszystkie decyzje zostały zatwierdzone.' : `Zatwierdź jeszcze ${meeting.items.length - confirmedCount} elementów.`}</span>${meeting.status === 'closed' ? `<button type="button" class="secondary" id="meeting-publish">${publishLabel}</button><button type="button" class="secondary" id="meeting-reopen">Otwórz ponownie</button>` : '<button type="button" class="secondary" id="meeting-back-plan">Wróć do planu</button>'}<button type="button" class="primary" id="meeting-close" ${allConfirmed ? '' : 'disabled'}>${meeting.status === 'closed' ? 'Zapisz podsumowanie' : 'Zamknij odprawę'}</button></footer>`
     : `<footer class="meeting-actions"><button type="button" class="danger" id="meeting-delete">Usuń odprawę</button><span></span><button type="button" class="secondary" id="meeting-publish">${publishLabel}</button><button type="button" class="secondary" id="meeting-save">Zapisz szkic</button><button type="button" class="primary" id="meeting-start-review">Podsumuj odprawę</button></footer>`;
-  $('#insight-content').innerHTML = `<div class="meeting-mode ${reviewMode ? 'meeting-review-mode' : 'meeting-plan-mode'}">${heading}<div class="meeting-items">${itemHtml || '<div class="empty">Lista jest pusta. Wróć do planu i dodaj tematy z list.</div>'}</div>${footer}</div>`;
+  $('#insight-content').innerHTML = `<div class="meeting-mode ${reviewMode ? 'meeting-review-mode' : 'meeting-plan-mode'}"><div class="record-link-tools">${recordLinkButton('meeting',meeting.id)}</div>${heading}<div class="meeting-items">${itemHtml || '<div class="empty">Lista jest pusta. Wróć do planu i dodaj tematy z list.</div>'}</div>${footer}</div>`;
 
   const sourceItem = root => { const [entityType, entityId] = root.dataset.meetingItem.split(':'); return meeting.items.find(item => item.entity_type === entityType && Number(item.entity_id) === Number(entityId)); };
   const collectItems = () => $$('#insight-content [data-meeting-item]').map(root => {
@@ -6192,6 +6201,9 @@ function openStatusTransferEditor(existing = null, prefill = null) {
     sections: existing?.sections?.length ? existing.sections.map(section => ({ information_type: section.information_type || existing.type || options('note_type')[0], content: section.content, scopes: (section.scopes || []).map(scope => ({ scope_type: scope.scope_type, scope_id: Number(scope.scope_id || 0) })), recipient_user_ids: section.recipient_user_ids || [], links: (section.links || []).map(link => ({ entity_type: link.entity_type, entity_id: Number(link.entity_id) })) })) : [prefill ? { information_type: prefill.information_type || options('note_type')[0], content: prefill.content || '', scopes: prefill.controller ? [{ scope_type: 'controller', scope_id: state.controllers.find(item => item.code === prefill.controller)?.id || 0 }] : [{ scope_type: 'project', scope_id: 0 }], recipient_user_ids: [], links: prefill.links || [] } : emptyStatusTransferSection()],
     can_delete: existing?.can_delete, can_edit: existing?.can_edit ?? true
   };
+  const head=$('#status-transfer-dialog .dialog-head');
+  head.querySelector('[data-record-link]')?.remove();
+  $('#status-transfer-close').insertAdjacentHTML('beforebegin',recordLinkButton('note',existing?.id));
   $('#status-transfer-title').value = state.statusTransfer.title;
   $('#status-transfer-date').value = state.statusTransfer.note_date;
   $('#status-transfer-shift').innerHTML = selectOptions(options('shift'), state.statusTransfer.shift, null);
@@ -7382,6 +7394,7 @@ function restoreRecordDialog() {
   const saved = state.dialogStack.pop();
   if (!saved) return $('#modal').close();
   state.dialog = saved.dialog;
+  updateRecordLinkHeader();
   state.goalDraftLinks = saved.goalDraftLinks;
   state.linkDraft = saved.linkDraft;
   $('#modal-title').textContent = saved.title;
@@ -7486,9 +7499,17 @@ async function openRecord(type, record = null, prefill = null, duplicateSource =
   if (!record && ['tasks', 'points'].includes(type)) bindSimilarHistorySearch(typeToEntity(type));
 }
 
+function updateRecordLinkHeader() {
+  const header=$('#modal .dialog-head');
+  header.querySelector('[data-record-link]')?.remove();
+  const {type,record}=state.dialog||{};
+  $('#close').insertAdjacentHTML('beforebegin',recordLinkButton(typeToEntity(type),record?.id));
+}
+
 function renderRecordDialogHeader() {
   const dialog = state.dialog; if (!dialog) return;
   const { type, record, duplicateSource, editing } = dialog; const definition = formDefinitions[type];
+  updateRecordLinkHeader();
   $('#modal-title').textContent = `${record ? editing ? 'Edytuj' : 'Podgląd' : duplicateSource ? 'Duplikuj' : 'Dodaj'} ${definition.title}`;
   $('#modal-subtitle').textContent = record ? editing ? 'Tryb edycji. Zapisz zmiany po zakończeniu.' : 'Tryb odczytu. Użyj przycisku „Edytuj”, aby zmienić pola.' : duplicateSource ? 'Zmień co najmniej jedno pole. Kopia 1:1 nie zostanie zapisana.' : 'Uzupełnij informacje potrzebne zespołowi. Pola oznaczone kolorem są wymagane.';
   if (type === 'status') $('#modal-subtitle').textContent = `${record?.status_board_name || currentStatusBoard()?.name || ''} · ${$('#modal-subtitle').textContent}`;
@@ -8772,6 +8793,25 @@ async function skipRecurringTask() {
     toast(`Pominięto zadanie. Nowy deadline: ${displayDate(next.due_date)}`);
     await finishRecordMutation();
   } catch (error) { toast(error.message, true); }
+}
+
+async function openDirectRecord() {
+  const link=await api(`/api/record-links/${recordLinkToken()}`);
+  if(Number(state.me.current_project?.id)!==link.project_id){
+    state.me=await api('/api/select-project',{method:'POST',body:JSON.stringify({project_id:link.project_id})});
+    state.projects=state.me.projects||[];state.controller='all';state.activeSavedView={};updateIdentity();
+  }
+  const views={status:'status',task:'tasks',point:'points',goal:'goals',note:'notes',meeting:canCoordinate()?'operations':'announcements'};
+  if(link.entity_type==='status'){
+    state.statusBoardProject=link.project_id;
+    state.statusBoardId=link.record.board_id;
+  }
+  if(link.entity_type==='meeting'&&canCoordinate())state.operationsTab='meetings';
+  await setView(views[link.entity_type]);startLiveSync();
+  if(link.entity_type==='meeting'){
+    if(canCoordinate())openProjectMeeting(link.record);else openMeetingPlanDetails(link.record);
+  }else if(link.entity_type==='note')openStatusTransferEditor(link.record);
+  else await openRecord(views[link.entity_type],link.record);
 }
 
 async function jumpTo(type, id, projectId = null) {

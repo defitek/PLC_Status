@@ -414,3 +414,23 @@ test('workflow completion changes reconcile requirements from non-progress colum
   assert.deepEqual(f.repo.statusRecord(point.id,f.user).automatic_cell_blocks,{});
  }finally{f.close();}
 });
+
+test('unmet same-row requirements reject every hidden status change and preserve the paused state',()=>{
+ const f=fixture();try{
+  f.save('group',f.group.id,{column_dependencies:{Checked:['Delivered']}});
+  const row=f.point(),before=f.repo.statusRecord(row.id,f.user);
+  for(const value of ['In progress','Ready to test','Never checked','NOK / Retest required','Done','N/A']){
+   assert.throws(()=>f.repo.saveStatusCell(row.id,f.checked.id,{value,status_change_comment:'Attempt'},f.user),/Delivered/);
+   const fresh=f.repo.statusRecord(row.id,f.user);
+   assert.equal(fresh.matrix_values[f.checked.id],'Blocked');
+   assert.deepEqual(fresh.automatic_cell_blocks,before.automatic_cell_blocks);
+   assert.equal(fresh.updated_at,before.updated_at);
+  }
+  assert.throws(()=>f.repo.saveStatus(row.id,{...before,status:'In progress'},f.user),/Delivered/);
+  f.repo.saveStatusCell(row.id,f.delivered.id,{value:'Done'},f.user);
+  assert.equal(f.repo.statusRecord(row.id,f.user).matrix_values[f.checked.id],'Never checked');
+  const result=f.repo.saveStatusCell(row.id,f.checked.id,{value:'In progress'},f.user);
+  assert.equal(result.matrix_values[f.checked.id],'In progress');
+  assert.ok(f.repo.history({types:['status_config'],limit:100},f.user).some(entry=>JSON.stringify(entry.changes).includes('operation_rejected')));
+ }finally{f.close();}
+});
